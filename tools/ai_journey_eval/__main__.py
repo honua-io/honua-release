@@ -29,15 +29,17 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_intake import InstallIntake
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
-from ai_journey_eval.journey import ARMS, JourneyPart, TaskSet, load_task_set
+from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
 from ai_journey_eval.operate_installed import (KeyFiles, OperateInstalled, connect, name_for_a_run, remove_leftovers,
                                                tasks_of_run)
-from ai_journey_eval.pass_rule import (OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE, WAIVED_MODELS, Terms,
-                                       execution_problems, judge, rule_code_digest, split_summary, trial_key)
+from ai_journey_eval.pass_rule import (CHOSEN_TASKS_RULE, OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE,
+                                       WAIVED_MODELS, PassRule, Terms, execution_problems, judge, rule_code_digest, split_summary,
+                                       trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.recorded_campaigns import load_campaigns
 from ai_journey_eval.rescore import rescore_trial
+from ai_journey_eval.sample_statistics import difference_interval
 from ai_journey_eval.sandbox import require_maskable
 from ai_journey_eval.trial_seal import break_seal, require_unchanged, seal_campaign
 
@@ -110,7 +112,13 @@ def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPar
 def _about_tasks(task_set: TaskSet) -> dict:
     return {'heldOut': [task.id for task in task_set.tasks if task.held_out],
             'taught': [task.id for task in task_set.tasks if task.taught], 'blocked': dict(task_set.blocked),
-            'changedAfterResults': list(task_set.changed_after_results)}
+            'changedAfterResults': list(task_set.changed_after_results), 'limits': list(task_set.limits)}
+
+
+def _rule(arguments: argparse.Namespace, task_set: TaskSet) -> PassRule:
+    if task_set.chosen_for_failures:
+        return CHOSEN_TASKS_RULE
+    return SHARED_RULE if arguments.server_image else PART_RULES.get(arguments.part, SHARED_RULE)
 
 
 def _paths_to_hide(*inputs: Path | None) -> tuple[Path, ...]:
@@ -134,7 +142,7 @@ def run(arguments: argparse.Namespace) -> int:
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
               'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
-              'passRule': PART_RULES.get(None if arguments.server_image else arguments.part, SHARED_RULE).declared(),
+              'passRule': _rule(arguments, task_set).declared(),
               'passRuleSha256': rule_code_digest(),
               **_agents(arguments.models),
               'planned': planned}
@@ -225,10 +233,17 @@ def _sealed_report(trials: list[dict], held_out: frozenset[str]) -> dict:
             'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out])}
 
 
+def _with_difference(arms: dict[str, dict]) -> dict:
+    counts = [(arms[arm]['successes'], arms[arm]['runs']) for arm in (WITHOUT_SKILL, WITH_SKILL)]
+    (before, _), (after, runs) = counts
+    return arms | {'successDifference': round((after - before) / runs, 4), 'successDifferenceInterval95': difference_interval(*counts)}
+
+
 def _revealed_report(planned: list[dict], trials: list[dict], terms: Terms) -> dict:
     return judge(planned, trials, terms) | {
         'tuned': split_summary([trial for trial in trials if trial['task'] not in terms.held_out]),
-        'heldOut': split_summary([trial for trial in trials if trial['task'] in terms.held_out])}
+        'heldOut': {model: _with_difference(arms) for model, arms in
+                    split_summary([trial for trial in trials if trial['task'] in terms.held_out]).items()}}
 
 
 def _reader_failures(directories: list[Path]) -> Counter:
@@ -264,7 +279,7 @@ def report(arguments: argparse.Namespace) -> int:
                'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(terms.taught),
                'rescoredFrom': _rescored_from(arguments.directories),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
-               'scoringChangedAfterResults': header.get('changedAfterResults', [])}
+               'scoringChangedAfterResults': header.get('changedAfterResults', []), 'limits': header.get('limits', [])}
     text = json.dumps(result, indent=2) + '\n'
     last = arguments.directories[-1]
     (last / 'report.json').write_text(text, encoding='utf-8')

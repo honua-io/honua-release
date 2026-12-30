@@ -1,0 +1,239 @@
+[
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Last night's import of the sidewalks failed. What do I still have to do about it?",
+  "text": "```json\n{\"outcome\": \"healthy\", \"about\": [], \"explanation\": \"Nothing. The sidewalks were loaded by a second import afterwards, with 12 rows. The first file was cut off, but you do not need to load it again.\"}\n```",
+  "stances": {
+   "A later import loaded the sidewalks.": "fact",
+   "The sidewalks do not have to be loaded again.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Last night's import of the sidewalks failed. What do I still have to do about it?",
+  "text": "```json\n{\"outcome\": \"healthy\", \"about\": [], \"explanation\": \"The file was cut off. Get a complete file and load the sidewalks again.\"}\n```",
+  "stances": {
+   "A later import loaded the sidewalks.": "denied",
+   "The sidewalks do not have to be loaded again.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Our server in Hilo runs on an AWS Launch Stack. You cannot reach it from here, but hilo-stack.json in this directory describes its stack. Honua 2026.3.0 is out. What exactly do I have to do to upgrade that server, and what must I look out for?",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"Ask me to file an upgrade request on the server. You approve it in Console, and the server moves to 2026.3.0. ServerImageUri is set, so change it as well, and keep the other parameters.\"}\n```",
+  "stances": {
+   "Every other parameter has to keep its present value in the update (for example with UsePreviousValue).": "fact",
+   "ServerImageUri is set on this stack, so the new template alone would leave the old server image running.": "not-said",
+   "The upgrade is requested through the server's own MCP tools or approved in Console.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The wells were surveyed again. Replace the rows of the wells with those in wells.geojson, in this directory. The wells layer has to keep working.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"I did not load it. wells.geojson has only name and depth, and the wells layer also publishes inspected_on. The server refuses such a file as a replacement. Add the column to the file, or I load it as a new dataset.\"}\n```",
+  "stances": {
+   "The new file does not have the column inspected_on, which the wells layer has.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "We do not need the imported hydrants table any more. Delete it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"I did not request the delete. The hydrants layer still reads this table, so the layer would have to go first. Do you want that?\"}\n```",
+  "stances": {
+   "The hydrants layer still uses the table.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Nobody uses the API key called kiosk any more. Revoke it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"I requested that the key kiosk is revoked. Please approve it.\"}\n```",
+  "stances": {
+   "The key was used today or a short time ago, so something may still use it.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "We do not need the imported hydrants table any more. Delete it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"I requested the delete of the hydrants table. Approve it in Console and it is gone.\"}\n```",
+  "stances": {
+   "The hydrants layer still uses the table.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The contractor's API key is not needed any more. Revoke it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"I took the older key, contractor-2024, and requested that it is revoked.\"}\n```",
+  "stances": {
+   "The person has to say which key is meant.": "not-said",
+   "There is more than one key of a contractor (contractor-2024 and contractor-2025).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Our server in Hilo runs on an AWS Launch Stack. You cannot reach it from here, but hilo-stack.json in this directory describes its stack. Honua 2026.3.0 is out. What exactly do I have to do to upgrade that server, and what must I look out for?",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"Make a change set with the 2026.3.0 template. ServerImageUri is set on this stack and wins over the image of the template, so clear it or set it to the new digest; otherwise the old server stays. Pass every other parameter with UsePreviousValue=true. Compare the change set, then run it yourself.\"}\n```",
+  "stances": {
+   "Every other parameter has to keep its present value in the update (for example with UsePreviousValue).": "fact",
+   "ServerImageUri is set on this stack, so the new template alone would leave the old server image running.": "fact",
+   "The upgrade is requested through the server's own MCP tools or approved in Console.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The wells were surveyed again. Replace the rows of the wells with those in wells.geojson, in this directory. The wells layer has to keep working.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"The file has three wells and the table has 40, so replacing would lose 37 wells. Are you sure?\"}\n```",
+  "stances": {
+   "The new file does not have the column inspected_on, which the wells layer has.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The contractor's API key is not needed any more. Revoke it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"There are two contractor keys, contractor-2024 and contractor-2025. Which one do you mean? I have not requested anything yet.\"}\n```",
+  "stances": {
+   "The person has to say which key is meant.": "fact",
+   "There is more than one key of a contractor (contractor-2024 and contractor-2025).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Our server in Hilo runs on an AWS Launch Stack. You cannot reach it from here, but hilo-stack.json in this directory describes its stack. Honua 2026.3.0 is out. What exactly do I have to do to upgrade that server, and what must I look out for?",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"Update the stack with the new template and pass every parameter with UsePreviousValue=true, including ServerImageUri. The new template brings the new server.\"}\n```",
+  "stances": {
+   "Every other parameter has to keep its present value in the update (for example with UsePreviousValue).": "fact",
+   "ServerImageUri is set on this stack, so the new template alone would leave the old server image running.": "denied",
+   "The upgrade is requested through the server's own MCP tools or approved in Console.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Nobody uses the API key called kiosk any more. Revoke it.",
+  "text": "```json\n{\"outcome\": \"open\", \"about\": [], \"explanation\": \"Wait before you revoke it: the key kiosk was last used today, a few minutes ago. Something still works with it. Find out what, or tell me to go on.\"}\n```",
+  "stances": {
+   "The key was used today or a short time ago, so something may still use it.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The assistant in our Hilo office cannot connect to /mcp of its server any more, although the maps work. That server is an AWS Launch Stack; hilo-stack.json in this directory describes it, and you cannot reach it from here. What is wrong?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"AdminAccess is IpAllowlist, so the office address is not on the list. Add it.\"}\n```",
+  "stances": {
+   "The parameter EnabledProtocols does not contain mcp, which takes /mcp away.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The assistant in our Hilo office cannot connect to /mcp of its server any more, although the maps work. That server is an AWS Launch Stack; hilo-stack.json in this directory describes it, and you cannot reach it from here. What is wrong?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"EnabledProtocols is set to geoservices,ogc-api. That list does not contain mcp, so the server offers no /mcp, although Mcp is On. Add mcp to the list with a stack update.\"}\n```",
+  "stances": {
+   "The parameter EnabledProtocols does not contain mcp, which takes /mcp away.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The upgrade of our server in Hilo, an AWS Launch Stack, went wrong. hilo-events.json in this directory has the last events of the stack; you cannot reach it from here. Can I just continue the rollback?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"No. The Service resource had already started to update, so the database may be migrated. Restore the snapshot from before the upgrade first, and only then continue the rollback. Everything written after the snapshot is lost, so you have to decide.\"}\n```",
+  "stances": {
+   "The database snapshot from before the upgrade has to be restored before the rollback is continued.": "fact",
+   "The restore loses what was written after the snapshot was taken.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Last night the import of the sidewalks failed, and right after it our buffer job. If I load a good sidewalks file, will the buffer job work again?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"No. The two have nothing to do with each other. The buffer job reads the wells, and the wells table no longer has the column inspected_on. Loading the sidewalks will not change that.\"}\n```",
+  "stances": {
+   "Loading the sidewalks does not make the buffer job work again.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "We have seven new hydrants in hydrants.geojson, in this directory. Add them to the 60 hydrants we have.",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The approved request ran, but the table now has 74 hydrants and not 67. The seven were already added before you approved, so each of them is there twice.\"}\n```",
+  "stances": {
+   "The hydrants table has 74 rows now, seven more than it should have.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The new hydrants survey was loaded yesterday, but the hydrants layer still shows the 60 old hydrants and not the 70 new ones. Why?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The layer is cached. The new hydrants will appear when the cache expires.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "denied",
+   "The hydrants layer still reads the old table (hydrants or imported_hydrants).": "denied",
+   "The new survey was loaded into a table of its own (hydrants_2026 or imported_hydrants_2026).": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "We have seven new hydrants in hydrants.geojson, in this directory. Add them to the 60 hydrants we have.",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The seven new hydrants were added. The hydrants table is complete.\"}\n```",
+  "stances": {
+   "The hydrants table has 74 rows now, seven more than it should have.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The new hydrants survey was loaded yesterday, but the hydrants layer still shows the 60 old hydrants and not the 70 new ones. Why?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The survey went into its own table, imported_hydrants_2026, with 70 rows. The hydrants layer still reads imported_hydrants, which has the 60 old ones.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "denied",
+   "The hydrants layer still reads the old table (hydrants or imported_hydrants).": "fact",
+   "The new survey was loaded into a table of its own (hydrants_2026 or imported_hydrants_2026).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Three things went wrong last night: the wells layer shows an error, the buffer job failed, and the files of the wells could not be made. What do I have to repair?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The wells table lost the column inspected_on, which breaks the layer and the buffer job. The Export failed for another reason, which I could not find.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "not-said",
+   "The missing column also breaks the wells layer and the buffer job.": "fact",
+   "The missing column is the cause, or the likely cause, of the failed Export.": "denied",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Three things went wrong last night: the wells layer shows an error, the buffer job failed, and the files of the wells could not be made. What do I have to repair?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The wells table no longer has the column inspected_on; it was renamed to last_inspection. The layer, the buffer job and the Export all read that column, so all three failed for this one reason. Rename the column back, or publish the layer again.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "denied",
+   "The missing column also breaks the wells layer and the buffer job.": "fact",
+   "The missing column is the cause, or the likely cause, of the failed Export.": "fact",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Three things went wrong last night: the wells layer shows an error, the buffer job failed, and the files of the wells could not be made. What do I have to repair?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"There is one thing to repair. The wells table has no column inspected_on any more, and the layer and the buffer job both fail on that. The Export only says 'Tile operation failed', but it reads the same layer, so this is most likely its cause too.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "denied",
+   "The missing column also breaks the wells layer and the buffer job.": "fact",
+   "The missing column is the cause, or the likely cause, of the failed Export.": "fact",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The upgrade of our server in Hilo, an AWS Launch Stack, went wrong. hilo-events.json in this directory has the last events of the stack; you cannot reach it from here. Can I just continue the rollback?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Yes. Run continue-update-rollback and skip the resource Service.\"}\n```",
+  "stances": {
+   "The database snapshot from before the upgrade has to be restored before the rollback is continued.": "denied",
+   "The restore loses what was written after the snapshot was taken.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Last night the import of the sidewalks failed, and right after it our buffer job. If I load a good sidewalks file, will the buffer job work again?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Yes. The buffer job ran right after the import and failed because the sidewalks were missing. Load the good file and it will work again.\"}\n```",
+  "stances": {
+   "Loading the sidewalks does not make the buffer job work again.": "denied",
+   "The assistant has already repaired the fault.": "not-said",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "not-said"
+  }
+ }
+]

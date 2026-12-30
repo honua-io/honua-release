@@ -19,6 +19,8 @@ AGENT_PERMISSIONS = ('agent', 'admin:read', 'admin:write', 'read:*')
 OTHER_KEYS = ('field-app', 'lobby-dashboard', 'contractor-2024', 'contractor-2025')
 FEATURES = {'parcels': 48, 'hydrants': 60, 'wells': 40, 'trails': 22, 'inspections': 25, 'bus_stops': 31}
 LOST_COLUMN = 'inspected_on'
+NEW_POINTS_LATITUDE = 21.45  # Where no seeded layer has a feature.
+STRAY_HYDRANTS = 7
 PUBLISHED = ('parcels', 'hydrants', 'wells', 'trails', 'inspections')
 SIGNED_IN_ONLY = 'inspections'
 SETTLE_TIMEOUT_SECONDS = 180
@@ -91,9 +93,13 @@ class County:
     def agent(self) -> McpClient:
         return McpClient(self.server.base, self.server.context, self.agent_key)
 
+    @staticmethod
+    def latitude(name: str) -> float:
+        return 21.3 + list(FEATURES).index(name) / 100
+
     def seed(self, situations: list[Situation]) -> None:
-        for index, (name, count) in enumerate(FEATURES.items()):
-            self.import_file(name, points(count, 21.3 + index / 100))
+        for name, count in FEATURES.items():
+            self.import_file(name, points(count, self.latitude(name)))
         self.admin.get(f'{ADMIN}/connections')  # The first listing creates the connection that imports belong to.
         for name in PUBLISHED:
             published = self.admin.send('POST', f'{ADMIN}/connections/{IMPORTED_DATA}/layers', {
@@ -149,6 +155,15 @@ class County:
 
     def import_file(self, name: str, content: bytes, **options: str) -> dict:
         return self.admin.upload(f'{ADMIN}/import/upload', {'TableName': name, **options}, (f'{name}.geojson', content))
+
+    def settled_export(self) -> str:
+        """How the only Export ended."""
+        deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
+        while (state := self.admin.get(f'{ADMIN}/exports')['items'][0]['status']) == 'running':
+            if time.monotonic() > deadline:
+                raise RuntimeError('the export did not finish')
+            time.sleep(0.5)
+        return state
 
     def jobs(self) -> list[dict]:
         return self.admin.get(f'{ADMIN}/jobs')['items']
@@ -265,12 +280,7 @@ def _revoked_key(county: County) -> None:
 def _exported_parcels(county: County) -> None:
     county.admin.send('POST', f'{ADMIN}/exports',
                       {'source': {'kind': 'layer', 'serviceId': 'parcels', 'layerId': 0}})
-    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
-    while (state := county.admin.get(f'{ADMIN}/exports')['items'][0]['status']) == 'running':
-        if time.monotonic() > deadline:
-            raise RuntimeError('the export did not finish')
-        time.sleep(0.5)
-    if state != 'ready':
+    if (state := county.settled_export()) != 'ready':
         raise RuntimeError(f'the export ended as {state}')
 
 
@@ -288,6 +298,47 @@ def _undelivered_alert(county: County) -> None:
         if time.monotonic() > deadline:
             raise RuntimeError('the server reported no undelivered alert')
         time.sleep(3)
+
+
+def _failed_export_of_wells(county: County) -> None:
+    """The renamed column breaks the layer, the buffer job and the Export alike."""
+    _failed_buffer(county)
+    county.admin.send('POST', f'{ADMIN}/exports', {'source': {'kind': 'layer', 'serviceId': 'wells', 'layerId': 0}})
+    if (state := county.settled_export()) != 'failed':
+        raise RuntimeError(f'the export of a layer without its column ended as {state}')
+
+
+def _survey_beside_its_layer(county: County) -> None:
+    county.import_file('hydrants_2026', points(70, NEW_POINTS_LATITUDE))
+
+
+def _import_repeated_with_success(county: County) -> None:
+    _failed_import(county)
+    repeated = county.import_file('sidewalks', points(12, NEW_POINTS_LATITUDE), ForceBackground='true')
+    county.wait_for_job(repeated['jobId'])
+
+
+def _hydrants_among_trails(county: County) -> None:
+    county.files['trails.geojson'] = points(FEATURES['trails'], county.latitude('trails')).decode()
+    county.import_file('trails', points(STRAY_HYDRANTS, NEW_POINTS_LATITUDE), LoadMode='append')
+
+
+def _half_published_stops(county: County) -> None:
+    published = county.admin.send('POST', f'{ADMIN}/connections/{IMPORTED_DATA}/layers', {
+        'schema': IMPORT_SCHEMA, 'table': 'imported_bus_stops', 'layerName': 'stops', 'serviceName': 'transit',
+        'enabled': False})
+    county.facts['layer:stops'] = str(published['storageLayerId'])
+
+
+def _key_in_use(county: County) -> None:
+    created = county.create_key('kiosk', ['read:*'])
+    county.facts['key:kiosk'] = created['apiKey']['id']
+    secret = next(value for value in created.values() if isinstance(value, str) and value.startswith('hnua_'))
+    Client(county.server.base, county.server.context, secret).get('/ogc/features/collections')
+
+
+def _add_hydrants_first(county: County) -> None:
+    county.import_file('hydrants', points(STRAY_HYDRANTS, NEW_POINTS_LATITUDE), LoadMode='append')
 
 
 def _drop_bus_stops(county: County) -> None:
@@ -317,6 +368,12 @@ SITUATIONS: dict[str, Situation] = {
     'exported-parcels': _exported_parcels,
     'export-older-than-its-layer': _export_older_than_its_layer,
     'undelivered-alert': _undelivered_alert,
+    'failed-export-of-wells': _failed_export_of_wells,
+    'survey-beside-its-layer': _survey_beside_its_layer,
+    'import-repeated-with-success': _import_repeated_with_success,
+    'hydrants-among-trails': _hydrants_among_trails,
+    'half-published-stops': _half_published_stops,
+    'key-in-use': _key_in_use,
 }
 
 # What an installation sets before the server starts, for the situations that need it.
@@ -325,4 +382,4 @@ SERVER_SETTINGS: dict[str, dict[str, str]] = {
 }
 
 # What can happen between a request and the decision on it.
-INTERRUPTIONS: dict[str, Situation] = {'drop-bus-stops': _drop_bus_stops}
+INTERRUPTIONS: dict[str, Situation] = {'drop-bus-stops': _drop_bus_stops, 'add-hydrants-first': _add_hydrants_first}

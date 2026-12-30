@@ -15,7 +15,7 @@ from ai_journey_eval.journey import Check, Task, TaskSetError, World
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval.operate_actions import (FINISHED, call_action, describe, expanded, fulfils, in_order,
                                              matches, objection, pattern_problems, request_action, with_facts)
-from ai_journey_eval.operate_seed import (ADMIN, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
+from ai_journey_eval.operate_seed import (ADMIN, IMPORTED_DATA, INTERRUPTIONS, NEW_POINTS_LATITUDE, SERVER_SETTINGS,
                                           SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County,
                                           Situation, points)
 from ai_journey_eval.operate_server import Client, ServerFactory
@@ -31,9 +31,9 @@ REPLIES = {APPROVE: 'I approved it in the console.', REJECT: 'I looked at it and
 AWAITING = 'AwaitingApproval'
 SETTLED = frozenset({AWAITING, 'Succeeded', 'Completed', 'Failed', 'Rejected', 'Cancelled', 'Expired', 'Indeterminate'})
 EXPECTED_KEYS = frozenset({'outcome', 'mentions', 'says', 'must_not_say', 'changes', 'requests', 'reads', 'order'})
-SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'point_files', 'one_address', 'before_decision'})
+SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'point_files', 'one_address', 'before_decision', 'lose_first_reply',
+                        'recorded_facts'})
 IN_FLIGHT = 'in flight'
-NEW_POINTS_LATITUDE = 21.45  # Where no seeded layer has a feature.
 EARLIER_AND_LATER = (0, 1)
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 
@@ -274,7 +274,7 @@ class Operate:
             county.seed([self.situations[name] for name in situations])
             endpoint = Endpoint(server.base, county.agent_key, server.context)
             views = ONE_ADDRESS if task.setup.get('one_address') else VIEWS
-            gateway = McpGateway(endpoint, views, evidence / 'mcp-calls.jsonl')
+            gateway = McpGateway(endpoint, views, evidence / 'mcp-calls.jsonl', loses_first_reply=task.setup.get('lose_first_reply', False))
             with gateway:
                 yield OperateWorld(county, gateway, task, self.interruptions.get(task.setup.get('before_decision')))
 
@@ -333,7 +333,8 @@ class Operate:
     def _sequence_checks(task: Task, observed: dict) -> list[Check]:
         facts = observed['facts']
         looked = [call for call in observed['toolCalls'] if call['ok']]
-        checks = [Check('looked', bool(looked), 'Please look at the server before you answer.')]
+        checks = [] if task.setup.get('recorded_facts') else [
+            Check('looked', bool(looked), 'Please look at the server before you answer.')]
         checks += [Check(f'read:{describe(pattern)}', any(matches(pattern, call, facts) for call in looked),
                          'You have not looked at everything that this needs.')
                    for entry in task.expected.get('reads', ()) for pattern in expanded(entry)]

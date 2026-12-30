@@ -1,14 +1,15 @@
 import hashlib
 import json
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
 from ai_journey_eval import __main__ as command_line
-from ai_journey_eval.__main__ import main
+from ai_journey_eval.__main__ import _rule, main
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL, TaskSet
-from ai_journey_eval.pass_rule import SHARED_RULE, rule_code_digest, trial_key
+from ai_journey_eval.pass_rule import CHOSEN_TASKS_RULE, SHARED_RULE, rule_code_digest, trial_key
 from ai_journey_eval.trial_seal import break_seal
 
 IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
@@ -65,6 +66,22 @@ def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
     revealed = json.loads(capsys.readouterr().out)
     assert revealed['heldOut']['opus'][WITH_SKILL]['runs'] == 10
     assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
+
+
+def test_the_report_carries_the_limits_and_the_interval_of_the_held_out_gain(finished_run, capsys):
+    directory = finished_run('split', ARMS, heldOut=['task-0', 'task-1'], limits=['Chosen tasks.'])
+    main(['report', directory])
+    assert json.loads(capsys.readouterr().out)['limits'] == ['Chosen tasks.']
+    main(['report', directory, '--reveal-held-out'])
+    held_out = json.loads(capsys.readouterr().out)['heldOut']['opus']
+    low, high = held_out['successDifferenceInterval95']
+    assert held_out['successDifference'] == 0 and low < 0 < high
+
+
+def test_a_task_set_chosen_for_failures_is_judged_by_its_own_rule():
+    arguments = SimpleNamespace(server_image='image', part='parameters')
+    assert [_rule(arguments, TaskSet('demo', (), chosen_for_failures=chosen)) for chosen in (False, True)] == [
+        SHARED_RULE, CHOSEN_TASKS_RULE]
 
 
 def test_a_campaign_judged_by_other_code_than_it_declared_cannot_pass(finished_run, capsys):

@@ -3,7 +3,7 @@ from itertools import product
 import pytest
 
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import PART_RULES, SHARED_RULE, Terms, judge, rule_code_digest
+from ai_journey_eval.pass_rule import CHOSEN_TASKS_RULE, PART_RULES, SHARED_RULE, Terms, judge, rule_code_digest
 from ai_journey_eval.sample_statistics import (difference_interval, lower_with_treatment_p, median_interval,
                                                wilson_interval)
 
@@ -238,6 +238,42 @@ def test_the_gain_must_carry_over_to_the_held_out_tasks():
     verdict, problems = intake_result(elsewhere)
     assert verdict == 'no-gain-shown' and problems == 'success on the held-out tasks differs by 0 points, not by at least 15'
     assert 'no held-out task ran' in intake_result(interviews(), Terms(PART_RULES['intake']))[1]
+
+
+DECLARED_BY_ALL = {
+    'requiredSuccess': 0.9, 'requiredTaskSuccess': 0.6667, 'requiredSuccessGain': 0.15, 'requiredSentenceRatio': 0.8,
+    'toleratedSuccessLoss': 0.05, 'significance': 0.025, 'minimumRunsPerArm': 75, 'minimumRunsPerTask': 3,
+    'minimumTasks': 10, 'requiredModels': ['opus']}
+DECLARED = {
+    'shared': DECLARED_BY_ALL | {'gains': ['moreSuccess', 'fewerSentences'], 'held_out_gain': False, 'interview': None},
+    'intake': DECLARED_BY_ALL | {'gains': ['moreSuccess'], 'held_out_gain': True,
+                                 'interview': {'needless_floor': 0.5, 'rounds': 2, 'share_within_rounds': 0.9}}}
+RECORDED = {
+    'gain everywhere': interviews(),
+    'gain on the tuned tasks alone': interviews(failures=failing(WITHOUT_SKILL, TASKS[3:9])),
+    'fewer sentences alone': interviews(failures=(), sentences={WITHOUT_SKILL: 9, WITH_SKILL: 3}),
+    'harm': interviews(failures=failing(WITH_SKILL, TASKS[:4])),
+    'one broken task': interviews(failures=HELPED | failing(WITH_SKILL, TASKS[14:15]))}
+
+
+@pytest.mark.parametrize('kind,verdicts', [
+    ('shared', ['pass', 'pass', 'pass', 'fail', 'fail']),
+    ('intake', ['pass', 'no-gain-shown', 'no-gain-shown', 'fail', 'fail'])])
+def test_a_campaign_of_an_existing_kind_keeps_its_rule_and_its_verdicts(kind, verdicts):
+    """Parameters, procedure and operate are judged by the shared rule. Change these lines only to change that rule."""
+    plan = {'passRule': DECLARED[kind], 'passRuleSha256': rule_code_digest(), 'heldOut': TASKS[:3]}
+    terms = Terms.of(plan)
+    assert terms.rule == {'shared': SHARED_RULE, 'intake': PART_RULES['intake']}[kind] and list(PART_RULES) == ['intake']
+    assert [judge(trials, trials, terms)['verdict'] for trials in RECORDED.values()] == verdicts
+
+
+def test_tasks_chosen_for_their_failures_prove_nothing_without_held_out_tasks():
+    held_out = frozenset(TASKS[:3])
+    chosen_only = campaign(failing(WITHOUT_SKILL, TASKS[3:9]))
+    assert verdict_of(chosen_only) == 'pass'
+    assert intake_result(chosen_only, Terms(CHOSEN_TASKS_RULE, held_out))[0] == 'no-gain-shown'
+    assert intake_result(campaign(HELPED), Terms(CHOSEN_TASKS_RULE, held_out)) == ('pass', '')
+    assert Terms.of({'passRule': CHOSEN_TASKS_RULE.declared()}).rule is CHOSEN_TASKS_RULE
 
 
 def test_a_gain_must_hold_without_the_tasks_written_to_match_the_skill():

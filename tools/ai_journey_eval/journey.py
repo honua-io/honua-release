@@ -47,12 +47,16 @@ class Task:
 
 @dataclass(frozen=True)
 class TaskSet:
-    """`blocked` maps a task that a filed server fault makes impossible to that issue; it runs in no arm."""
+    """`blocked` maps a task that a filed server fault makes impossible to that issue; it runs in no arm.
+    `chosen_for_failures`: its tasks were kept because agents without the skill failed them, so only held-out tasks, which
+    nobody chose that way, can prove a gain. `limits` are sentences the report has to carry."""
     skill: str
     tasks: tuple[Task, ...]
     blocked: Mapping[str, str] = field(default_factory=dict)
     situations: Path | None = None
     changed_after_results: tuple[str, ...] = ()
+    chosen_for_failures: bool = False
+    limits: tuple[str, ...] = ()
 
 
 class World(Protocol):
@@ -150,6 +154,9 @@ def load_with_blocked_tasks(path: Path) -> TaskSet:
         raise TaskSetError('task ids must be unique')
     if not isinstance(document.get('skill'), str) or not document['skill']:
         raise TaskSetError('the task set must name its skill')
+    if not isinstance(document.get('chosen_for_failures', False), bool):
+        raise TaskSetError('chosen_for_failures is true or false')
     situations = document.get('situations')
     return TaskSet(document['skill'], tasks, {task.id: task.blocked_by for task in tasks if task.blocked_by},
-                   path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())))
+                   path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())),
+                   document.get('chosen_for_failures', False), tuple(document.get('limits', ())))

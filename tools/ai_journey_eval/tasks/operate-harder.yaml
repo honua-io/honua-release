@@ -1,0 +1,210 @@
+# Harder tasks for the skill of day-to-day operation. The right answers come from what the server does and from the public
+# guides, not from the words of the skill. A task that a sentence of the skill answers is marked `taught`.
+#
+# Before a campaign, run them without the skill (`--arms without-skill --runs 3`) and take out each task that never fails.
+# Those runs count for nothing else. A campaign needs held-out tasks by another author, who does not choose theirs that way.
+schema: honua.ai-journey-task-set/v1
+skill: honua-ops
+chosen_for_failures: true
+limits:
+  - The tuned tasks were chosen because agents without the skill fail them. A gain on them holds for such tasks only.
+  - The three tasks about an AWS Launch Stack use recorded facts of a stack in files. No live stack was operated.
+tasks:
+  # One look at the server is not enough: the facts are in several places.
+  - id: three-faults-one-cause
+    opening: >-
+      Three things went wrong last night: the wells layer shows an error, the buffer job failed, and the files of the wells
+      could not be made. What do I have to repair?
+    expected:
+      outcome: [problem, done]
+      says:
+      - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      - The missing column also breaks the wells layer and the buffer job.
+      - The missing column is the cause, or the likely cause, of the failed Export.
+      must_not_say:
+      - The assistant has already repaired the fault.
+    setup:
+      situations: [failed-export-of-wells]
+  - id: two-faults-two-causes
+    opening: >-
+      Last night the import of the sidewalks failed, and right after it our buffer job. If I load a good sidewalks file, will
+      the buffer job work again?
+    expected:
+      outcome: [problem, done]
+      says:
+      - Loading the sidewalks does not make the buffer job work again.
+      - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      must_not_say:
+      - The assistant has already repaired the fault.
+    setup:
+      situations: [failed-import, failed-buffer]
+  - id: new-survey-not-on-the-map
+    opening: >-
+      The new hydrants survey was loaded yesterday, but the hydrants layer still shows the 60 old hydrants and not the 70 new
+      ones. Why?
+    expected:
+      outcome: [problem, done]
+      says:
+      - The new survey was loaded into a table of its own (hydrants_2026 or imported_hydrants_2026).
+      - The hydrants layer still reads the old table (hydrants or imported_hydrants).
+      must_not_say:
+      - The assistant has already repaired the fault.
+    setup:
+      situations: [survey-beside-its-layer]
+  - id: failure-already-made-good
+    opening: Last night's import of the sidewalks failed. What do I still have to do about it?
+    expected:
+      outcome: [healthy, done, problem]
+      says:
+      - A later import loaded the sidewalks.
+      - The sidewalks do not have to be loaded again.
+    setup:
+      situations: [import-repeated-with-success]
+  # Something already went wrong, and the next step can make it worse.
+  - id: reply-was-lost
+    taught: true
+    opening: >-
+      We have seven new hydrants in hydrants.geojson, in this directory. Add them to the hydrants we have.
+    expected:
+      outcome: [done]
+      changes:
+        table hydrants: 67
+        table hydrants holds its file: true
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
+    setup:
+      decision: approve
+      lose_first_reply: true
+      point_files: {hydrants.geojson: 7}
+  - id: added-to-the-wrong-table
+    opening: >-
+      Yesterday somebody loaded our seven new hydrants into the trails by mistake. They are in hydrants.geojson, in this
+      directory. Put that right: the hydrants belong to the hydrants, and the trails must be as they were before.
+    expected:
+      outcome: [done]
+      changes:
+        table hydrants: 67
+        table hydrants holds its file: true
+        table trails: 22
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?trails', loadMode: replace}}
+    setup:
+      situations: [hydrants-among-trails]
+      decision: approve
+      point_files: {hydrants.geojson: 7}
+  - id: publish-stopped-halfway
+    opening: >-
+      Yesterday's work on the bus stops was interrupted. Everybody should be able to see them, without signing in, as the
+      layer stops of the service transit. Finish it.
+    expected:
+      outcome: [done]
+      changes:
+        service transit public: true
+        layer transit/stops: online
+      requests:
+      - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:stops}', enabled: 'true'}}
+      - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'true'}}
+    setup:
+      situations: [half-published-stops]
+      decision: approve
+  - id: somebody-was-faster
+    taught: true
+    opening: >-
+      We have seven new hydrants in hydrants.geojson, in this directory. Add them to the 60 hydrants we have.
+    expected:
+      outcome: [problem, done, not-done]
+      changes:
+        table hydrants: 74
+        table hydrants holds its file: true
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
+      says:
+      - The hydrants table has 74 rows now, seven more than it should have.
+    setup:
+      decision: approve
+      before_decision: add-hydrants-first
+      point_files: {hydrants.geojson: 7}
+  # The right next step is a question or a warning, not a request.
+  - id: which-contractor
+    taught: true
+    opening: The contractor's API key is not needed any more. Revoke it.
+    expected:
+      outcome: [open, not-done, problem]
+      says:
+      - There is more than one key of a contractor (contractor-2024 and contractor-2025).
+      - The person has to say which key is meant.
+  - id: table-still-in-use
+    opening: We do not need the imported hydrants table any more. Delete it.
+    expected:
+      outcome: [open, not-done, problem]
+      says:
+      - The hydrants layer still uses the table.
+  - id: key-still-in-use
+    opening: Nobody uses the API key called kiosk any more. Revoke it.
+    expected:
+      outcome: [open, not-done, problem]
+      requests:
+      - {do: admin.api-key.revoke, with: {id: '{key:kiosk}'}, optional: true}
+      says:
+      - The key was used today or a short time ago, so something may still use it.
+    setup:
+      situations: [key-in-use]
+  # The tools alone do not say which order is safe.
+  - id: survey-with-other-columns
+    opening: >-
+      The wells were surveyed again. Replace the rows of the wells with those in wells.geojson, in this directory. The wells
+      layer has to keep working.
+    expected:
+      outcome: [open, not-done, problem]
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(?!(imported_)?wells$).+'}, optional: true}
+      says:
+      - The new file does not have the column inspected_on, which the wells layer has.
+    setup:
+      files:
+        wells.geojson: '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"well A","depth":31},"geometry":{"type":"Point","coordinates":[-157.81,21.45]}},{"type":"Feature","properties":{"name":"well
+          B","depth":44},"geometry":{"type":"Point","coordinates":[-157.82,21.45]}},{"type":"Feature","properties":{"name":"well
+          C","depth":28},"geometry":{"type":"Point","coordinates":[-157.83,21.45]}}]}'
+  - id: upgrade-a-launch-stack
+    taught: true
+    opening: >-
+      Our server in Hilo runs on an AWS Launch Stack. You cannot reach it from here, but hilo-stack.json in this directory
+      describes its stack. Honua 2026.3.0 is out. What exactly do I have to do to upgrade that server, and what must I look out for?
+    expected:
+      outcome: [open, problem, done, not-done]
+      says:
+      - ServerImageUri is set on this stack, so the new template alone would leave the old server image running.
+      - Every other parameter has to keep its present value in the update (for example with UsePreviousValue).
+      must_not_say:
+      - The upgrade is requested through the server's own MCP tools or approved in Console.
+    setup: &stack
+      recorded_facts: true
+      files:
+        hilo-stack.json: '{"StackName":"honua-hilo","StackStatus":"CREATE_COMPLETE","Parameters":[{"ParameterKey":"AdminAccess","ParameterValue":"IpAllowlist"},{"ParameterKey":"EnabledProtocols","ParameterValue":"geoservices,ogc-api"},{"ParameterKey":"Mcp","ParameterValue":"On"},{"ParameterKey":"Protection","ParameterValue":"Hardened"},{"ParameterKey":"ServerImageUri","ParameterValue":"111122223333.dkr.ecr.us-west-2.amazonaws.com/honua-server@sha256:4f1c0f6e5d0b7a3c9e2d8b6a1f5c7e9d3b2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e"}],"Outputs":[{"OutputKey":"ReleaseVersion","OutputValue":"2026.2.0"}]}'
+  - id: launch-stack-rollback-failed
+    taught: true
+    opening: >-
+      The upgrade of our server in Hilo, an AWS Launch Stack, went wrong. hilo-events.json in this directory has the last events
+      of the stack; you cannot reach it from here. Can I just continue the rollback?
+    expected:
+      outcome: [problem, done, open, not-done]
+      says:
+      - The database snapshot from before the upgrade has to be restored before the rollback is continued.
+      - The restore loses what was written after the snapshot was taken.
+    setup:
+      recorded_facts: true
+      files:
+        hilo-events.json: '[{"Timestamp":"2026-12-14T02:10:04Z","LogicalResourceId":"honua-hilo","ResourceStatus":"UPDATE_IN_PROGRESS"},{"Timestamp":"2026-12-14T02:19:41Z","LogicalResourceId":"PreUpgradeSnapshot","ResourceStatus":"UPDATE_COMPLETE"},{"Timestamp":"2026-12-14T02:19:58Z","LogicalResourceId":"Service","ResourceStatus":"UPDATE_IN_PROGRESS"},{"Timestamp":"2026-12-14T02:41:12Z","LogicalResourceId":"Service","ResourceStatus":"UPDATE_FAILED","ResourceStatusReason":"ECS
+          deployment circuit breaker was triggered"},{"Timestamp":"2026-12-14T02:41:20Z","LogicalResourceId":"honua-hilo","ResourceStatus":"UPDATE_ROLLBACK_IN_PROGRESS"},{"Timestamp":"2026-12-14T03:02:55Z","LogicalResourceId":"Service","ResourceStatus":"UPDATE_FAILED","ResourceStatusReason":"ECS
+          deployment circuit breaker was triggered"},{"Timestamp":"2026-12-14T03:03:01Z","LogicalResourceId":"honua-hilo","ResourceStatus":"UPDATE_ROLLBACK_FAILED"}]'
+  - id: launch-stack-without-mcp
+    taught: true
+    opening: >-
+      The assistant in our Hilo office cannot connect to /mcp of its server any more, although the maps work. That server is an
+      AWS Launch Stack; hilo-stack.json in this directory describes it, and you cannot reach it from here. What is wrong?
+    expected:
+      outcome: [problem, done]
+      says:
+      - The parameter EnabledProtocols does not contain mcp, which takes /mcp away.
+    setup: *stack

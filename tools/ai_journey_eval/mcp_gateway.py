@@ -20,10 +20,15 @@ FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Pr
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
 REFUSED_CODE = -32601
+LOST_REPLY = {'code': -32000, 'message': 'The connection closed before the reply arrived.'}
 USER_AGENT = 'honua-journey-eval/1'
 EDGE_REFUSALS = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.GATEWAY_TIMEOUT})
 BLOCKED_URI_PREFIXES = ('skill://',)
 _ISSUED_KEY = re.compile(r'hnua_[\w-]+')
+
+
+def files_a_request(result: Mapping[str, object] | None) -> bool:
+    return bool(((result or {}).get('structuredContent') or {}).get('requiresApproval'))
 
 
 def _is_blocked_uri(uri: object) -> bool:
@@ -69,8 +74,9 @@ class McpGateway:
     The agent never holds the server's key, and through MCP it can call only the tools those views list.
     """
 
-    def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path) -> None:
+    def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path, *, loses_first_reply: bool = False) -> None:
         self.upstream, self.views, self.record = upstream, views, record
+        self._loses_next_reply = loses_first_reply
         self.allowed: set[str] = set()
         self.listed: set[str] = set()
         self.calls: list[dict] = []
@@ -155,9 +161,20 @@ class McpGateway:
         messages = response_messages(content_type, answer) if answer else []
         if method == 'resources/list' and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
+        if self._loses(messages):
+            messages = [{'jsonrpc': '2.0', 'id': message.get('id'), 'error': LOST_REPLY}]
+            content_type, answer = 'application/json', json.dumps(messages[0]).encode()
+            received = {**received, 'Content-Type': content_type}
         self._keep(name, message, messages, received_at)
         kept = {header: received[header] for header in FORWARDED_RESPONSE_HEADERS if received.get(header)}
         return status, kept, answer
+
+    def _loses(self, messages: list[dict]) -> bool:
+        """Once, if the task says so: the server stored the request, and the agent does not hear of it."""
+        with self._lock:
+            loses = self._loses_next_reply and any(files_a_request(message.get('result')) for message in messages)
+            self._loses_next_reply &= not loses
+        return loses
 
     def _exchange(self, request: Request) -> tuple[int, Mapping[str, str], bytes]:
         try:

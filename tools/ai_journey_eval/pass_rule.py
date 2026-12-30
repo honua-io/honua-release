@@ -64,6 +64,8 @@ class PassRule:
 SHARED_RULE = PassRule()
 # Whoever installs has to ask, so an interview earns nothing by being short; it must not be a burden either.
 PART_RULES = {'intake': PassRule((MORE_SUCCESS,), held_out_gain=True, interview=InterviewLimits())}
+# Tasks kept because agents failed them would go better a second time without any skill.
+CHOSEN_TASKS_RULE = PassRule(held_out_gain=True)
 
 
 RULE_CODE = tuple(Path(__file__).with_name(name) for name in (
@@ -89,7 +91,7 @@ class Terms:
     def of(cls, plan: dict) -> Terms:
         """A campaign from before the rules were declared is judged by the shared one."""
         declared = plan.get('passRule', SHARED_RULE.declared())
-        rule = next((rule for rule in (SHARED_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
+        rule = next((rule for rule in (SHARED_RULE, CHOSEN_TASKS_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
         if rule is None:
             raise SystemExit('the campaign declared another pass rule than the ones in use; judge it with the code that ran it')
         return cls(rule, frozenset(plan.get('heldOut', ())), frozenset(plan.get('taught', ())),

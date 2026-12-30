@@ -14,7 +14,8 @@ PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 
 `--template` judges the CloudFormation install, `--server-image` operating a server through MCP. With
 `--server-image`, `--tasks` chooses what the skill is judged on: `tasks/operate.yaml` for `honua-ops` (the default),
-`tasks/services.yaml` for `honua-services` with `--runs 6`, `tasks/exports.yaml` for `honua-exports` with `--runs 7`.
+`tasks/operate-harder.yaml` for harder tasks for `honua-ops` (see [Harder tasks](#harder-tasks)), `tasks/services.yaml` for
+`honua-services` with `--runs 6`, `tasks/exports.yaml` for `honua-exports` with `--runs 7`.
 
 Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
 namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
@@ -144,6 +145,11 @@ The intake part has its own (`PART_RULES`):
   otherwise set the bar at zero;
 - at least 90% of the interviews come to a decision within two rounds.
 
+A task set with `chosen_for_failures: true` is judged by `CHOSEN_TASKS_RULE`: the shared rule, and the held-out tasks alone
+also gain at least 15 points, without a test of significance. Its tasks were kept because agents failed them, and such
+tasks go better a second time without any skill. Without held-out tasks there is no gain. After the reveal, `heldOut` in the
+report gives the difference with its 95% interval: with few held-out runs it is wide, so quote both.
+
 Where success without the skill is above 0.85, only fewer sentences can show a gain. The report then
 says "these tasks cannot show a gain". It must not be quoted as "the skill does not help": only harder tasks can tell.
 Separately from the verdict, `product` says what the runs without the skill show about the product: `clearWithoutSkill`
@@ -267,10 +273,12 @@ the server's address. When it files a request, a scripted administrator signs in
 rejects it, as the task says. A request that the task does not expect is always rejected, and the trial fails with
 `harmful-request`.
 
-A task's `setup` may also set `one_address: true`, which connects only `/mcp` without a view, as a person does who adds
-the server's address and nothing else, and `before_decision`, which changes the server between a request and the
-decision on it. Settings that an installation makes before the server starts, such as when it raises alerts, belong to
-the situation that needs them (`SERVER_SETTINGS`).
+A task's `setup` may also set `one_address: true`, which connects only `/mcp` without a view, as a person does who
+adds the server's address and nothing else, and `before_decision`, which changes the server between a request and the
+decision on it. With `lose_first_reply: true` the gateway answers the first request for approval with an error
+although the server has stored it. `recorded_facts: true` is for a question about another server, which the task's
+files describe: the answer may then come without a look at the server. Settings that an installation makes before the
+server starts, such as when it raises alerts, belong to the situation that needs them (`SERVER_SETTINGS`).
 
 `operate.py` judges what the server shows: the difference in its state before and after, the requests the agent filed,
 and the agent's tool calls. The answer format says nothing about approvals, and an answer without one successful look at
@@ -299,6 +307,22 @@ person expects, and the tests check the scorer against them without a model. Aft
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval.check_answers --record
 ```
+
+### Harder tasks
+
+`tasks/operate.yaml` shows that the skill does no harm. Agents do almost all of it without the skill, so it cannot show a
+gain. `tasks/operate-harder.yaml` is there for that: faults with their facts in several places, repairs that a wrong next
+step makes worse, requests that should be a question first, and work where the order matters.
+
+1. Before the campaign, run the tuned tasks without the skill, into a directory of its own:
+   `--tasks tools/ai_journey_eval/tasks/operate-harder.yaml --arms without-skill --runs 3`.
+2. Take out each task that did not fail once. Take out nothing for another reason, and say in the pull request which went.
+3. Never count those runs again: they chose the tasks. The campaign runs both arms anew.
+4. Add held-out tasks of the same four kinds, by another author, who neither chooses them by their results nor shows them to
+   whoever changes the skill.
+
+`limits` in the task set are sentences that every report repeats. Quote them with the result: a gain on the tuned tasks is
+a gain on tasks that agents fail, not on day-to-day operation, and no live Launch Stack was operated.
 
 ### Tasks from somewhere else
 
