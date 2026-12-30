@@ -2,7 +2,8 @@ name: live-failure-suite
 run-name: >-
   ${{ inputs.case_set == 'soak' && format('Soak, {0}{1}', inputs.stack_variant, inputs.soak_dry_run && ', dry run' || '')
   || inputs.case_set == 'soak-verdict' && format('Soak verdict on run {0}', inputs.soak_run)
-  || format('Live failure suite ({0} / {1})', inputs.case_set, inputs.stack_variant) }}
+  || format('Live failure suite ({0} / {1}){2}', inputs.case_set, inputs.stack_variant,
+  contains(inputs.cases, ';') && ', side by side' || '') }}
 
 on:
   workflow_dispatch:
@@ -34,7 +35,7 @@ on:
           - custom
         default: core
       cases:
-        description: Comma-separated case ids when case_set is custom
+        description: Comma-separated case ids when case_set is custom; a semicolon starts another install side by side
         required: false
         type: string
         default: ""
@@ -59,7 +60,7 @@ on:
         type: string
         default: ""
       soak_parallel:
-        description: How many parts of the soak run side by side, each on an install of its own
+        description: How many parts of a soak, or groups of cases, run side by side, each on an install of its own
         required: false
         type: string
         default: "3"
@@ -136,6 +137,7 @@ jobs:
         env:
           STACK_VARIANT: ${{ inputs.stack_variant }}
           CASE_SET: ${{ inputs.case_set }}
+          CASES: ${{ inputs.cases }}
           SOAK_MINUTES: ${{ inputs.soak_minutes }}
           SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
           SOAK_PARALLEL: ${{ inputs.soak_parallel }}
@@ -144,8 +146,11 @@ jobs:
           python3 tools/live_failure_suite/soak/command.py matrix \
             --run-id "$GITHUB_RUN_ID" \
             --case-set "$CASE_SET" \
+            --cases "$CASES" \
             --stack-variant "$STACK_VARIANT" \
             --server-image "$SERVER_IMAGE" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
             --seed "$SOAK_SEED" \
             --minutes "$SOAK_MINUTES" \
             --parallel "$SOAK_PARALLEL" | tee -a "$GITHUB_OUTPUT"
@@ -157,7 +162,8 @@ jobs:
       ${{ inputs.case_set == 'soak'
       && format('soak part {0} of {1}, {2}, source {3}', matrix.entry.part, needs.matrix.outputs.parts,
       needs.matrix.outputs.digest, needs.matrix.outputs.source)
-      || 'live-failure-suite' }}
+      || matrix.entry.part != 0 && format('live-failure-suite, install {0} of {1}', matrix.entry.part,
+      needs.matrix.outputs.parts) || 'live-failure-suite' }}
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.soak_parallel) }}
@@ -170,7 +176,7 @@ jobs:
       INSTALL_ID: ${{ matrix.entry.install }}
       STACK_VARIANT: ${{ inputs.stack_variant }}
       CASE_SET: ${{ inputs.case_set }}
-      CASES: ${{ inputs.cases }}
+      CASES: ${{ matrix.entry.cases }}
       SOAK_MINUTES: ${{ inputs.soak_minutes }}
       SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
       SOAK_PART: ${{ matrix.entry.part }}
@@ -266,7 +272,7 @@ jobs:
           exit 1
 
       - name: Assume release gate OIDC role
-        if: inputs.case_set == 'soak'
+        if: matrix.entry.part != 0
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
@@ -275,7 +281,7 @@ jobs:
           role-session-name: honua-gate-release-${{ matrix.entry.install }}
 
       - name: Assume the role that may read what the account's installs share
-        if: inputs.case_set == 'soak'
+        if: matrix.entry.part != 0
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
@@ -285,8 +291,8 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-reserve-${{ matrix.entry.install }}
 
-      - name: Reserve the account for the soak
-        if: inputs.case_set == 'soak'
+      - name: Reserve the account for installs side by side
+        if: matrix.entry.part != 0
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/gate_reservation.py reserve-for-soak
@@ -315,7 +321,7 @@ jobs:
             --variant "$STACK_VARIANT" \
             --harness harness \
             --evidence-dir "$RUNNER_TEMP/live-failure-suite" \
-            --soak-run "${{ inputs.case_set == 'soak' && github.run_id || '' }}" \
+            --soak-run "${{ matrix.entry.part != 0 && github.run_id || '' }}" \
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
       - name: Renew the gate lane role for the experiments

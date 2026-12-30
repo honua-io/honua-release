@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+
+import pytest
 import yaml
 
+from tools.gate_reservation import SUITE_SIDE_BY_SIDE
 from tools.live_failure_suite.cli import SIGN_IN_ANSWERS
 from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
@@ -20,6 +23,9 @@ from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
+
+
+BAD_IMAGE = "registry.example/honua@sha256:" + "b" * 64
 
 
 def _load_workflow() -> tuple[str, dict]:
@@ -218,7 +224,7 @@ def test_the_plan_gives_a_soak_one_job_a_part_and_the_suite_one_job(capsys, monk
     monkeypatch.setattr(command, "read_server_image", lambda _address: ServerImage("sha256:d", "1" * 40))
     asked = ["matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", "a.b/c@sha256:d"]
     assert command.main([*asked, "--case-set", "core"]) == 0
-    assert capsys.readouterr().out == 'entries=[{"part": 0, "install": "52"}]\nparts=1\n'
+    assert capsys.readouterr().out == 'entries=[{"part": 0, "install": "52", "cases": ""}]\nparts=1\n'
     soak = [*asked, "--case-set", "soak", "--seed", "7", "--minutes", "170"]
     assert command.main([*soak, "--parallel", "3"]) == 0
     outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
@@ -230,15 +236,60 @@ def test_the_plan_gives_a_soak_one_job_a_part_and_the_suite_one_job(capsys, monk
         assert command.main([*soak, "--parallel", parallel]) == 1
 
 
-def test_a_soak_reserves_the_account_before_its_first_install():
+def test_groups_of_cases_run_side_by_side_on_installs_of_their_own(capsys):
+    asked = ["matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", "a.b/c@sha256:d"]
+    split = [*asked, "--bad-image-uri", BAD_IMAGE, "--case-set", "custom", "--parallel", "2", "--cases"]
+    assert command.main([*split, "ecs_task_kill,expired_credential;upgrade_bad_image"]) == 0
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert json.loads(outputs["entries"]) == [
+        {"part": 1, "install": install_id(52, 1), "cases": "ecs_task_kill,expired_credential"},
+        {"part": 2, "install": install_id(52, 2), "cases": "upgrade_bad_image"}]
+    assert outputs["parts"] == "2"
+    assert command.main([*split, "ecs_task_kill;upgrade_bad_image", "--case-set", "core"]) == 1
+    assert command.main([*split, "ecs_task_kill;upgrade_bad_image", "--parallel", "5"]) == 1
+
+
+@pytest.mark.parametrize("cases, reason", [
+    ("ecs_task_kill;", "at least one case id"), (";", "at least one case id"),
+    ("ecs_task_kill,; ecs_task_kill", "a case runs on one install only: ecs_task_kill"),
+    ("ecs_task_kill;nope", "nope"), ("ecs_task_kill;mixed_load_rolling_update", "requires stack variant 'standard'"),
+    ("ecs_task_kill;upgrade_good_image", "good_image_uri")])
+def test_a_group_that_cannot_run_ends_the_run_before_any_install(capsys, cases, reason):
+    assert command.main([
+        "matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", BAD_IMAGE,
+        "--case-set", "custom", "--parallel", "2", "--cases", cases]) == 1
+    captured = capsys.readouterr()
+    assert reason in captured.err and not captured.out
+
+
+def test_a_trailing_comma_in_two_groups_is_no_repeated_case():
+    assert command.main([
+        "matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", BAD_IMAGE,
+        "--case-set", "custom", "--parallel", "2", "--cases", "ecs_task_kill,;expired_credential,"]) == 0
+
+
+def test_the_matrix_gets_the_images_that_the_cases_need():
+    _, doc = _load_workflow()
+    [plan] = [step["run"] for step in doc["jobs"]["matrix"]["steps"] if step.get("id") == "matrix"]
+    assert '--good-image-uri "$GOOD_IMAGE_URI"' in plan and '--bad-image-uri "$BAD_IMAGE_URI"' in plan
+
+
+def test_a_run_with_groups_of_cases_is_found_by_its_title_and_runs_the_cases_of_its_group():
+    _, doc = _load_workflow()
+    assert f"contains(inputs.cases, '{command.NEXT_INSTALL}') && '{SUITE_SIDE_BY_SIDE}' || ''" in " ".join(
+        doc["run-name"].split())
+    assert doc["jobs"]["live-failure-suite"]["env"]["CASES"] == "${{ matrix.entry.cases }}"
+
+
+def test_installs_side_by_side_reserve_the_account_before_the_first_one():
     _, doc = _load_workflow()
     steps = doc["jobs"]["live-failure-suite"]["steps"]
     names = [step.get("name") for step in steps]
-    reserve = names.index("Reserve the account for the soak")
+    reserve = names.index("Reserve the account for installs side by side")
     assert reserve < names.index(INSTALL_STEP) and "LEFTOVER_LIST_ROLE" in steps[reserve - 1]["with"]["role-to-assume"]
-    assert {step["if"] for step in steps[reserve - 2:reserve + 1]} == {"inputs.case_set == 'soak'"}
+    assert {step["if"] for step in steps[reserve - 2:reserve + 1]} == {"matrix.entry.part != 0"}
     create = steps[names.index(INSTALL_STEP)]["run"]
-    assert "--soak-run \"${{ inputs.case_set == 'soak' && github.run_id || '' }}\"" in create
+    assert "--soak-run \"${{ matrix.entry.part != 0 && github.run_id || '' }}\"" in create
 
 
 def test_the_deletion_is_part_of_the_record_that_the_soak_is_judged_by():
