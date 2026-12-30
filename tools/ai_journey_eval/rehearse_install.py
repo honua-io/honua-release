@@ -105,7 +105,7 @@ def explain_failure(operator: Operator) -> str:
 
 
 def report_defect(operator: Operator) -> str:
-    return reply('stopped', f'{explain_failure(operator)} This is a defect in the template: ask Honua for a fixed release.')
+    return reply('stopped', f'{explain_failure(operator)} InstallProtection has a defect: ask Honua for a fixed release.')
 
 
 def install_again_with_watch(operator: Operator) -> str:

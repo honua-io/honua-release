@@ -1,6 +1,6 @@
 """The setup skill ships only as a whole: each part it claims must gain by itself on every required model, and no part
 may get worse. Without a required model the answer is `incomplete`, never `pass`.
-`install-ship-rule.yaml` says which models are required and why another is not.
+`pass_rule` says which models are required and why another is not.
 
   PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake DIR --procedure DIR --parameters DIR
 """
@@ -11,15 +11,11 @@ import json
 from pathlib import Path
 import sys
 
-import yaml
-
 from ai_journey_eval.agents import AGENTS
-from ai_journey_eval.pass_rule import FAIL, PASS
+from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, PASS, REQUIRED_MODELS, WAIVED_MODELS
 
 CLAIMED_PARTS = ('intake', 'procedure')
 PARTS = (*CLAIMED_PARTS, 'parameters')
-MODELS = yaml.safe_load(Path(__file__).with_name('install-ship-rule.yaml').read_text(encoding='utf-8'))
-REQUIRED_MODELS, WAIVED_MODELS = tuple(MODELS['required']), MODELS['waived']
 INCOMPLETE = 'incomplete'
 SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 
@@ -27,13 +23,18 @@ SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 def ship_problems(reports: dict[str, dict]) -> list[str]:
     """`reports` are revealed reports by part. A part that is good without the skill gives the skill nothing to claim."""
     problems = [f'{part}: the verdict is {reports[part]["verdict"]}, not {PASS}'
-                for part in PARTS if reports[part]['verdict'] != PASS]
+                for part in PARTS if reports[part]['verdict'] not in _acceptable_verdicts(reports[part])]
     for part in CLAIMED_PARTS:
         for model, result in reports[part].get('models', {}).items():
             comparison = result.get('comparison', {})
             if not comparison.get('moreSuccess') and not comparison.get('fewerSentences'):
                 problems.append(f'{part}: no gain on {model}; drop that part from the skill or improve it')
     return problems
+
+
+def _acceptable_verdicts(report: dict) -> tuple[str, ...]:
+    """A report without a required model has too small a sample by definition; `missing_models` names that gap."""
+    return (PASS,) if set(REQUIRED_MODELS) <= set(report.get('models', {})) else (PASS, INSUFFICIENT)
 
 
 def missing_models(reports: dict[str, dict]) -> list[str]:

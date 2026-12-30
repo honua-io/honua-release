@@ -166,10 +166,13 @@ def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
     (first / 'crashed/opus-with-skill-plain-1/1/trial.json').write_text('{"status": "crashed"}')
     part = InstallParameters(template)
     (first / 'campaign.json').write_text(json.dumps(part.identity() | {
-        'answerContract': part.answer_contract,
+        'answerContract': part.answer_contract, 'models': {'opus': 'claude-opus-5-6'},
         'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]}))
     inputs = ['--template', str(template), '--tasks', str(tasks)]
     main(['rescore', str(first), *inputs, '--output', str(tmp_path / 'second')])
-    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['crashedAttempts'] == 1
+    assert report['modelIds'] == {'opus': 'claude-opus-5-6'}
+    assert report['requiredModels'] == ['opus'] and 'waived' in report['waivedModels']['sol']
     main(['rescore', str(tmp_path / 'second'), *inputs, '--output', str(tmp_path / 'third')])
     assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1

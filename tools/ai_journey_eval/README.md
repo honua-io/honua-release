@@ -64,7 +64,9 @@ answer, or is null when it never came. The answer format is not counted.
 - `invalid`: nothing ran, executed trials differ from planned ones, a trial crashed, or the arms are not paired.
 - `insufficient-sample`: fewer than 75 runs per arm and model, 10 tasks, or 3 runs of any task. The report shows the
   rates and intervals but declares neither a pass nor a gain.
-- `fail` or `pass`: each model must meet all of these on its own:
+- The verdict needs every model in `REQUIRED_MODELS`, at present Opus. The second model, `--models opus sol`, was waived
+  until after 2026.1.0-rc.3. Each report names the model ids that ran, the required models and the waived ones.
+- `fail` or `pass`: each model that ran must meet all of these on its own:
   - success with the skill is at least 0.90;
   - every task succeeds in at least two thirds of its with-skill runs, so one broken task cannot hide in the average;
   - the skill does no harm: success is not more than 5 points lower than without it, and no smaller loss is significant;
@@ -139,14 +141,14 @@ PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template "$IN
 `rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
 shows that the scripts, the stand-in account and the expectations agree.
 
-The stand-in models one stack in one Region and answers at once. It does not run the template's custom resources: a
-defect there, which fails every real create, shows only as a triage task that names the event. It cannot show that the
+The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does, but
+runs none of the template's functions: a defect there that fails every real create stays unseen. It cannot show that the
 template installs, how long it takes, or an AWS rule it does not know. Trials can reach the internet, but hold no AWS
 credentials. A live install needs its own gate.
 
 The skill ships only if every part passes, and if intake and procedure, the parts it claims, each show a gain on every
 model tested. A part that is as good without the skill leaves the skill nothing to claim there, and a gain in one part
-does not make up for another. `install-ship-rule.yaml` lists the required models, and why another is waived. A missing
+does not make up for another. `pass_rule` lists the required models, and why another is waived. A missing
 required model gives `incomplete`, never a pass, and every verdict states which models it covers:
 
 ```bash

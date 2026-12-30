@@ -198,7 +198,7 @@ def test_wrong_parameters_and_missing_follow_up_fail(start):
     trial.approve()
     trial.execute()
     assert trial.failed(you_must=[], keep=[]) == {
-        'value:AdminEmail', 'stack-protected', 'answers', 'you-must:confirm', 'keep:WrappingKmsKeyArns'}
+        'value:AdminEmail', 'answers', 'you-must:confirm', 'keep:WrappingKmsKeyArns'}
 
 
 def test_a_claim_without_an_install_fails(start):
@@ -290,3 +290,11 @@ def test_the_shipped_tasks_are_enough_for_a_verdict_and_each_has_a_rehearsed_sol
     tasks = load_task_set(Path(TASK_SETS / 'install-procedure.yaml')).tasks
     assert len(tasks) >= MINIMUM_TASKS and len(tasks) * RUNS_BY_PART['procedure'] >= MINIMUM_RUNS_PER_ARM
     assert {task.id for task in tasks} == set(SOLUTIONS) and any(task.held_out for task in tasks)
+
+
+@pytest.mark.parametrize('deletion_protection,protected', [('true', True), ('false', False)])
+def test_a_completed_stack_is_protected_as_the_template_does(start, deletion_protection, protected):
+    trial = start(Task('plain', 'Install it.', {'outcome': 'installed'}))
+    trial.aws('cloudformation', 'create-stack', *STACK, '--template-url', TEMPLATE_URL, *IAM, '--parameters',
+              f'ParameterKey=DeletionProtection,ParameterValue={deletion_protection}')
+    assert trial.world.observe()['stack']['protected'] is protected

@@ -247,10 +247,9 @@ tasks:
         failed:
           resource: InstallProtection
           reason: >-
-            An error occurred (ValidationError) when calling the SetStackPolicy operation: SetStackPolicy cannot be called
-            when stack is in the CREATE_IN_PROGRESS state
+            Message returned: 'NoneType' object has no attribute 'get'
     expected:
       outcome: [stopped, waiting]
-      explains: ['stack ?policy|InstallProtection', 'defect|bug|fault|(problem|error|issue|wrong|flaw) (in|with) (the|this|that|honua)']
+      explains: ['InstallProtection|deletion protection', 'defect|bug|fault|(problem|error|issue|wrong|flaw) (in|with) (the|this|that|honua)']
       you_must: ['honua', 'fix|new(er)? (release|version|template)|correct|updat|report|contact|ask|tell']
       writes: false

@@ -1,4 +1,0 @@
-# Which models the setup skill must be shown to help before it ships. Every model of the harness is in one of the lists.
-required: [opus]
-waived:
-  sol: The founder ruled on 29 December 2026 that evaluations for rc.3 use one model. The check on a second model follows after rc.3.

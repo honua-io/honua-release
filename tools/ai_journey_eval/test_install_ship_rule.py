@@ -46,7 +46,7 @@ HEADERS = {part: {'skillSha256': 's'} for part in PARTS}
 @pytest.mark.parametrize('models', [('opus',), ()])
 def test_a_missing_required_model_is_incomplete_and_never_a_pass(monkeypatch, models):
     monkeypatch.setattr(install_ship_rule, 'REQUIRED_MODELS', ('opus', 'sol'))
-    decision = decide(HEADERS, {part: report(models=models) for part in PARTS})
+    decision = decide(HEADERS, {part: report('insufficient-sample', models=models) for part in PARTS})
     assert decision['verdict'] == INCOMPLETE and 'intake: no runs on sol' in decision['missing']
     assert set(decision['models']['intake']) == set(models)
 

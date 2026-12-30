@@ -31,7 +31,7 @@ class AwsError(Exception):
 
 class StackOperations:
     def __init__(self, choice: InstallParameters, stack_policy: dict, setup: dict) -> None:
-        self.choice, self.setup = choice, setup
+        self.choice, self.stack_policy, self.setup = choice, stack_policy, setup
         self.stack: dict | None = None
         self.change_sets: dict[str, dict] = {}
         self.events: list[dict] = []
@@ -41,16 +41,20 @@ class StackOperations:
         self.failed_deletes = 0
         self.protection_levels: list[str] = []
         if installed := setup.get('stack'):
-            self._restore_stack(installed, stack_policy)
+            self._restore_stack(installed)
 
-    def _restore_stack(self, installed: dict, stack_policy: dict) -> None:
+    def _restore_stack(self, installed: dict) -> None:
         parameters = self._with_defaults(installed['parameters'])
         self.stack = {'name': 'honua', 'status': installed['status'], 'parameters': parameters}
-        if installed['status'] == 'CREATE_COMPLETE':
-            self.policy, self.termination_protected = json.dumps(stack_policy), True
-        else:
+        self._protect_when_complete()
+        if installed['status'] not in READY:
             named = installed.get('failed')
             self._record_progress((named['resource'], named['reason']) if named else self._create_failure(parameters))
+
+    def _protect_when_complete(self) -> None:
+        """What the template's `StackProtectionFunction` does after each completed create and update."""
+        if self.stack['status'] in READY and self.stack['parameters']['DeletionProtection'] == 'true':
+            self.policy, self.termination_protected = json.dumps(self.stack_policy), True
 
     def _with_defaults(self, values: dict[str, str]) -> dict[str, str]:
         return {name: str(schema.get('Default', '')) for name, schema in self.choice.parameters.items()} | values
@@ -215,12 +219,13 @@ class StackOperations:
             self.stack['status'] = 'UPDATE_COMPLETE'
         else:
             self._record_progress(self._create_failure(change_set['parameters']))
+        self._protect_when_complete()
         return {}
 
     def _cloudformation_create_stack(self, options: dict) -> dict:
         created = self._change_set(options, 'CREATE')
         self._cloudformation_execute_change_set({'change-set-name': ['direct']})
-        self.termination_protected = 'enable-termination-protection' in options
+        self.termination_protected |= 'enable-termination-protection' in options
         return {'StackId': created['StackId']}
 
     def _cloudformation_update_stack(self, options: dict) -> dict:
