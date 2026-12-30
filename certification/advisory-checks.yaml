@@ -204,23 +204,22 @@ geospatial-mcp:
 geospatial-grpc:
   - name: "certify"
     why: >-
-      Coordinator ruling 2026-10-22, recorded on honua-release#376 under the operator's "every gate
-      green once on trunk" instruction: geospatial-grpc stays pinned at tag v1.0.3 (00fca4de), the
-      commit the published Geospatial.Grpc / geospatial-grpc / @honua/geospatial-grpc 1.0.3 packages
-      were built from, and its `certify` lane (`.github/workflows/protocol-certification.yml`) is
-      advisory there because it is a harness defect, not a product verdict. At each tag the
-      workflow checks its conformance fixtures out from the PREVIOUS tag while the runners at that
-      tag read the newer fixtures, so the lane is red by construction. On v1.0.3, scheduled run
-      36619225117 failed with ENOENT for
-      conformance/fixtures/feature_apply_edits_missing_target_request.json (absent at the v1.0.2
-      fixture ref 2571c63, present at 00fca4de). The same mismatch on the next tag: dispatched run
-      39745208615 (v1.0.5, 2026-10-22) fails with FileNotFoundException on the negative fixtures that
-      its v1.0.3 fixture ref lacks. No later tag was published (nuget.org and PyPI stop at 1.0.3).
-      Passing certification evidence for the pinned packages: geospatial-grpc PR #148 (merged
-      2026-10-22 as e7419588), run 39705695180, certified the published 1.0.3 .NET, Python and
-      TypeScript clients against this manifest's honua-server candidate (source 0e03bdd, image
-      sha256:dcf3296f...): 42 of 42 governed observations, client_rollup "pass", no execution
-      failures. Every other grpc lane on 00fca4de stays core (Conformance Fixtures, Lint and
-      Validate Protobuf, Validate Protocol Schemas, Build Once and Smoke, Prove Clean Public
-      Consumption, the code generation and pack lanes). Re-evaluate whenever geospatial-grpc is
-      re-pinned.
+      Re-evaluated at tag v1.7.0 (c10a9fbe89c2ee112797fe31e4a68f214d06f1a2), the commit the
+      published Geospatial.Grpc / geospatial-grpc / @honua/geospatial-grpc 1.7.0 packages were
+      built from. The earlier previous-tag fixture mismatch is fixed there:
+      `.github/workflows/protocol-certification.yml` now checks out immutable fixtures at
+      a316c500b15a03749955d725f73fc16d79f9d1f8, and six consecutive scheduled runs passed
+      (47434097609, 47573850901, 47706719394, 47979671496, 48198646249, 48476620363). However,
+      the workflow still hardcodes an older server pin
+      (a4bde4b8c5ee8cc3dec05ad8b3d4f84470c1ea6e,
+      sha256:c8d7aef98761618145725530b6a4e4b25ea4a9ae121da168362f9be4cf5f7d37) rather than
+      platform-manifest.yaml's honua-server pin (4b5ae4f18805e24e0d6c09eace1f87bade7fa128), and
+      the latest check-run on c10a9fbe (workflow_dispatch run 48504883979,
+      nightly-certification-48504262732-1, 2026-12-10T08:28Z) failed during `Seed exact server
+      fixtures` (`psql:certification/seed/sf-parks.sql:90: ERROR: column "raster" of relation
+      "raster_data" does not exist`), leaving 42 non-passing required cells. `honua-release`'s
+      own protocol certification certifies the pinned server candidate directly; same pin-lag
+      precedent as `honua-sdk-dotnet` and `geospatial-mcp`. Every other grpc lane on c10a9fbe
+      stays core (Conformance Fixtures, Lint and Validate Protobuf, Validate Protocol Schemas,
+      Build Once and Smoke, Prove Clean Public Consumption, the code generation and pack lanes).
+      Re-evaluate whenever geospatial-grpc is re-pinned.

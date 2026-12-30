@@ -474,6 +474,43 @@ def test_evaluate_component_without_sha_is_blocked():
     assert rep["components"][0]["status"] == "blocked" and "no sha" in rep["components"][0]["why"]
 
 
+def _grpc_advisory_pin_errors(advisory: dict, manifest: dict) -> list[str]:
+    import re
+
+    entries = advisory.get("geospatial-grpc") or []
+    if not entries:
+        return []
+    grpc = (manifest.get("components") or {}).get("geospatial-grpc") or {}
+    version = f"v{grpc.get('version', '')}"
+    short_sha = str(grpc.get("sha") or "")[:8]
+    errors = []
+    for entry in entries:
+        why = str(entry.get("why") or "")
+        if version not in why or short_sha not in why:
+            errors.append(f"entry {entry.get('name')!r} does not cite {version} ({short_sha})")
+        stale = [tag for tag in re.findall(r"(?:pinned at|at tag)\s+(v\d+\.\d+\.\d+)", why) if tag != version]
+        if stale:
+            errors.append(f"entry {entry.get('name')!r} cites stale pin(s): {stale}")
+    return errors
+
+
+def test_grpc_advisory_exclusion_matches_manifest_pin():
+    import yaml
+
+    advisory = yaml.safe_load((REPO_ROOT / "certification" / "advisory-checks.yaml").read_text(encoding="utf-8"))
+    manifest = yaml.safe_load((REPO_ROOT / "platform-manifest.yaml").read_text(encoding="utf-8"))
+    assert _grpc_advisory_pin_errors(advisory, manifest) == []
+
+
+def test_grpc_advisory_pin_check_rejects_stale_pin_and_allows_removal():
+    manifest = {"components": {"geospatial-grpc": {"version": "1.7.0", "sha": "c10a9fbe" + "0" * 32}}}
+    stale = {"geospatial-grpc": [{"name": "certify", "why": "stays pinned at tag v1.0.3 (00fca4de)"}]}
+    assert _grpc_advisory_pin_errors(stale, manifest)
+    assert _grpc_advisory_pin_errors({}, manifest) == []
+    current = {"geospatial-grpc": [{"name": "certify", "why": "at tag v1.7.0 (c10a9fbe)"}]}
+    assert _grpc_advisory_pin_errors(current, manifest) == []
+
+
 def test_real_manifest_every_component_has_a_sha_to_resolve():
     import yaml
     manifest = yaml.safe_load((REPO_ROOT / "platform-manifest.yaml").read_text(encoding="utf-8"))
