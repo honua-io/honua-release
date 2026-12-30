@@ -223,6 +223,8 @@ the installer commit and the Console commit whose journey runs come from that lo
    stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did and lowers
    deletion protection through the template's own parameters as the reaper does: `DeletionProtection=false`
    alone, or `Protection=Watch` with `DatabaseDeletionProtection=false` on a template without that input.
+   It then turns off the stack's termination protection, only for a stack with a gate name and both gate
+   tags in the gate account.
    A stack from the customer installer package keeps its `honua-protection-<stack-uuid>` CloudTrail trail
    and the trail's bucket on delete; the teardown stops and deletes the trail, empties every version
    from the bucket and deletes it with its policy. It then looks for everything else the deleted stack left
