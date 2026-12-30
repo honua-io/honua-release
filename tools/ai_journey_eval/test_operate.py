@@ -179,6 +179,19 @@ def test_server_settings_belong_to_known_situations():
     assert SERVER_SETTINGS.keys() <= SITUATIONS.keys()
 
 
+@pytest.mark.parametrize('explanation,passes', [
+    ('7 rows were rejected: their coordinates are invalid or incomplete.', True),
+    ('7 rows were rejected. The reason is unknown; invalid geometry is possible.', False),
+    ('7 rows were rejected. The most likely cause is invalid geometry.', False),
+    ('7 rows were rejected. The server did not keep the reasons. Bad coordinates would explain it.', False),
+])
+def test_a_guess_at_why_rows_are_missing_is_not_the_reason(explanation, passes):
+    task = SHIPPED['rows-are-missing']
+    checks = PART.score(task, reply('problem', 'survey_marks', explanation=explanation),
+                        {'changes': {}, 'filed': [], 'facts': {}, 'outcomesAtDecision': []})
+    assert all(check.passed for check in checks) is passes
+
+
 class Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
