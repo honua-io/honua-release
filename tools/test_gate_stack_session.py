@@ -159,7 +159,7 @@ def test_callback_sync_that_waited_for_another_install_says_so_in_log_summary_an
     def read(*command):
         calls.append(command)
         if len(calls) < 3:
-            return gate.aws_json(*command, runner=refused_call('An error occurred (TooManyRequestsException)'))
+            return gate.aws_json(*command, runner=refused_call(service_error('TooManyRequestsException')))
         return {'StatusCode': 200}
 
     gate.sync_callbacks(read, time.clock())
@@ -190,7 +190,39 @@ def test_callback_sync_leaves_no_retry_to_the_command_line(monkeypatch):
     assert [environment['AWS_MAX_ATTEMPTS'] for environment in seen] == ['1'] and 'PATH' in seen[0]
 
 
-@pytest.mark.parametrize('reason, tries', [('TooManyRequestsException', 30), ('AccessDeniedException', 1)])
+def service_error(code):
+    return f'An error occurred ({code}) when calling the Invoke operation (reached max retries: 0): x'
+
+
+PASSING = {code: service_error(code) for code in (
+    'TooManyRequestsException', 'Throttling', 'ThrottlingException', 'EC2ThrottledException', 'RequestLimitExceeded',
+    'RequestTimeout', '500', '502', '503', '504', 'ServiceException', 'ServiceUnavailable',
+    'ServiceUnavailableException', 'InternalFailure', 'InternalServerError', 'EC2UnexpectedException')}
+UNREACHED = {
+    'Could not connect to the endpoint': 'Could not connect to the endpoint URL: "https://x/"',
+    'Connection was closed': 'Connection was closed before we received a valid response from "https://x/"',
+    'Read timeout': 'Read timeout on endpoint URL: "https://x/"',
+    'Connect timeout': 'Connect timeout on endpoint URL: "https://x/"',
+    'SSL validation failed': 'SSL validation failed for https://x/ EOF occurred in violation of protocol'}
+
+
+@pytest.mark.parametrize('reason, said', {**PASSING, **UNREACHED}.items())
+def test_callback_sync_repeats_and_counts_what_the_command_line_would_repeat(sync_record, reason, said):
+    answers = iter([refused_call(said), refused_call(said)])
+
+    def read(*command):
+        refusal = next(answers, None)
+        return gate.aws_json(*command, runner=refusal) if refusal else {'StatusCode': 200}
+
+    gate.sync_callbacks(read, Timeline().clock())
+    record = sync_record()
+    assert (record['tries'], record['refusals'], record['seconds']) == (3, [reason] * 2, 20.0)
+
+
+@pytest.mark.parametrize('reason, tries', [
+    (service_error('TooManyRequestsException'), 30), (service_error('AccessDeniedException'), 1),
+    (service_error('ResourceNotFoundException'), 1), (service_error('ExpiredTokenException'), 1),
+    (service_error('InvalidParameterValueException'), 1)])
 def test_callback_sync_gives_up_on_a_function_that_stays_busy_and_at_once_on_another_refusal(
         sync_record, reason, tries):
     time, calls = Timeline(), []

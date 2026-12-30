@@ -47,9 +47,15 @@ SIGN_IN_RETRY_SECONDS = 10
 CALLBACK_SYNC_PATIENCE_SECONDS = 300
 CALLBACK_SYNC_RETRY_SECONDS = 10
 CALLBACK_SYNC_VARIABLE = 'HONUA_GATE_CALLBACK_SYNC_FILE'
-# The function is busy or cannot be reached, by the words of the command line.
-PASSING_REFUSALS = ('TooManyRequestsException', 'ServiceException', 'Could not connect to the endpoint',
-                    'Connection was closed', 'Read timeout', 'Connect timeout')
+# What the command line itself would repeat: AWS throttled a call, failed on its own side, or was not reached.
+PASSING_REFUSAL_RES = (
+    re.compile(r'error occurred \((TooManyRequestsException|\w*Throttl\w*|RequestLimitExceeded|RequestTimeout\w*'
+               r'|SlowDown|PriorRequestNotComplete)\)'),
+    re.compile(r'error occurred \((50[0234]|Service(?:Unavailable)?(?:Exception)?|Internal(?:Failure|(?:Server)?Error)'
+               r'(?:Exception)?|EC2UnexpectedException|ResourceNotReadyException)\)'),
+    re.compile('(Could not connect to the endpoint|Connection was closed|Read timeout|Connect timeout'
+               '|SSL validation failed|Failed to connect to proxy|HTTP Client raised an unhandled exception)'),
+)
 ANSWERS_VARIABLE = 'HONUA_GATE_ANSWERS_FILE'
 SYSTEM_CLOCK = Clock()
 KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
@@ -252,8 +258,8 @@ def aws_json(*command: str, runner: Callable[..., Any] = subprocess.run) -> dict
                     capture_output=True, text=True, timeout=120, check=False)
     if result.returncode != 0:
         step = f'aws {command[0]} {command[1]} failed'
-        reason = next((words for words in PASSING_REFUSALS if words in result.stderr), None)
-        raise CallNotTaken(step, reason) if reason else SessionError(step)
+        refused = next(filter(None, (kind.search(result.stderr) for kind in PASSING_REFUSAL_RES)), None)
+        raise CallNotTaken(step, refused[1]) if refused else SessionError(step)
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
