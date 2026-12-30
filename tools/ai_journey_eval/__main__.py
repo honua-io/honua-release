@@ -28,6 +28,7 @@ from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
 from ai_journey_eval.pass_rule import PASS, execution_problems, judge, split_summary, trial_key
+from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
 
@@ -66,8 +67,10 @@ def _install_part(arguments: argparse.Namespace) -> JourneyPart:
     if (arguments.part == 'procedure') != (arguments.operator_scripts is not None):
         raise SystemExit('--operator-scripts belongs to --part procedure')
     if arguments.part == 'procedure':
-        return InstallProcedure(arguments.template, arguments.operator_scripts)
-    return InstallIntake(arguments.template) if arguments.part == 'intake' else InstallParameters(arguments.template)
+        return InstallProcedure(arguments.template, arguments.operator_scripts, arguments.reader())
+    if arguments.part == 'intake':
+        return InstallIntake(arguments.template, arguments.reader())
+    return InstallParameters(arguments.template)
 
 
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
@@ -199,6 +202,13 @@ def _revealed_report(planned: list[dict], trials: list[dict], held_out: set[str]
         'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
 
 
+def _reader_failures(directories: list[Path]) -> int:
+    """Attempts without a score because the reader gave no usable reading. None of them can count as a pass."""
+    records = [path for directory in directories
+               for path in (*directory.glob('trials/*/trial.json'), *directory.glob(f'{CRASHED}/*/*/trial.json'))]
+    return sum(str(json.loads(path.read_bytes()).get('error')).startswith(ReadingError.__name__) for path in records)
+
+
 def report(arguments: argparse.Namespace) -> int:
     planned, trials, held_out = _load_campaigns(arguments.directories)
     if not held_out or execution_problems(planned, trials):
@@ -208,6 +218,9 @@ def report(arguments: argparse.Namespace) -> int:
     else:
         result = _sealed_report(trials, held_out)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
+    if failures := _reader_failures(arguments.directories):
+        result['readerFailures'] = (f'{failures} attempts have no score because the reader gave no usable reading; '
+                                    'they are never passes, and the verdict stays invalid until they are run again')
     text = json.dumps(result, indent=2) + '\n'
     (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')
     print(text, end='')
@@ -241,17 +254,17 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument('--runs', type=_positive, help='per task and arm; default: enough for a verdict')
     runner.add_argument('--first-run', type=_positive, default=1, help='number of the first run, to extend a campaign')
     runner.add_argument('--workers', type=_positive, default=DEFAULT_WORKERS)
-    runner.set_defaults(action=run)
+    runner.set_defaults(action=run, reader=OpusReader)
     repeater = commands.add_parser('retry', help='run the trials of a run that left no score again')
     repeater.add_argument('directory', type=Path)
     _add_part_inputs(repeater)
     repeater.add_argument('--workers', type=_positive, default=DEFAULT_WORKERS)
-    repeater.set_defaults(action=retry)
+    repeater.set_defaults(action=retry, reader=OpusReader)
     scorer = commands.add_parser('rescore', help='score recorded answers again after a scoring fix, without new runs')
     scorer.add_argument('directory', type=Path)
     _add_part_inputs(scorer)
     scorer.add_argument('--output', type=Path, required=True)
-    scorer.set_defaults(action=rescore)
+    scorer.set_defaults(action=rescore, reader=RecordedReader)
     judge_runs = commands.add_parser('report', help='judge one or more finished runs of the same task set')
     judge_runs.add_argument('directories', type=Path, nargs='+')
     judge_runs.add_argument('--reveal-held-out', action='store_true', help='only when the skill is final')

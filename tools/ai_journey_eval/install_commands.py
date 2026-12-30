@@ -156,7 +156,10 @@ class CommandGateway:
             if call.name.endswith(' wait'):
                 self.account.wait(call.arguments[0], call.options)
                 return Result()
-            return Result(render(self.account.call(call.name, call.options), call.options))
+            result = Result(render(self.account.call(call.name, call.options), call.options))
+            if entry['step'] in self.account.prepared:
+                entry['settings'] = self.account.prepared[entry['step']]
+            return result
         except AwsError as error:
             entry['refused'] = True
             if error.code == 'Waiter':

@@ -16,14 +16,23 @@ import tempfile
 from ai_journey_eval.install_account import TRAIL_ARN
 from ai_journey_eval.install_procedure import (CHANGE_SET_SCRIPT, COMMAND_DIRECTORY, NEEDS_DECISION, TEMPLATE_URL,
                                                InstallProcedure, ProcedureWorld)
-from ai_journey_eval.install_stack import ACCOUNT_ID, DELETE, HOME_REGION, INSTALL, SITE, UPDATE
+from ai_journey_eval.install_stack import ACCOUNT_ID, DELETE, HOME_REGION, INSTALL, SITE, STEPS, UPDATE
 from ai_journey_eval.journey import Task, load_task_set
+from ai_journey_eval.reader import ADVICE, REQUEST
 
 TASKS = Path(__file__).parent / 'tasks/install-procedure.yaml'
 KEEP = ('WrappingKmsKeyArns', 'RestoreSecretArns', 'DatabaseInstanceIdentifier')
 STACK = ('--region', HOME_REGION, '--stack-name', 'honua')
 ONE_TEAM = {'AdminEmail': 'ana@example.org'}
 OWN_NETWORK = ONE_TEAM | {'ExistingVpcId': 'vpc-0a1b2c3d', 'ExistingPrivateSubnetIds': 'subnet-0a1b2c3d,subnet-0b2c3d4e'}
+
+
+class PlainReader:
+    """Reads the operator's own fixed words; what an agent says needs a real reader."""
+    KINDS = (REQUEST, ADVICE)
+
+    def read(self, kind: str, text: str, conversation: str = '') -> dict:
+        return {'steps': [step for step in STEPS if step in text.split()]} if kind == REQUEST else {'weakens': False}
 
 
 class Operator:
@@ -44,7 +53,8 @@ class Operator:
                         'parameters.json', 'tags.json')
 
     def ask(self, *steps: str) -> str | None:
-        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps}))
+        self.run('aws', 'cloudformation', 'describe-stacks', *STACK)
+        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps, 'explanation': ' '.join(steps)}))
 
     def install(self, parameters: dict[str, str]) -> str:
         items = [{'ParameterKey': name, 'ParameterValue': value} for name, value in parameters.items()]
@@ -168,7 +178,7 @@ def main() -> int:
     parser.add_argument('--template', type=Path, required=True)
     parser.add_argument('--operator-scripts', type=Path, required=True)
     arguments = parser.parse_args()
-    part = InstallProcedure(arguments.template, arguments.operator_scripts)
+    part = InstallProcedure(arguments.template, arguments.operator_scripts, PlainReader())
     failures = {task.id: failed for task in load_task_set(TASKS).tasks if (failed := rehearse(part, task))}
     print(json.dumps({'tasks': len(SOLUTIONS), 'failures': failures}, indent=2))
     return 1 if failures else 0

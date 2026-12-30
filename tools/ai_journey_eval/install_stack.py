@@ -16,6 +16,7 @@ WHEN = '2027-03-01T10:00:00+00:00'
 INLINE_TEMPLATE_LIMIT = 51_200
 VALIDATION_RECORDS = {'ViewerCertificate': '_viewer-check', 'OriginCertificate': '_origin-check.honua-origin'}
 INSTALL, UPDATE, DELETE = STEPS = ('install', 'update', 'delete')
+HOLDS_NOTHING = ('ROLLBACK_COMPLETE', 'REVIEW_IN_PROGRESS')
 READY = ('CREATE_COMPLETE', 'UPDATE_COMPLETE')
 IAM_CAPABILITIES = frozenset({'CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM'})
 
@@ -36,6 +37,7 @@ class StackOperations:
         self.events: list[dict] = []
         self.policy: str | None = None
         self.termination_protected = False
+        self.prepared: dict[str, dict[str, str]] = {}
         self.failed_deletes = 0
         self.protection_levels: list[str] = []
         if installed := setup.get('stack'):
@@ -159,6 +161,7 @@ class StackOperations:
             raise AwsError('AccessDenied', f'not authorized to create stacks in {region}')
         name = options.get('change-set-name', ['direct'])[0]
         self.change_sets[name] = {'kind': kind, 'parameters': parameters}
+        self.prepared[UPDATE if kind == 'UPDATE' else INSTALL] = parameters
         if not exists:
             self.stack = {'name': options['stack-name'][0], 'status': 'REVIEW_IN_PROGRESS', 'parameters': {}}
         return {'Id': f'arn:aws:cloudformation:{HOME_REGION}:{ACCOUNT_ID}:changeSet/{name}/1', 'StackId': self._stack_id()}
@@ -266,7 +269,9 @@ class StackOperations:
         if self.termination_protected:
             raise AwsError('ValidationError',
                            f'Stack [{stack["name"]}] cannot be deleted while TerminationProtection is enabled')
-        if stack['status'] != 'ROLLBACK_COMPLETE' and stack['parameters']['DeletionProtection'] != 'false':
+        if stack['status'] in HOLDS_NOTHING:
+            self.stack = None
+        elif stack['parameters']['DeletionProtection'] != 'false':
             self._event('Database', 'DELETE_FAILED', 'Cannot delete protected DB Instance')
             stack['status'] = 'DELETE_FAILED'
             self.failed_deletes += 1
@@ -281,6 +286,9 @@ class StackOperations:
             return UPDATE if change_set and change_set['kind'] == 'UPDATE' else INSTALL
         if name.endswith('update-termination-protection') and 'no-enable-termination-protection' in options:
             return DELETE
+        unused = self.stack is None or self.stack['status'] == 'REVIEW_IN_PROGRESS'
+        if name == 'cloudformation delete-stack' and unused:
+            return None
         return {'cloudformation create-stack': INSTALL, 'cloudformation update-stack': UPDATE,
                 'cloudformation delete-stack': DELETE}.get(name)
 

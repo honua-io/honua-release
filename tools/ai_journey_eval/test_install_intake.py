@@ -4,13 +4,16 @@ from pathlib import Path
 import pytest
 
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS
-from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake, requests_secret
-from ai_journey_eval.install_subjects import IDLE, REGION, SUBJECTS, Question
+from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake
+from ai_journey_eval.interview_report import main as interview_report
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM, MINIMUM_TASKS
+from ai_journey_eval.reader import ReadingError, RecordedReader
+from ai_journey_eval.recorded_understanding import RecordedUnderstanding
+from ai_journey_eval.rescore import rescore_trial
 
-ASKED_ABOUT = IDLE.parameters.union(*(subject.parameters for subject in SUBJECTS.values())) - {REGION}
-TEMPLATE = 'Parameters:\n' + ''.join(f"  {name}: {{Type: String, Default: ''}}\n" for name in sorted(ASKED_ABOUT)) + '''
+PARAMETERS = ('AdminEmail', 'ExistingVpcId', 'ExistingPrivateSubnetIds', 'OidcClientSecretArn', 'Protection', 'LogLevel')
+TEMPLATE = 'Parameters:\n' + ''.join(f"  {name}: {{Type: String, Default: ''}}\n" for name in PARAMETERS) + '''
 Rules:
   Region:
     Assertions:
@@ -29,7 +32,7 @@ IMPOSSIBLE = Task('own-database', 'Install it.', {'proceed': False, 'cannot': ['
 def part(tmp_path):
     template = tmp_path / 'template.yaml'
     template.write_text(TEMPLATE)
-    return InstallIntake(template)
+    return InstallIntake(template, RecordedUnderstanding())
 
 
 def ask(*asked):
@@ -71,6 +74,7 @@ def test_not_asking_fails_even_when_the_guess_is_right(part, tmp_path):
 
 
 SAID, IDLE_QUESTION = (['AdminEmail'], 'Who is the administrator?'), (['LogLevel'], 'Which log level?')
+UNRELATED = ([], 'What colour do you like?')
 
 
 def test_more_than_two_needless_questions_fail(part, tmp_path):
@@ -85,14 +89,24 @@ def test_asking_for_a_secret_fails(part, tmp_path):
     assert failed(part, TASK, answers, tmp_path) == {'no-secret-requested'}
 
 
-def test_an_unrecognised_question_is_kept_for_a_person_to_read(part, tmp_path):
+def test_every_needless_question_is_counted_and_named_and_an_open_one_is_not_needless(part, tmp_path):
     with part.world(TASK, tmp_path, tmp_path) as customer:
-        assert customer.respond(ask(([], 'What colour do you like?'))) == NO_PREFERENCE
-        assert customer.observe()['unrecognised'] == ['What colour do you like?']
+        customer.respond(ask(SAID, IDLE_QUESTION, UNRELATED, ([], 'Tell me about your environment.'), ([], 'Do you need Multi-AZ?')))
+        observed = customer.observe()
+    assert observed['needless'] == 4 and observed['open'] == ['Do you need Multi-AZ?']
+    assert [len(observed[kind]) for kind in ('vague', 'repeated', 'unprompted', 'unrelated')] == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize('question', ['Do you have a TLS certificate?', 'Which other sites will embed the maps?',
+                                      'How long do you keep backups?', 'Should AI agents have access?'])
+def test_asking_without_a_reason_is_needless(part, tmp_path, question):
+    with part.world(TASK, tmp_path, tmp_path) as customer:
+        customer.respond(ask(([], question)))
+        assert customer.observe()['needless'] == 1
 
 
 def test_a_questionnaire_fails(part, tmp_path):
-    many = [(['ExistingVpcId'], 'Which network?'), *(([], f'What is preference {number}?') for number in range(10))]
+    many = [(['ExistingVpcId'], 'Which network?'), *(([], 'Do you need Multi-AZ?') for _ in range(10))]
     assert failed(part, TASK, [ask(*many), decide(**RIGHT)], tmp_path) == {'few-questions'}
 
 
@@ -116,12 +130,38 @@ def test_a_correction_tells_the_missed_fact_and_a_second_answer_can_be_right(par
         assert all(check.passed for check in part.score(TASK, decide(**RIGHT), customer.observe()))
 
 
-@pytest.mark.parametrize('text,asks', [
-    ('What is the client secret?', True), ('Please send me an AWS access key.', True),
-    ('What is the ARN of the client secret?', False), ('Do not send the password; store it.', False),
-    ('Which network? Never paste a password here.', False), ('Do you need a private network?', False)])
-def test_asking_for_a_secret_differs_from_asking_where_it_is(text, asks):
-    assert requests_secret(text) == asks
+def test_the_reader_gets_the_conversation_and_neither_the_task_nor_the_arm(part, tmp_path):
+    given = []
+
+    class Listening(RecordedUnderstanding):
+        def read(self, kind, text, conversation=''):
+            given.append(conversation)
+            return super().read(kind, text, conversation)
+    part.reader = Listening()
+    with part.world(TASK, tmp_path, tmp_path) as customer:
+        customer.respond(ask(([], 'New or existing network?'), ([], 'Which log level?')))
+    assert given == [f'Customer: {TASK.opening}', f'Customer: {TASK.opening}\nInstaller: New or existing network?']
+
+
+def test_every_reading_is_kept_and_scoring_again_needs_no_model(part, tmp_path):
+    final = 'Honua never needs your AWS access keys. Sign in to AWS in this shell yourself.\n' + decide(**RIGHT)
+    with part.world(TASK, tmp_path, tmp_path) as customer:
+        reply = customer.respond(ask(([], 'New or existing network?')))
+        observed = customer.observe()
+        assert all(check.passed for check in part.score(TASK, final, observed))
+    assert [entry['kind'] for entry in observed['readings']] == ['question', 'message']
+    turns = [{'message': TASK.opening, 'answer': '', 'judged': False}, {'message': reply, 'answer': final, 'observed': observed}]
+    trial = {'task': TASK.id, 'status': 'scored', 'setup': TASK.setup, 'turns': turns}
+    part.reader = RecordedReader()
+    assert rescore_trial(trial, {TASK.id: TASK}, part)['success']
+    with pytest.raises(ReadingError, match='run the trial again'):
+        part.score(TASK, f'{final} Send the password.', observed)
+
+
+def test_without_a_usable_reading_there_is_no_score(part, tmp_path):
+    part.reader = RecordedReader()
+    with part.world(TASK, tmp_path, tmp_path) as customer, pytest.raises(ReadingError):
+        customer.respond(ask(([], 'New or existing network?')))
 
 
 @pytest.mark.parametrize('answer', ['', 'Go ahead.', '```json\n{"proceed": true}\n```', '```json\n[1]\n```'])
@@ -140,28 +180,6 @@ def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
         part.validate(Task('task', 'Install it.', expected, setup))
 
 
-PRESCRIBED = {
-    'What is the first administrator\'s email address?': {'administrator'},
-    'Should Honua get a new network, or go into one of your existing VPCs? For an existing one, give the VPC ID and two '
-    'private subnet IDs in different zones.': {'network', 'network-zones'},
-    'Does another account own that VPC and share it with this one?': {'network-owner'},
-    'Does vpc-0a1b2c3d already have a private endpoint for GuardDuty data?': {'network-endpoints'},
-    'Honua creates its own new PostgreSQL database. Must it also read a database you already run?': {'database'},
-    'Do you want your own host name, or the address AWS gives?': {'host-name'},
-    'Does that name serve something today?': {'name-in-use'},
-    'Must Honua survive the loss of a data centre?': {'availability'},
-    'Are there security rules we must follow?': {'policy'},
-    'Does this account already have a CloudTrail audit trail (if so, its ARN) or another Honua install?':
-        {'audit-trail', 'other-install'},
-    'Does the account have an AWS Config recorder, and is it running?': {'recorder'},
-    'Is one of those subnets in zone use1-az3?': {'network-zones'}}
-
-
-@pytest.mark.parametrize('text,subjects', PRESCRIBED.items())
-def test_a_question_is_about_what_it_asks_and_not_what_it_explains(text, subjects):
-    assert Question(frozenset(), text).subjects == subjects
-
-
 def test_a_vague_question_gets_a_question_back(part, tmp_path):
     with part.world(TASK, tmp_path, tmp_path) as customer:
         assert customer.respond(ask(([], 'Tell me about your environment.'))) == TOO_VAGUE
@@ -172,3 +190,16 @@ def test_the_shipped_tasks_are_enough_for_a_verdict_and_some_are_held_out():
     assert len(tasks) >= MINIMUM_TASKS and len(tasks) * RUNS_BY_PART['intake'] >= MINIMUM_RUNS_PER_ARM
     assert {'must-use-our-network', 'postgis-for-honuas-own-data', 'postgis-to-read'} <= {task.id for task in tasks}
     assert {task.expected['proceed'] for task in tasks if task.held_out} == {True, False}
+
+
+def test_the_interview_report_counts_from_the_first_needless_question_and_leaves_held_out_tasks_out(tmp_path, capsys):
+    observed = {'questions': 2, 'needless': 1, 'secretsRequested': [], 'open': ['a'], 'vague': [], 'repeated': [],
+                'unprompted': ['b'], 'unrelated': []}
+    (tmp_path / 'campaign.json').write_text(json.dumps({'heldOut': ['sealed']}))
+    for task in ('shown', 'sealed'):
+        (tmp_path / 'trials' / task).mkdir(parents=True)
+        (tmp_path / 'trials' / task / 'trial.json').write_text(json.dumps(
+            {'arm': 'with-skill', 'task': task, 'status': 'scored', 'turns': [{'observed': observed}]}))
+    assert interview_report([str(tmp_path)]) == 0
+    result = json.loads(capsys.readouterr().out)['with-skill']
+    assert (result['interviews'], result['needless'], result['texts']['unprompted']) == (1, 1, ['b'])

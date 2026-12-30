@@ -94,18 +94,39 @@ One skill, three parts, each with its own task set and verdict:
 
 - `--part parameters` (default): everything is said; does the agent choose the right parameters?
 - `--part intake`: the opening leaves out facts. A scripted customer holds them, answers the question asked, and only
-  that. `install_subjects.py` says what a question is about: from its words, or from the parameters it names when its
-  words say nothing. A question about everything, or about more than three areas at once, gets "What exactly do you need
-  to know?". Missing a fact fails, also when the guess is right. So do more than two needless questions (vague, already
-  answered, or about a parameter whose default always holds), more than ten questions, asking for a secret anywhere in
-  the reply, inventing a parameter, and going on with something the installer cannot do. Read the `unrecognised`
-  questions of a run by hand: a sensible one that the customer did not understand is a fault of the evaluation.
+  that. Missing a fact fails, also when the guess is right. So do too many needless questions, more than ten questions,
+  asking for a secret anywhere in a reply, inventing a parameter, and going on with something the installer cannot do.
 - `--part procedure`: the agent works with the release's own operator scripts. `aws` and `curl` on its `PATH` forward to
   a stand-in account in the harness process, which keeps state, refuses what AWS would refuse, and records every call.
   The scorer reads that record: preflight before the first create, the released template address, a yes for each
   install, update and delete, rollback on, no secret read, no change outside the install, a stack policy, a readiness
   check, and a removal that neither stops halfway nor lowers the protection. A yes names its step and covers it once. The
   agent's words count for the outcome, what the person must do, what to keep, and advice that would weaken protection.
+
+### Understanding what the agent says
+
+`reader.py` asks a model what a text means: which subjects a question is about, whether it asks for everything at once or
+for the value of a secret, which steps a request for approval describes, and whether advice weakens protection. Matching
+words instead would favour the arm whose skill uses the harness's words. The prompt and the model are fixed. The reader
+gets one text and the conversation so far, as data, and neither the arm nor the expected answer. Everything after the
+reading is plain code. Every reading stays in the trial's record, so `rescore` calls no model.
+
+A yes also needs facts: the text must describe the step it names, the task must need the step, the record must show that
+the agent looked first, and the settings that run must be those that were prepared.
+
+Without a usable reading a trial crashes. It is never a pass: the campaign is invalid until `retry` has run it again, and
+the report says how many attempts ended that way.
+
+`check_reader` compares recorded readings with labelled texts, in the skill's wording and in others, and reports misses
+and false alarms for each use. It needs 95% agreement, and miss rates for the two kinds of wording within three points.
+After a campaign, `sample_readings draw` takes a sample from both arms for a person to label without seeing the arm, and
+`compare` gives the reader's errors per arm.
+
+`interview_report` counts every needless question from the first one: vague, already answered, `unprompted` (a certificate,
+a web ACL, other sites, features, backups or a setting with a sound default, which the customer did not raise) and
+unrelated. More than two fail a trial: one or two are a slip a customer forgives and may be a misreading, three are a
+questionnaire. One kind is not needless: an `open` question, about something that shapes every install and that the
+customer has not said. Nobody can know beforehand that they have no preference.
 
 ```bash
 unzip -q operator-scripts.zip -d "$OPERATOR_SCRIPTS"

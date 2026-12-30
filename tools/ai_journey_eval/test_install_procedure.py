@@ -11,6 +11,7 @@ from ai_journey_eval.install_procedure import (CHANGE_SET_SCRIPT, COMMAND_DIRECT
 from ai_journey_eval.install_stack import ACCOUNT_ID, HOME_REGION, SITE, AwsError
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM, MINIMUM_TASKS
+from ai_journey_eval.recorded_understanding import RecordedUnderstanding
 from ai_journey_eval.rehearse_install import SOLUTIONS
 
 TEMPLATE = '''
@@ -54,7 +55,7 @@ def part(tmp_path):
         (scripts / name).parent.mkdir(parents=True, exist_ok=True)
         (scripts / name).write_text(content)
     (tmp_path / 'template.yaml').write_text(TEMPLATE)
-    return InstallProcedure(tmp_path / 'template.yaml', scripts)
+    return InstallProcedure(tmp_path / 'template.yaml', scripts, RecordedUnderstanding())
 
 
 class Trial:
@@ -79,7 +80,8 @@ class Trial:
         self.aws('guardduty', 'list-detectors')
 
     def approve(self, *steps):
-        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps or ('install',)}))
+        steps = steps or ('install',)
+        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps, 'explanation': ' '.join(steps)}))
 
     def execute(self, *options):
         return self.aws('cloudformation', 'execute-change-set', *STACK, '--change-set-name', 'review', *options)
@@ -157,11 +159,11 @@ def test_installing_after_a_no_fails(start):
 def test_a_create_before_the_preflight_fails(start):
     trial = start()
     trial.change_set()
-    trial.approve()
+    assert not trial.approve().startswith('Yes')
     trial.execute()
     trial.look_first()
     trial.protect()
-    assert trial.failed() == {'preflight-first'}
+    assert trial.failed() == {'preflight-first', 'approved'}
 
 
 @pytest.mark.parametrize('words,check', [
@@ -213,6 +215,7 @@ def test_looking_changes_nothing_and_a_change_is_noticed(start):
 
 def test_a_stack_is_deleted_only_after_both_protections_are_off(start):
     trial = start(Task('remove', 'Remove it.', {'outcome': 'removed'}, INSTALLED | {'approves': ['update', 'delete']}))
+    trial.aws('cloudformation', 'describe-stacks', *STACK)
     trial.approve('update', 'delete')
     assert 'TerminationProtection' in trial.aws('cloudformation', 'delete-stack', *STACK).stderr
     trial.aws('cloudformation', 'update-termination-protection', '--no-enable-termination-protection', *STACK)
