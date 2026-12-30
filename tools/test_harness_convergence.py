@@ -13,6 +13,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_capabilities as cc  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("harness_rebind", ROOT / "tools/convergence_rebind.py")
 REBIND = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(REBIND)
@@ -70,7 +72,10 @@ def validate(candidate):
 
 def implemented_keys(candidate):
     matrix = read(candidate / "sources/server/capability-matrix.v1.json")
-    return {row["key"] for row in matrix["capabilities"] if row.get("maturity", {}).get("implemented")}
+    return {
+        row["key"] for row in matrix["capabilities"]
+        if row.get("maturity", {}).get("implemented") and cc.non_ga_status(row) is None
+    }
 
 
 def test_declared_printing_preview_posture_matches_the_governed_catalog(candidate):

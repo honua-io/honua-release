@@ -42,6 +42,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_capabilities as cc  # noqa: E402
+
 try:
     import yaml
 except ImportError as exc:  # pragma: no cover
@@ -116,20 +119,21 @@ CAPABILITY_MATRIX_PATH = ROOT / "certification" / "sources" / "server" / "capabi
 
 
 def non_implemented_cite_suites(matrix: dict | None) -> dict[str, str]:
-    """{suite: "<capability> <maturity>"} for CITE suites whose capability has no implemented entry.
+    """{suite: "<capability> <maturity>"} for CITE suites whose capability has no implemented GA entry.
 
     Operator ruling 2026-10-22: capabilities the server capability matrix marks preview,
-    experimental or internal do not decide the certification verdict. A suite joined to a capability
-    with at least one `implemented` entry stays enforced, and so does a suite the matrix does not
-    join to any capability (GML, GeoPackage, KML, ...): only an explicit non-implemented maturity
-    moves a suite out of the verdict.
+    experimental, deferred, or internal do not decide the certification verdict. A suite joined to a
+    GA capability with at least one `implemented` entry stays enforced, and so does a suite the matrix
+    does not join to any capability (GML, GeoPackage, KML, ...): only an explicit non-GA status or
+    non-implemented maturity moves a suite out of the verdict.
     """
     out: dict[str, str] = {}
     for cap in (matrix or {}).get("capabilities") or []:
         maturity = cap.get("maturity") or {}
-        if not maturity or maturity.get("implemented"):
+        non_ga = cc.non_ga_status(cap)
+        if non_ga is None and (not maturity or maturity.get("implemented")):
             continue
-        label = "/".join(sorted(k for k, v in maturity.items() if v))
+        label = non_ga or "/".join(sorted(k for k, v in maturity.items() if v))
         for suite in cap.get("cite") or []:
             name = suite.get("suite") if isinstance(suite, dict) else suite
             if isinstance(name, str) and name:

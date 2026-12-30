@@ -272,6 +272,12 @@ def _scoped_config():
 def test_only_wholly_non_implemented_capabilities_leave_the_verdict():
     assert non_implemented_cite_suites(MATRIX) == {"WMTS 1.0": "serve.wmts preview"}
     assert non_implemented_cite_suites(None) == {}
+    experimental_matrix = {
+        "capabilities": [
+            {"key": "serve.i3s-scene", "status": "experimental", "maturity": {"implemented": 16}, "cite": ["I3S 1.0"]},
+        ]
+    }
+    assert non_implemented_cite_suites(experimental_matrix) == {"I3S 1.0": "serve.i3s-scene experimental"}
 
 
 def test_a_preview_suite_regression_is_reported_but_does_not_fail():

@@ -124,6 +124,15 @@ def test_capability_key_experimental_only_fails():
     assert overall == "fail" and "experimental" in rows[0]["why"]
 
 
+def test_capability_key_non_ga_status_with_implemented_maturity_fails():
+    matrix = {"capabilities": [
+        {"key": "serve.i3s-scene", "status": "experimental", "maturity": {"implemented": 16},
+         "provingTestCount": 68, "noSurface": None, "cite": []},
+    ]}
+    rows, overall = cap.check(_claim("serve.i3s-scene"), CHECKS, GATES, capability_matrix=matrix, min_proving_tests=5)
+    assert overall == "fail" and "experimental" in rows[0]["why"]
+
+
 def test_capability_key_missing_key_fails():
     rows, overall = cap.check(_claim("serve.does-not-exist"), CHECKS, GATES, capability_matrix=FAKE_MATRIX, min_proving_tests=5)
     assert overall == "fail" and "not found" in rows[0]["why"]

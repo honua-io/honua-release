@@ -167,7 +167,9 @@ def test_generator_drops_rows_when_matrix_maturity_is_not_implemented(copied: Pa
     matrix = load(matrix_path)
     capability = next(row for row in matrix["capabilities"] if row["key"] == "alerts.evaluation")
     original = json.loads(json.dumps(capability["maturity"]))
+    original_status = capability.get("status")
     count = sum(original.values()) or 1
+    capability["status"] = "live"
     capability["maturity"] = {"implemented": count}
     write(matrix_path, matrix)
     promoted = run(copied, "generate-protocol-requirements.py")
@@ -179,6 +181,7 @@ def test_generator_drops_rows_when_matrix_maturity_is_not_implemented(copied: Pa
     assert promoted_rows
     assert {row["maturity"] for row in promoted_rows} == {"supported"}
 
+    capability["status"] = original_status
     capability["maturity"] = original
     write(matrix_path, matrix)
     demoted = run(copied, "generate-protocol-requirements.py")

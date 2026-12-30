@@ -12,6 +12,8 @@ Corpus selection — why a key IS "advertised GA" here:
   - `noSurface` is falsy: a `noSurface` key (config-flag, cross-cutting-gate, sdk-only, ...) rides on
     ANOTHER key's route rather than advertising a distinct one of its own, so it is checked (if at all)
     via that other key.
+  - `status` is not a non-GA status (`experimental`, `preview`, `deferred`, `internal`): a key whose
+    status already marks it outside GA is excluded even if its `maturity.implemented` count is non-zero.
   - `maturity.implemented > 0`: the key has at least one shipped (non-experimental-only) entry. A
     purely `experimental` key (e.g. editing.branch-versioning) is honestly NOT advertised as GA yet —
     its experimental label already discloses that, so it is out of this corpus. (This also covers a
@@ -50,6 +52,8 @@ def advertised_ga_keys(matrix: dict) -> list[dict]:
         if not isinstance(entry, dict):
             continue
         if entry.get("noSurface"):
+            continue
+        if cc.non_ga_status(entry) is not None:
             continue
         maturity = entry.get("maturity") or {}
         if (maturity.get("implemented") or 0) <= 0:

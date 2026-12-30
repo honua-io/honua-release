@@ -333,6 +333,7 @@ def test_generator_refuses_a_governed_cell_on_a_preview_capability(certification
     matrix_path = certification_copy / "sources" / "server" / "capability-matrix.v1.json"
     matrix = _load(matrix_path)
     capability = next(row for row in matrix["capabilities"] if row["key"] == "serve.ogc-api-edr")
+    capability["status"] = "live"
     capability["maturity"] = {"implemented": sum(capability["maturity"].values())}
     _write(matrix_path, matrix)
 
@@ -481,4 +482,32 @@ def test_validator_rejects_non_driver_addressable_row_on_preview_capability():
         "validate_protocol_requirements", "validate-protocol-requirements.py"
     )
     with pytest.raises(ValueError, match="preview-surfaces ruling"):
+        validator.validate_desktop_clients(catalog, roster)
+
+
+def test_experimental_status_with_implemented_maturity_excluded_from_catalog():
+    generator = _load_cert_module(
+        "generate_protocol_requirements", "generate-protocol-requirements.py"
+    )
+    for status in ("experimental", "preview", "deferred", "internal"):
+        entry = {"key": "serve.i3s-scene", "status": status, "maturity": {"implemented": 16}}
+        assert not generator.catalog_capability_available(entry)
+
+    catalog = _load(CERTIFICATION / CATALOG)
+    supported_i3s = [
+        row for row in catalog["requirements"]
+        if row["capability_key"] == "serve.i3s-scene" and row.get("maturity") == "supported"
+    ]
+    assert supported_i3s == []
+
+    roster = _load(CERTIFICATION / ROSTER)
+    smuggled = copy.deepcopy(next(row for row in catalog["requirements"] if row["client_lane"] == "geoservices-rest-stub"))
+    smuggled["capability_key"] = "serve.i3s-scene"
+    smuggled["surface"] = "i3s"
+    smuggled["operation"] = "serve.i3s-scene"
+    catalog["requirements"].append(smuggled)
+    validator = _load_cert_module(
+        "validate_protocol_requirements", "validate-protocol-requirements.py"
+    )
+    with pytest.raises(ValueError, match="serve.i3s-scene"):
         validator.validate_desktop_clients(catalog, roster)

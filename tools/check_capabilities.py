@@ -49,6 +49,7 @@ except ImportError as exc:  # pragma: no cover
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CAPABILITIES_PATH = REPO_ROOT / "docs" / "capabilities.yaml"
 VALID_STATUS = {"shipped", "roadmap", "internal", "experimental"}
+NON_GA_STATUSES = frozenset({"experimental", "preview", "deferred", "internal"})
 
 # Default GA floor for the `capability-key` evidence kind. docs/capabilities.yaml's top-level
 # `defaults.minProvingTests` overrides this for the committed claims (and for check_ga_surface.py,
@@ -108,6 +109,15 @@ def _capability_entry(matrix: dict, key: str) -> dict | None:
     return None
 
 
+def non_ga_status(entry: dict) -> str | None:
+    status = entry.get("status")
+    if isinstance(status, str):
+        normalized = status.strip().lower()
+        if normalized in NON_GA_STATUSES:
+            return normalized
+    return None
+
+
 def resolve_capability_key(ref: str, matrix: dict | None,
                            min_proving_tests: int = DEFAULT_MIN_PROVING_TESTS) -> tuple[str, str]:
     """GA criteria for one capability-matrix key.
@@ -115,11 +125,10 @@ def resolve_capability_key(ref: str, matrix: dict | None,
     Returns (status, why) with status in {pass, fail, blocked}:
       blocked  ONLY for an unavailable matrix (fetch failed / not fetched / malformed). This is the
                single "cannot verify" state — never treated as a pass.
-      fail     the matrix is real and parsed but the key doesn't meet the bar: not found, no
-               implemented (non-experimental) surface — this is also how a `deferred`-only key would
-               fail once the matrix schema adds that maturity state, since `implemented` stays 0 —
-               provingTestCount under the floor, or a joined CITE suite below 100% pass rate.
-      pass     implemented > 0, provingTestCount >= floor, and any joined CITE suite is 100%.
+      fail     the matrix is real and parsed but the key doesn't meet the bar: not found, non-GA
+               status (experimental/preview/deferred/internal), no implemented (non-experimental)
+               surface, provingTestCount under the floor, or a joined CITE suite below 100% pass rate.
+      pass     not non-GA, implemented > 0, provingTestCount >= floor, and any joined CITE suite is 100%.
     """
     if matrix is None:
         return "blocked", "capability matrix unavailable (unfetchable/stale honua-evidence snapshot) — cannot evaluate"
@@ -127,6 +136,9 @@ def resolve_capability_key(ref: str, matrix: dict | None,
     entry = _capability_entry(matrix, ref)
     if entry is None:
         return "fail", f"capability key {ref!r} not found in the capability matrix"
+    status = non_ga_status(entry)
+    if status is not None:
+        return "fail", f"capability key {ref!r} has non-GA status {status!r} (not a GA surface)"
     maturity = entry.get("maturity") or {}
     implemented = maturity.get("implemented") or 0
     if implemented <= 0:

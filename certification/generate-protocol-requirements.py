@@ -636,14 +636,24 @@ def dotnet_release_profile(contract: dict) -> dict[str, int]:
 
 
 GP_PREVIEW_FLOOR_RULING = "gp-preview-floor-2026-10-26"
+NON_GA_STATUSES = frozenset({"experimental", "preview", "deferred", "internal"})
+
+
+def capability_is_implemented(capability: dict | None) -> bool:
+    if not isinstance(capability, dict):
+        return False
+    status = capability.get("status")
+    if isinstance(status, str) and status.strip().lower() in NON_GA_STATUSES:
+        return False
+    return bool((capability.get("maturity") or {}).get("implemented"))
 
 
 def catalog_capability_available(capability: dict | None) -> bool:
     if capability is None:
         return False
-    maturity = capability.get("maturity", {})
-    if maturity.get("implemented"):
+    if capability_is_implemented(capability):
         return True
+    maturity = capability.get("maturity") or {}
     ruling = load(SOURCES / "gp-preview-floor.v1.json")
     return bool(maturity.get("preview") and capability["key"] in ruling["capability_keys"])
 
@@ -1096,7 +1106,7 @@ def main() -> None:
     }
     for assignment in protocol_harness["assignments"]:
         capability = server_by_key.get(assignment["capability_key"])
-        if not capability or not capability.get("maturity", {}).get("implemented"):
+        if not capability_is_implemented(capability):
             continue
         add(
             capability=assignment["capability_key"], surface=assignment["surface"],
@@ -1114,7 +1124,7 @@ def main() -> None:
     sdk_protocols = load(SOURCES / "official-sdk-protocol-assignments.v1.json")
     for capability_key in sdk_protocols["capabilities"]:
         capability = server_by_key.get(capability_key)
-        if not capability or not capability.get("maturity", {}).get("implemented"):
+        if not capability_is_implemented(capability):
             continue
         if capability_key not in harness_capabilities and not any(
             sdk_capability_operations.get((client["source"], capability_key))
@@ -1148,7 +1158,7 @@ def main() -> None:
                 f"{classification}"
             )
         capability = server_by_key.get(capability_key)
-        if not capability or not capability.get("maturity", {}).get("implemented"):
+        if not capability_is_implemented(capability):
             continue
         contract = f"canonical-client-applicability@{applicability['revision']}"
         if classification == "official-sdk-required":
