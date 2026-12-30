@@ -18,6 +18,24 @@ UPDATE_LIMIT_SECONDS = 1800.0
 IDENTIFIER_RE = re.compile(r"\S*(?:[a-z][A-Z]|-ops-)\S*")
 
 
+@dataclass(frozen=True)
+class PlainCause:
+    """What an entry must say to name this very fault, and what would name another one just as well."""
+
+    # One word of each group.
+    says: tuple[tuple[str, ...], ...]
+    never: tuple[str, ...] = ()
+
+    def is_named_by(self, explanation: str) -> bool:
+        text = IDENTIFIER_RE.sub("", explanation).lower()
+        return all(any(word in text for word in group) for group in self.says) and not any(
+            word in text for word in self.never)
+
+    def __str__(self) -> str:
+        wanted = " and ".join(f"one of ({', '.join(group)})" for group in self.says)
+        return wanted + (f" and none of ({', '.join(self.never)})" if self.never else "")
+
+
 @dataclass(kw_only=True)
 class ToldFault(Procedure):
     """Judged by the time until the ops inbox names the fault's alarm, and by the words it uses."""
@@ -29,12 +47,17 @@ class ToldFault(Procedure):
     def alarm(self) -> str:
         return self.spec.injection.parameters["alarm"]
 
+    def prepare(self) -> None:
+        """An entry that is open already could be taken for the news of this fault."""
+        super().prepare()
+        if any(self._is_about_alarm(entry) for entry in self.harness.inbox.open_entries):
+            raise RuntimeError(f"the ops inbox already has an entry about {self.alarm}, so another would prove nothing")
+
     def is_told(self) -> bool:
         if self.session.fault is None:
             raise RuntimeError("nobody can be told of a fault that has not started")
-        name = self.harness.stack.installation.resources[self.alarm]
         self.entries = [entry for entry in self.harness.inbox.entries_between(self.session.window())
-                        if name in str(entry.get("title"))]
+                        if self._is_about_alarm(entry)]
         if self.entries:
             self.told_after = self.harness.clock.monotonic() - self.session.fault.monotonic
         return bool(self.entries)
@@ -47,11 +70,13 @@ class ToldFault(Procedure):
                                  "secondsSinceExperimentRequested": recovery.seconds}
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        words = self.spec.injection.parameters["plainWords"]
-        said = [IDENTIFIER_RE.sub("", str(entry.get("explanation"))).lower() for entry in self.entries]
+        cause: PlainCause = self.spec.injection.parameters["cause"]
+        said = [str(entry.get("explanation")) for entry in self.entries]
         return {"told_in_plain_words": check(
-            any(word in text for text in said for word in words),
-            f"the ops inbox must explain the cause with one of: {', '.join(words)}")}
+            any(map(cause.is_named_by, said)), f"the ops inbox must explain the cause with {cause}")}
+
+    def _is_about_alarm(self, entry: dict[str, Any]) -> bool:
+        return self.harness.stack.installation.resources[self.alarm] in str(entry.get("title"))
 
 
 @dataclass(kw_only=True)

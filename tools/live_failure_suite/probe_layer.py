@@ -130,6 +130,17 @@ def published_collection(publication: BackgroundJob) -> str:
     return str(publication.state["storageLayerId"])
 
 
+def collection_features(api: ServiceApi, collection: str) -> list[dict[str, Any]]:
+    """Every feature of a collection, read page by page."""
+    features: list[dict[str, Any]] = []
+    while True:
+        page = api.request("GET", f"{COLLECTIONS_PATH}/{collection}/items",
+                           params={"limit": PAGE_FEATURES, "offset": len(features)}).get("features") or []
+        if not page:
+            return features
+        features += page
+
+
 def _probe_feature(probe_id: str, written_at: str) -> str:
     return json.dumps({"type": "Feature", "geometry": PROBE_LOCATION,
                        "properties": {"probe_id": probe_id, "written_at": written_at}})
@@ -204,14 +215,9 @@ class ProbeLayer:
                           headers=FEATURE_HEADERS)
 
     def stored_features(self) -> list[tuple[str, str]]:
-        """The probe id and time of every feature in the collection, read page by page."""
-        stored: list[tuple[str, str]] = []
-        while True:
-            page = self._api.request("GET", self._items(), params={"limit": PAGE_FEATURES, "offset": len(stored)})
-            features = page.get("features") or []
-            if not features:
-                return stored
-            stored += [(str(item["properties"]["probe_id"]), str(item["properties"]["written_at"])) for item in features]
+        """The probe id and time of every feature in the collection."""
+        return [(str(item["properties"]["probe_id"]), str(item["properties"]["written_at"]))
+                for item in collection_features(self._api, self._collection)]
 
     def _create_feature(self, probe_id: str, written_at: str) -> str:
         created = self._api.request(

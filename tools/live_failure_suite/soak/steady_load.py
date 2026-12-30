@@ -2,157 +2,147 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import io
 import random
-import threading
-from typing import Callable
+from typing import Any, Callable
 
-from ..assertions import redact_value
 from ..case_session import Harness
-from ..probe_layer import BackgroundJob, drop_table, import_job_path, imported_table, submit_import
+from ..probe_layer import BackgroundJob, import_job_path, submit_import
 from ..service_api import ServiceError
 from ..waiting import Deadline
 from ..worker_job import job_rows
 from .ledger import WriteLedger
+from .load_lane import STEP_SECONDS, LoadLane
+from .load_tally import LoadKind, LoadTally
+from .steady_import import SentRows, SteadyImport, rows_checksum
 
-STEP_SECONDS = 1.0
 IMPORT_EVERY_SECONDS = 120.0
 IMPORT_ROWS = 50_000
 IMPORTS_END_LIMIT_SECONDS = 1200.0
-MAX_ERROR_SAMPLES = 10
+# How long the load must have been answered without an error before the install counts as back to normal.
+QUIET_SECONDS = 120.0
+# Half of what the load sends in that time, for answers that take longer than a step.
+_ANSWERS = QUIET_SECONDS / STEP_SECONDS / 2
+LEAST_SUCCESSES = {LoadKind.READ: _ANSWERS / 2, LoadKind.CREATE: _ANSWERS / 4, LoadKind.EDIT: _ANSWERS / 4,
+                   LoadKind.IMPORT: 1}
+# A request that gets no answer gives up after ten seconds, so this long a silence means that the load itself hangs.
+LONGEST_SILENCE_SECONDS = 60.0
 
 
-@dataclass
-class SteadyImport(BackgroundJob):
-    table: str = ""
-    dropped: bool = False
-
-
-@dataclass
-class LoadTally:
-    sent: int = 0
-    failed_at: list[float] = field(default_factory=list)
-    error_samples: list[str] = field(default_factory=list)
-
-    def note_failure(self, at: float, error: Exception) -> None:
-        self.failed_at.append(at)
-        sample = str(redact_value(f"{type(error).__name__}: {error}"))
-        if sample not in self.error_samples and len(self.error_samples) < MAX_ERROR_SAMPLES:
-            self.error_samples.append(sample)
-
-    def failures_since(self, started: float) -> int:
-        return sum(at >= started for at in self.failed_at)
+@dataclass(frozen=True)
+class LoadIdentity:
+    # Names the records and tables of this run.
+    token: str
+    # Chooses the records to edit, so that a repeated soak edits the same ones.
+    seed: int
 
 
 class SteadyLoad:
-    """One request a second from one thread, so that the order of the writes is known."""
+    """Requests and imports in a lane each. All writes come from the one request lane, so their order is known."""
 
-    def __init__(self, harness: Harness, ledger: WriteLedger, token: str) -> None:
+    def __init__(self, harness: Harness, identity: LoadIdentity) -> None:
         self._api, self._layer, self._clock = harness.api, harness.layer, harness.clock
-        self._ledger = ledger
-        self._token = token
-        self._rng = random.Random(token)
-        self._steps = (self._read, self._create, self._read, self._edit)
-        self._stopped = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._unsubscribe: Callable[[], None] | None = None
-        self._next_step_at = self._next_import_at = self._clock.monotonic()
+        self._token = identity.token
+        self._rng = random.Random(identity.seed)
+        self._steps = ((LoadKind.READ, self._read), (LoadKind.CREATE, self._create),
+                       (LoadKind.READ, self._read), (LoadKind.EDIT, self._edit))
         self._step_number = 0
-        self.imports: list[SteadyImport] = []
+        self._next_import_at = self._clock.monotonic()
+        self._lanes = (LoadLane(self._clock, self._send_request), LoadLane(self._clock, self._follow_imports))
+        self.ledger = WriteLedger()
         self.tally = LoadTally()
+        self.imports: list[SteadyImport] = []
+        self.unanswered_imports: list[str] = []
 
     def start(self) -> None:
-        if self._clock.subscribe is not None:
-            self._unsubscribe = self._clock.subscribe(self._run_due_steps)
-            return
-        self._thread = threading.Thread(target=self._run, name="soak-load", daemon=True)
-        self._thread.start()
+        for lane in self._lanes:
+            lane.start()
 
     def stop(self) -> None:
-        self._stopped.set()
-        if self._unsubscribe is not None:
-            self._unsubscribe()
-        if self._thread is not None:
-            self._thread.join()
+        for lane in self._lanes:
+            lane.stop()
+
+    def shortfalls(self) -> list[str]:
+        """Why the load does not show a healthy install right now. Too few answers count like an error."""
+        since = self._clock.monotonic() - QUIET_SECONDS
+        failures, successes = self.tally.failures_since(since), self.tally.successes_since(since)
+        problems = [f"{failures} requests failed"] if failures else []
+        return problems + [f"only {successes[kind]} of at least {least:.0f} {kind.value}s succeeded"
+                           for kind, least in LEAST_SUCCESSES.items() if successes[kind] < least]
 
     def finish_imports(self, deadline: Deadline) -> list[str]:
         """Every import the server accepted must complete: one that ends cleanly but failed is lost work."""
         def all_over() -> bool:
-            for job in self.imports:
-                self._follow(job)
-            return all(job.is_over for job in self.imports)
+            self._advance_imports()
+            return all(item.is_over for item in self.imports)
 
         problems = []
         try:
             deadline.wait_until(all_over, (IMPORTS_END_LIMIT_SECONDS, "every import of the load to end"))
         except RuntimeError as error:
             problems.append(str(error))
-        unfinished = [f"{job.table} is {job.status or 'unknown'}" for job in self.imports if job.status != "Completed"]
-        kept = [job.table for job in self.imports if job.status == "Completed" and not job.dropped]
-        problems += [f"imports of the load did not complete: {', '.join(unfinished)}"] if unfinished else []
-        problems += [f"imported tables were left behind: {', '.join(kept)}"] if kept else []
-        return problems if self.imports else ["the load ran no import"]
+        problems += [f"import {item.outcome}" for item in self.imports if item.outcome]
+        return problems if any(item.is_verified for item in self.imports) else [
+            "no import of the load was read back in full", *problems]
 
-    def _run(self) -> None:
-        while not self._stopped.wait(max(self._next_step_at - self._clock.monotonic(), 0)):
-            self._run_due_steps()
+    def to_dict(self) -> dict[str, Any]:
+        return {**self.tally.to_dict(), "imports": len(self.imports),
+                "importsReadBack": sum(item.is_verified for item in self.imports), "rowsPerImport": IMPORT_ROWS,
+                "importsWithoutAnswer": self.unanswered_imports}
 
-    def _run_due_steps(self) -> None:
-        """At most one step a call, so that an outage does not end in a burst of requests."""
-        now = self._clock.monotonic()
-        if now < self._next_step_at:
-            return
-        self._next_step_at = max(self._next_step_at + STEP_SECONDS, now)
-        self._attempt(self._steps[self._step_number % len(self._steps)])
+    def _send_request(self) -> None:
+        kind, step = self._steps[self._step_number % len(self._steps)]
+        if self._attempt(kind, step):
+            self.tally.note_success(kind, self._clock.monotonic())
         self._step_number += 1
-        if now >= self._next_import_at and all(job.is_over for job in self.imports):
-            self._next_import_at = now + IMPORT_EVERY_SECONDS
-            self._attempt(self._start_import)
-        for job in self.imports:
-            if not (job.is_over and (job.dropped or job.status != "Completed")):
-                self._attempt(lambda current=job: self._follow(current))
 
-    def _attempt(self, step: Callable[[], None]) -> None:
-        self.tally.sent += 1
+    def _follow_imports(self) -> None:
+        now = self._clock.monotonic()
+        if now >= self._next_import_at and all(item.is_over for item in self.imports):
+            self._next_import_at = now + IMPORT_EVERY_SECONDS
+            self._attempt(LoadKind.IMPORT, self._start_import)
+        self._advance_imports()
+
+    def _advance_imports(self) -> None:
+        for item in self.imports:
+            if not item.is_over and self._attempt(LoadKind.IMPORT, item.advance) and item.is_over and not item.problem:
+                self.tally.note_success(LoadKind.IMPORT, self._clock.monotonic())
+
+    def _attempt(self, kind: LoadKind, step: Callable[[], None]) -> bool:
         try:
             step()
         except Exception as error:  # noqa: BLE001
-            self.tally.note_failure(self._clock.monotonic(), error)
+            self.tally.note_failure(kind, self._clock.monotonic(), error)
+            return False
+        return True
 
     def _read(self) -> None:
         self._layer.read_items()
 
     def _create(self) -> None:
         record_id, now = f"soak-{self._token}-{self._step_number}", self._clock.moment().utc
-        self._ledger.sending(record_id, now)
-        self._ledger.created(record_id, self._layer.write_load_feature(record_id, now))
+        self.ledger.sending(record_id, now)
+        self.ledger.created(record_id, self._layer.write_load_feature(record_id, now))
 
     def _edit(self) -> None:
-        editable = self._ledger.editable()
+        editable = self.ledger.editable()
         if not editable:
-            return
+            raise RuntimeError("no record was ever stored that could be edited")
         record_id, feature_id = self._rng.choice(editable)
         now = self._clock.moment().utc
-        self._ledger.editing(record_id, now)
+        self.ledger.editing(record_id, now)
         self._layer.replace_feature(feature_id, record_id, now)
-        self._ledger.edited(record_id, now)
+        self.ledger.edited(record_id, now)
 
     def _start_import(self) -> None:
-        table = f"soak_import_{self._token}_{self._step_number}".replace("-", "_")
-        content = io.BytesIO("".join(job_rows(IMPORT_ROWS)).encode("ascii"))
-        job_id = submit_import(self._api, table, (f"{table}.csv", content, "text/csv"))
-        self.imports.append(SteadyImport(import_job_path(job_id), table=table))
-
-    def _follow(self, job: SteadyImport) -> None:
-        """A completed import's table is dropped at once, because the test database is small."""
-        if not job.is_over:
-            job.refresh(self._api)
-        if job.status == "Completed" and not job.dropped:
-            try:
-                drop_table(self._api, imported_table(job.state))
-            except ServiceError as error:
-                if not error.is_transient:
-                    raise
-                return
-            job.dropped = True
+        table = f"soak_import_{self._token}_{len(self.imports) + len(self.unanswered_imports)}".replace("-", "_")
+        header, *rows = job_rows(IMPORT_ROWS)
+        content = io.BytesIO("".join([header, *rows]).encode("ascii"))
+        try:
+            job_id = submit_import(self._api, table, (f"{table}.csv", content, "text/csv"))
+        except ServiceError:
+            self.unanswered_imports.append(table)
+            raise
+        self.imports.append(SteadyImport(self._api, table, BackgroundJob(import_job_path(job_id)), SentRows(
+            IMPORT_ROWS, rows_checksum(row.rstrip("\n") for row in rows))))

@@ -45,15 +45,20 @@ on:
         type: string
         default: ""
       soak_minutes:
-        description: How long the soak injects faults, 30 to 170 minutes
+        description: How long the soak injects faults, 120 to 170 minutes
         required: false
         type: string
-        default: "120"
+        default: "170"
       soak_seed:
         description: Whole number that draws the soak's faults; a recorded one repeats that soak, none draws a new one
         required: false
         type: string
         default: ""
+      soak_part:
+        description: Which part of the seed's soak to run; the plan says how many it takes to inject every fault
+        required: false
+        type: string
+        default: "1"
       harness_commit:
         description: Installer harness commit; defaults to its trunk
         required: false
@@ -83,6 +88,7 @@ jobs:
       BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
       SOAK_MINUTES: ${{ inputs.soak_minutes }}
       SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
+      SOAK_PART: ${{ inputs.soak_part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +134,7 @@ jobs:
                   --out "$RUNNER_TEMP/live-failure-suite")
           if [[ "$CASE_SET" == soak ]]; then
             python3 tools/live_failure_suite/soak/command.py plan "${target[@]}" \
-              --seed "$SOAK_SEED" --minutes "$SOAK_MINUTES"
+              --seed "$SOAK_SEED" --part "$SOAK_PART" --minutes "$SOAK_MINUTES"
           else
             python3 tools/live_failure_suite/cli.py plan "${target[@]}" --case-set "$CASE_SET" --cases "$CASES"
             python3 tools/live_failure_suite/cli.py read-issue-states \
@@ -264,6 +270,7 @@ jobs:
             --stack-variant "$STACK_VARIANT" \
             --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
             --seed "$SOAK_SEED" \
+            --part "$SOAK_PART" \
             --minutes "$SOAK_MINUTES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \

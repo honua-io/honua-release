@@ -7,13 +7,14 @@ from typing import Any, Callable, ClassVar
 
 from ..cause_evidence import EvidenceSource, Fact
 from ..case_session import Recovery
-from ..procedures import Procedure, check
+from ..procedures import ROLLED_BACK, ChangeSetProcedure, DatabaseFailover, Procedure, check
 from ..worker_job import WorkerKilledMidJob
 
 STOP_REASON = "Honua soak: a fault injected on a disposable test install"
 TASKS_STOPPED_LIMIT_SECONDS = 300.0
 DATABASE_DOWN_LIMIT_SECONDS = 900.0
 DATABASE_START_LIMIT_SECONDS = 1800.0
+OVERLAP_NOTE = "secondFault"
 
 
 @dataclass
@@ -112,6 +113,15 @@ class DatabaseStopped(Procedure):
         return str(self.harness.stack.database().get("DBInstanceStatus"))
 
 
+def is_unhealed(primary: Procedure) -> bool:
+    """Judged without the install's health, which the second fault breaks as well."""
+    if isinstance(primary, ChangeSetProcedure):
+        return not primary.changes.ended_as(ROLLED_BACK)
+    if isinstance(primary, DatabaseFailover) and primary.session.fault is not None:
+        return not primary.harness.stack.completed_failovers(primary.session.fault.utc)
+    raise TypeError(f"nothing tells when {type(primary).__name__} has healed, so no fault can overlap it")
+
+
 @dataclass
 class OverlappingFaults(Procedure):
     """A fault that has demonstrably happened, and a task stopped before the install has healed from it."""
@@ -119,6 +129,9 @@ class OverlappingFaults(Procedure):
     primary_type: ClassVar[type[Procedure]]
     primary: Procedure = field(init=False)
     second: OneTaskStopped = field(init=False)
+    second_at: float = 0.0
+    # When the first fault was seen unhealed after the second had been injected; None when it had healed by then.
+    both_at: float | None = None
 
     def __post_init__(self) -> None:
         self.primary = self.primary_type(self.harness, self.session, self.context)
@@ -136,7 +149,15 @@ class OverlappingFaults(Procedure):
         self.primary.confirm_fault()
         self.second.select_tasks()
         self.second.stop_tasks()
+        self.second_at = self._seconds_since_first()
+        if is_unhealed(self.primary):
+            self.both_at = self._seconds_since_first()
         self.session.injected = self.harness.clock.moment()
+
+    def _seconds_since_first(self) -> float:
+        if self.session.fault is None:
+            raise RuntimeError("the first fault has not started")
+        return round(self.harness.clock.monotonic() - self.session.fault.monotonic, 1)
 
     def restored(self) -> bool:
         return self.primary.restored() and self.second.restored()
@@ -158,7 +179,9 @@ class OverlappingFaults(Procedure):
         return self.primary.inconclusive()
 
     def notes(self) -> dict[str, Any]:
-        return {**self.primary.notes(), "secondFault": {"kind": "one task stopped", "tasks": len(self.second.stopped)}}
+        return {**self.primary.notes(), OVERLAP_NOTE: {
+            "kind": "one task stopped", "tasks": len(self.second.stopped), "secondsSinceFirst": self.second_at,
+            "firstStillUnhealedAtSeconds": self.both_at}}
 
     def learned_values(self) -> dict[str, tuple[str, ...]]:
         return self.primary.learned_values()

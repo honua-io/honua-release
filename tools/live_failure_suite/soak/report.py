@@ -10,9 +10,12 @@ from typing import Any
 
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
-from .faults import NOT_COVERED, ExpectedOutcome
+from ..ops_inbox import distinct_kinds
+from .coverage import faults_for, missing_proof
+from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
+from .procedures import OVERLAP_NOTE
 
 SUMMARY_SCHEMA = "honua.live-failure-soak/v1"
 MAX_CELL_CHARACTERS = 400
@@ -21,13 +24,16 @@ MAX_CELL_CHARACTERS = 400
 class InjectionOutcome(str, Enum):
     HEALED = "healed"
     ESCALATED = "escalated"
+    # Both faults healed, but the first had done so before the second came. It counts for nothing.
+    NOT_OVERLAPPING = "not_overlapping"
     FAILED = "failed"
     INCONCLUSIVE = "inconclusive"
     RIG_FAULT = "rig_fault"
     NOT_REACHED = "not_reached"
 
 
-PROVEN = (InjectionOutcome.HEALED, InjectionOutcome.ESCALATED)
+ACCEPTED = (InjectionOutcome.HEALED, InjectionOutcome.ESCALATED, InjectionOutcome.NOT_OVERLAPPING)
+EXIT_CODES = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,8 @@ class InjectionVerdict:
     # From the case's own end until requests and alarms were as quiet as before the soak.
     settled_seconds: float | None = None
     problems: tuple[str, ...] = ()
+    # What the load met during the case, as evidence that the fault was felt.
+    failed_requests: int = 0
 
     @property
     def outcome(self) -> InjectionOutcome:
@@ -48,14 +56,26 @@ class InjectionVerdict:
             return InjectionOutcome.INCONCLUSIVE
         if self.result.status is not OutcomeStatus.PASS or self.problems:
             return InjectionOutcome.FAILED
+        if self.planned.overlapping and not self._was_overlap_seen(self.result):
+            return InjectionOutcome.NOT_OVERLAPPING
         return InjectionOutcome(self.planned.fault.outcome.value)
 
     @property
     def detail(self) -> str:
         return "; ".join(filter(None, [self.result.error if self.result else "", *self.problems]))
 
+    @staticmethod
+    def _was_overlap_seen(result: CaseResult) -> bool:
+        return result.notes.get(OVERLAP_NOTE, {}).get("firstStillUnhealedAtSeconds") is not None
+
+    @property
+    def told_kinds(self) -> list[str]:
+        """What a person could read about the fault in the ops inbox, also where nothing had to be told."""
+        return list(distinct_kinds(self.result.ops_inbox_records)) if self.result else []
+
     def to_dict(self) -> dict[str, Any]:
         return {**self.planned.to_dict(), "outcome": self.outcome.value, "settledSeconds": self.settled_seconds,
+                "failedRequests": self.failed_requests, "toldKinds": self.told_kinds,
                 "problems": list(self.problems), "case": self.result.to_dict() if self.result else None}
 
 
@@ -66,6 +86,8 @@ class SoakRun:
     problems: list[str] = field(default_factory=list)
     ledger: LedgerVerdict | None = None
     load: dict[str, Any] = field(default_factory=dict)
+    server_image: str = ""
+    alarms_on_before: list[str] = field(default_factory=list)
 
     @property
     def every_verdict(self) -> list[InjectionVerdict]:
@@ -77,27 +99,34 @@ class SoakRun:
     def reasons(self) -> list[str]:
         reasons = [f"injection {item.planned.number} ({item.planned.fault.fault_id}) {item.outcome.value}"
                    + (f": {item.detail}" if item.detail else "")
-                   for item in self.every_verdict if item.outcome not in PROVEN]
+                   for item in self.every_verdict if item.outcome not in ACCEPTED]
         if self.ledger is None:
             reasons.append("the acknowledged writes were not verified")
         return [*reasons, *self.problems]
 
     def summary(self) -> dict[str, Any]:
-        verdicts, reasons = self.every_verdict, self.reasons
+        verdicts, reasons, variant = self.every_verdict, self.reasons, self.plan.request.variant
+        injections = [item.to_dict() for item in verdicts]
+        missing = missing_proof(variant, injections)
+        overall = overall_of(reasons, missing)
         results = [item.result for item in verdicts if item.result]
         statuses = Counter(result.status.value for result in results)
         outcomes = Counter(item.outcome.value for item in verdicts)
         return {
-            "schema": SUMMARY_SCHEMA, "overall": "fail" if reasons else "pass", "exitCode": 1 if reasons else 0,
-            "seed": self.plan.request.seed, "minutes": self.plan.request.minutes,
-            "stackVariant": self.plan.request.variant.value,
+            "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
+            **self.plan.identity, "part": self.plan.request.part, "serverImage": self.server_image,
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},
             "outcomes": {outcome.value: outcomes[outcome.value] for outcome in InjectionOutcome},
             "recoverySeconds": _spread(verdicts, ExpectedOutcome.HEALED),
             "toldSeconds": _spread(verdicts, ExpectedOutcome.ESCALATED),
-            "reasons": reasons, "ledger": self.ledger.to_dict() if self.ledger else None, "load": self.load,
-            "injections": [item.to_dict() for item in verdicts], "notCovered": NOT_COVERED}
+            "reasons": reasons, "missingProof": missing, "alarmsOnBefore": self.alarms_on_before,
+            "ledger": self.ledger.to_dict() if self.ledger else None, "load": self.load, "injections": injections,
+            "needsAnotherVariant": sorted(set(FAULTS) - set(faults_for(variant))), "notCovered": NOT_COVERED}
+
+
+def overall_of(reasons: list[str], missing: list[str]) -> str:
+    return "fail" if reasons else "incomplete" if missing else "pass"
 
 
 def _spread(verdicts: list[InjectionVerdict], expected: ExpectedOutcome) -> dict[str, float | None]:
@@ -110,18 +139,30 @@ def _spread(verdicts: list[InjectionVerdict], expected: ExpectedOutcome) -> dict
 
 def render_markdown(summary: dict[str, Any]) -> str:
     outcomes = ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in summary["outcomes"].items() if count)
-    recovery = summary["recoverySeconds"]
+    recovery, load = summary["recoverySeconds"], summary["load"]
     lines = [
         f"## Live failure soak: **{summary['overall'].upper()}**", "",
-        f"Seed {summary['seed']}, {summary['stackVariant']}, {summary['plannedCount']} injections: {outcomes}. "
-        f"Mean recovery {recovery['mean']} s, worst {recovery['worst']} s.", "",
-        *[f"- {reason}" for reason in summary["reasons"]], "",
-        "| # | Fault | Overlapping | Outcome | Seconds | Limit | Detail |", "| --- | --- | --- | --- | --- | --- | --- |"]
-    for item in summary["injections"]:
-        case = item["case"] or {}
-        detail = " ".join("; ".join([case.get("error", ""), *item["problems"]]).replace("|", "/").split())
-        lines.append(f"| {item['number']} | `{item['fault']}` | {'yes' if item['overlapping'] else 'no'} | "
-                     f"{item['outcome']} | {case.get('recoverySeconds')} | {item['maxRecoverySeconds']} | "
-                     f"{detail[:MAX_CELL_CHARACTERS]} |")
-    lines += ["", "Not covered: " + "; ".join(f"{name} (needs {needs})" for name, needs in summary["notCovered"].items())]
+        f"Seed {summary['seed']}, part {summary['part']} of {summary['parts']}, {summary['stackVariant']}, "
+        f"{summary['plannedCount']} injections: {outcomes}. "
+        f"Mean recovery {recovery['mean']} s, worst {recovery['worst']} s. "
+        f"Load: {load.get('attempts', 0)} attempts, {load.get('failed', 0)} failed.", "",
+        *[f"- {reason}" for reason in summary["reasons"]],
+        *[f"- Incomplete: {item}" for item in summary["missingProof"]],
+        "", "| # | Fault | Overlapping | Outcome | Seconds | Limit | Failed requests | Detail |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |", *map(_injection_row, summary["injections"]), ""]
+    if summary["alarmsOnBefore"]:
+        lines.append(f"Already on before the soak, so not judged: {', '.join(summary['alarmsOnBefore'])}\n")
+    if summary["needsAnotherVariant"]:
+        lines.append(f"Only on another variant: {', '.join(summary['needsAnotherVariant'])}\n")
+    lines.append("Not covered: " + "; ".join(
+        f"{name} (needs {needs})" for name, needs in summary["notCovered"].items()))
     return "\n".join(lines) + "\n"
+
+
+def _injection_row(item: dict[str, Any]) -> str:
+    case, limit = item["case"] or {}, item["recoveryLimit"]
+    detail = " ".join("; ".join(filter(None, [case.get("error", ""), *item["problems"]])).replace("|", "/").split())
+    provisional = " (provisional)" if limit["provisional"] else ""
+    return (f"| {item['number']} | `{item['fault']}` | {'yes' if item['overlapping'] else 'no'} | {item['outcome']} | "
+            f"{case.get('recoverySeconds')} | {limit['seconds']:.0f}{provisional} | "
+            f"{item['failedRequests']} | {detail[:MAX_CELL_CHARACTERS]} |")

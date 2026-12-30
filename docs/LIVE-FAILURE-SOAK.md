@@ -7,36 +7,63 @@ disposable install again and again, in an order nobody chose, while people keep 
 
 1. The `live-failure-suite` workflow creates an install from the qualification template, as for the suite.
 2. A seed draws every fault, pause and overlap before the first injection. The plan is kept as `soak-plan.json`.
-3. One request a second reads, adds and edits features, and a small import runs every two minutes, until the end.
+3. One request a second reads, adds and edits features until the end. Beside it, an import of 50,000 rows starts every
+   two minutes; its rows are published, read back and compared with those that were sent.
 4. Faults come one at a time. In the last third a running task is also stopped before the first fault has healed.
 5. At the end every acknowledged write and every accepted import is accounted for, and the install is deleted.
+
+No single run has time for every fault. The seed therefore deals the whole catalogue into parts, each of which runs on
+an install of its own and ends with at least one overlap.
 
 ## What each injection must show
 
 | Assertion | Fails when |
 | --- | --- |
 | Healed in time | recovery takes longer than the fault's limit, or the run itself had to help |
-| Told in plain words | a fault the product may not fix alone brings no ops inbox entry that explains the cause |
-| No false alarm | the inbox shows an entry the fault does not explain |
+| Told in plain words | a fault the product may not fix alone brings no new ops inbox entry that names its cause, or one that offers another cause as well |
+| No false alarm | the inbox shows an entry, or an alarm by its own id, that the fault does not explain |
 | Work finishes | an interrupted import ends in anything but `Completed`; a clean failure is not a pass |
-| Back to normal | after 15 minutes a request still fails, or an alarm is on that was off before the soak |
+| Back to normal | after 15 minutes there are not yet two minutes in which no request failed, no alarm was on that was off before the soak, and enough reads, adds, edits and an import succeeded |
+| The load was there | for more than a minute no request of the load ended, neither well nor badly |
+
+An overlap counts only if the first fault was seen unhealed after the second had been injected. Otherwise the outcome is
+`not_overlapping`, which is no failure and proves nothing. The summary says when each was seen.
 
 The sweep at the end fails the soak when an acknowledged write is missing, stored twice or holds a value the server did
-not acknowledge, when an accepted import did not complete, or when an alarm is still on.
+not acknowledge, when an import did not complete or lacks a row, or when an alarm is still on.
 
-A soak passes only if every planned injection healed or was escalated as expected. One that was not reached, proved
-nothing or met a refusal of AWS turns it red. `summary.json` has one verdict for each injection, the mean and worst
-recovery, and `notCovered`: the faults no soak can inject yet, each with what it needs.
+## The verdict
+
+| Verdict | Exit code | Meaning |
+| --- | --- | --- |
+| `fail` | 1 | an injection failed, was not reached, proved nothing or met a refusal of AWS, or the sweep found lost work |
+| `incomplete` | 2 | nothing failed, but not every fault of the variant or fewer than three overlaps were proven |
+| `pass` | 0 | every fault of the variant and at least three overlaps were proven, and nothing failed |
+
+One part is therefore at best `incomplete`, and its job is red. The parts of a soak pass together:
+
+```bash
+python3 tools/live_failure_suite/soak/command.py combine part-1/summary.json part-2/summary.json
+```
+
+They are added up only when seed, minutes, variant, catalogue, commit and server image are the same.
+
+`summary.json` has one verdict for each injection, with the requests that failed and what the inbox said, the mean and
+worst recovery, `missingProof`, and `notCovered`: the faults no soak can inject yet, each with what it needs. While a
+soak runs, `soak-progress.json` holds the same for the injections so far.
 
 ## Run one
 
-Dispatch `live-failure-suite.yml` with `case_set: soak`, a `server_image`, a `bad_image_uri` and `soak_minutes`. To
-repeat a soak, pass its `soak_seed` with the same minutes and variant. A plan can be read without AWS:
+Dispatch `live-failure-suite.yml` with `case_set: soak`, a `server_image`, a `bad_image_uri`, a `soak_seed` and a
+`soak_part`. A plan can be read without AWS, and says how many parts there are:
 
 ```bash
 python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 --stack-variant high-availability \
-  --seed 7 --minutes 170 --bad-image-uri <repository>@sha256:<digest> --out /tmp/soak
+  --seed 7 --part 1 --minutes 170 --bad-image-uri <repository>@sha256:<digest> --out /tmp/soak
 ```
+
+To repeat a soak, use the seed, part, minutes and variant of its `soak-plan.json` at the `commit` it names. Another
+catalogue of faults, which `catalogue` identifies, draws other faults from the same seed.
 
 ## Why it cannot reach another install
 

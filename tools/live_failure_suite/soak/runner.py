@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Callable, Sequence
+import re
+from typing import Any, Callable, Sequence
 
 from ..aws_calls import AwsCall
 from ..case_session import Harness
@@ -16,17 +17,17 @@ from ..procedures import Procedure
 from ..suite_runner import CaseRunner, SuiteRun, SuiteRunner, describe
 from ..waiting import POLL_SECONDS, StepTimeout
 from .faults import Fault
-from .ledger import WriteLedger
 from .plan import PlannedInjection, SoakPlan
 from .report import InjectionVerdict, SoakRun
-from .steady_load import SteadyLoad
+from .steady_load import LONGEST_SILENCE_SECONDS, QUIET_SECONDS, LoadIdentity, SteadyLoad
 
 ATTEMPT_TAG_KEY = "HonuaGateAttempt"
 # Only the template built for qualification has this parameter; no customer's install and no lasting one does.
 QUALIFICATION_PARAMETER = "QualificationFault"
-QUIET_SECONDS = 120.0
 # An alarm needs up to two periods of five minutes to clear.
 SETTLE_LIMIT_SECONDS = 900.0
+ALARM_RULE = "cloudwatch-alarm"
+SERVER_IMAGE_PARAMETER = "ServerImageUri"
 
 
 def require_disposable_install(aws: AwsCall, installation: Installation, context: TargetContext) -> None:
@@ -36,6 +37,13 @@ def require_disposable_install(aws: AwsCall, installation: Installation, context
     validate_stack_tags(outer, {**context.required_stack_tags(), ATTEMPT_TAG_KEY: context.client_token})
     if QUALIFICATION_PARAMETER not in {item["ParameterKey"] for item in install.get("Parameters") or []}:
         raise InjectionGuardError("the install was not created from the qualification template")
+
+
+def unexplained_alarms(fault: Fault, records: Sequence[dict[str, Any]]) -> list[str]:
+    """The alarms the ops inbox reported in a case, less those its fault can rightly raise."""
+    explained = re.compile(rf"(?<![\w-])(?:{'|'.join(fault.alarms)})(?![\w-])")
+    return sorted({str(record["title"]) for record in records
+                   if record["rule"] == ALARM_RULE and not explained.search(str(record["title"]))})
 
 
 class InjectionRunner(CaseRunner):
@@ -50,18 +58,21 @@ class InjectionRunner(CaseRunner):
 class SoakRunner(SuiteRunner):
     def __init__(self, harness: Harness, context: TargetContext, report: Callable[[str], None]) -> None:
         super().__init__(harness, context, report)
-        self._ledger = WriteLedger()
-        self._load = SteadyLoad(harness, self._ledger, context.client_token)
         self._usual_alarms: frozenset[str] = frozenset()
 
-    def soak(self, plan: SoakPlan) -> SoakRun:
-        self._soak = SoakRun(plan)
+    def soak(self, plan: SoakPlan, save: Callable[[SoakRun], None] = lambda _run: None) -> SoakRun:
+        """Saves after every injection, so that a run that is cut off still leaves what it proved."""
+        self._soak, self._save = SoakRun(plan), save
+        self._load = SteadyLoad(self._harness, LoadIdentity(self._context.client_token, plan.request.seed))
         suite = self.run([item.fault.spec for item in plan.injections])
         self._soak.problems += suite.problems
         return self._soak
 
     def _run_cases(self, cases: Sequence[CaseSpec], run: SuiteRun) -> None:
         self._usual_alarms = self._harness.stack.active_alarms()
+        self._soak.alarms_on_before = sorted(self._usual_alarms)
+        self._soak.server_image = next(str(item.get("ParameterValue")) for item in self._harness.stack.parameters()
+                                       if item["ParameterKey"] == SERVER_IMAGE_PARAMETER)
         self._load.start()
         try:
             for item in self._soak.plan.injections:
@@ -69,6 +80,7 @@ class SoakRunner(SuiteRunner):
                     break
                 run.problems += self._wait_until_healthy()
                 self._soak.verdicts.append(self._inject(item))
+                self._save(self._soak)
         finally:
             self._load.stop()
             self._sweep()
@@ -76,6 +88,7 @@ class SoakRunner(SuiteRunner):
     def _inject(self, item: PlannedInjection) -> InjectionVerdict:
         name = f"injection {item.number}, {item.fault.fault_id}"
         self._harness.clock.sleep(item.pause_seconds)
+        started = self._harness.clock.monotonic()
         phases = PhaseLog(self._harness.clock, lambda phase: self._report(f"{name}: {phase}"))
         harness = replace(self._harness, phases=phases)
         # AWS answers a used token with the experiment it started before.
@@ -83,13 +96,23 @@ class SoakRunner(SuiteRunner):
         observation = InjectionRunner(harness, item.fault, context).run()
         phases.end()
         result = evaluate_case(item.fault.spec, replace(observation, phases=tuple(phases.ended)))
+        failed_requests = self._load.tally.failures_since(started)
         seconds, problems = self._settle()
-        verdict = InjectionVerdict(item, result, seconds, tuple(problems))
+        problems += self._load_problems(started) + [
+            f"an alarm this fault does not explain: {title}"
+            for title in unexplained_alarms(item.fault, observation.ops_inbox_records)]
+        verdict = InjectionVerdict(item, result, seconds, tuple(problems), failed_requests)
         self._report(f"{name}: {verdict.outcome.value} {verdict.detail}")
         return verdict
 
+    def _load_problems(self, started: float) -> list[str]:
+        silence = self._load.tally.longest_silence(started, self._harness.clock.monotonic())
+        return [f"the load stood still for {silence:.0f} s, so it cannot tell what a user met"] if (
+            silence > LONGEST_SILENCE_SECONDS) else []
+
     def _settle(self) -> tuple[float, list[str]]:
-        """Wait until the load has met no error for a while and no alarm is left that was not there before the soak."""
+        """Wait until every kind of load has been answered for a while without an error, and no alarm is left that was
+        not there before the soak."""
         clock = self._harness.clock
         started = clock.monotonic()
         lasting: frozenset[str] = frozenset()
@@ -98,34 +121,32 @@ class SoakRunner(SuiteRunner):
             nonlocal lasting
             self._read_inbox_if_answered()
             lasting = self._harness.stack.active_alarms() - self._usual_alarms
-            since = clock.monotonic() - QUIET_SECONDS
-            return since >= started and not lasting and not self._load.tally.failures_since(since)
+            return clock.monotonic() - QUIET_SECONDS >= started and not lasting and not self._load.shortfalls()
 
         try:
             self._harness.deadline.wait_until(is_quiet, (SETTLE_LIMIT_SECONDS + POLL_SECONDS, "a quiet install"))
         except StepTimeout:
-            failures = self._load.tally.failures_since(clock.monotonic() - QUIET_SECONDS)
+            problems = self._load.shortfalls()
+            problems += [f"alarms stayed on: {', '.join(sorted(lasting))}"] if lasting else []
             return clock.monotonic() - started, [
-                f"{len(lasting)} alarms stayed on ({', '.join(sorted(lasting))}) and {failures} requests failed in the "
-                f"last {QUIET_SECONDS:.0f} s"]
+                f"not back to normal, in the last {QUIET_SECONDS:.0f} s: {'; '.join(problems) or 'no lasting quiet'}"]
         return clock.monotonic() - started, []
 
     def _sweep(self) -> None:
         """Each invariant on its own, so that one that cannot be read hides no other."""
-        soak, tally = self._soak, self._load.tally
+        soak = self._soak
         for step in (self._sweep_imports, self._sweep_writes, self._sweep_alarms):
             try:
                 soak.problems += step()
             except Exception as error:  # noqa: BLE001
                 soak.problems.append(describe(error))
-        soak.load = {"requests": tally.sent, "failedRequests": len(tally.failed_at), "errors": tally.error_samples,
-                     "imports": len(self._load.imports)}
+        soak.load = self._load.to_dict()
 
     def _sweep_imports(self) -> list[str]:
         return self._load.finish_imports(self._harness.deadline)
 
     def _sweep_writes(self) -> list[str]:
-        self._soak.ledger = self._ledger.verify(self._harness.layer.stored_features())
+        self._soak.ledger = self._load.ledger.verify(self._harness.layer.stored_features())
         return self._soak.ledger.problems
 
     def _sweep_alarms(self) -> list[str]:

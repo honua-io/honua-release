@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, problem
-from tools.live_failure_fake_service import OPERATOR_KEY, REQUEST_SECONDS, Answer, FakeService
+from tools.live_failure_fake_service import FAILED, OPERATOR_KEY, REQUEST_SECONDS, Answer, FakeService
 from tools.live_failure_fakes import ALARMS, BAD_IMAGE, GOOD_IMAGE, REGION, STACK_NAME, FakeAws, World
 from tools.live_failure_installer_fake import TEMPLATE_URL, FakeInstallerScript
 from tools.live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
@@ -22,8 +22,11 @@ from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.plan import PlannedInjection, SoakPlan, SoakRequest
 from tools.live_failure_suite.soak.report import SoakRun
 from tools.live_failure_suite.soak.runner import SoakRunner, require_disposable_install
+from tools.live_failure_suite.worker_job import job_rows
 
 RUN_TOKEN = "run-1"
+ALARM_TITLE = "Alarm {name} is active"
+IMPORTED_BY_LOAD = "imported_soak_import"
 ALARM_CLEARS_SECONDS = 60
 HEARTBEAT_LOST_SECONDS = 200
 DATABASE_STOPS_SECONDS = 300
@@ -38,6 +41,8 @@ class SoakAws(FakeAws):
         self.watchdog_acts = True
         self.alarm_explanation = "The database is running out of storage and connections."
         self.watchdog_explanation = "The watchdog has stopped reporting."
+        # How long AWS takes to stop a task; the default is at once.
+        self.stop_task_seconds = 0.0
 
     def cloudformation_describe_stacks(self, options: dict[str, str], args: list[str]) -> dict[str, Any]:
         answer = super().cloudformation_describe_stacks(options, args)
@@ -56,11 +61,14 @@ class SoakAws(FakeAws):
 
     def _report_site_down(self) -> None:
         self.world.alarms[ALARMS["OpsAlarmSiteDown"]] = "ALARM"
-        self.world.find("cloudwatch-alarm", title=f"Alarm {ALARMS['OpsAlarmSiteDown']} is active",
+        self.world.find("cloudwatch-alarm", title=ALARM_TITLE.format(name=ALARMS["OpsAlarmSiteDown"]),
                         explanation=self.watchdog_explanation)
 
     def ecs_stop_task(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
+        world.time.advance(self.stop_task_seconds)
+        if options["--task"] not in world.tasks:
+            return {}
         world.tasks.insert(0, world.tasks.pop(world.tasks.index(options["--task"])))
         world.retire(world.stop_task(), ("UserInitiated", options["--reason"]), {"exitCode": 0})
         return {}
@@ -91,7 +99,7 @@ class SoakAws(FakeAws):
             self.world.clear_alarms()
             return {}
         self.world.alarms[name] = "ALARM"
-        self.world.find("cloudwatch-alarm", title=f"Alarm {name} is active", explanation=self.alarm_explanation)
+        self.world.find("cloudwatch-alarm", title=ALARM_TITLE.format(name=name), explanation=self.alarm_explanation)
         self.world.time.after(ALARM_CLEARS_SECONDS, self.world.clear_alarms)
         return {}
 
@@ -101,6 +109,13 @@ class SoakService(FakeService):
         super().__init__(world)
         self.lose_record = ""
         self.duplicate_record = ""
+        self.alter_record = ""
+        # Changes one row of every small import, or none.
+        self.alter_rows = False
+        self.fail_small_imports = False
+        # Refuses one edit of this many, or none.
+        self.fail_every_nth_edit = 0
+        self.edits = 0
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
         """A request takes its time also while the load runs, which keeps the usual fake's clock still."""
@@ -117,18 +132,43 @@ class SoakService(FakeService):
     def _features(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         item = re.fullmatch(r"/ogc/features/collections/[^/]+/items/(.+)", path)
         if method == "PUT" and item:
+            self.edits += 1
+            if self.fail_every_nth_edit and self.edits % self.fail_every_nth_edit == 0:
+                return Answer(500)
             if item[1] not in self.features:
                 return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
             self.features[item[1]] = {**json.loads(options["data"]), "id": int(item[1])}
             return Answer(200, self.features[item[1]])
         if method == "GET" and "offset" in (options.get("params") or {}):
-            return Answer(200, {"features": self._page(options["params"])})
+            table = self.table_of(path)
+            stored = self._imported_rows(table) if table.startswith(IMPORTED_BY_LOAD) else self._probe_features()
+            offset = options["params"]["offset"]
+            return Answer(200, {"features": stored[offset:offset + min(options["params"]["limit"], 100)]})
         return super()._features(method, path, options)
 
-    def _page(self, params: dict[str, int]) -> list[dict[str, Any]]:
+    def _import(self, options: dict[str, Any]) -> Answer:
+        answer = super()._import(options)
+        if self.fail_small_imports and options["data"]["TableName"].startswith("soak_import"):
+            self.jobs[answer.body["jobId"]].outcome = FAILED
+        return answer
+
+    def _imported_rows(self, table: str) -> list[dict[str, Any]]:
+        _, *rows = job_rows(self.tables[table])
+        parsed = [row.rstrip("\n").split(",") for row in rows]
+        features = [{"properties": {"name": name}, "geometry": {"coordinates": [float(longitude), float(latitude)]}}
+                    for name, longitude, latitude in parsed]
+        if self.alter_rows:
+            features[-1]["properties"]["name"] = "altered"
+        return features
+
+    def _probe_features(self) -> list[dict[str, Any]]:
         stored = [feature for feature in self.features.values() if feature and not self._is_lost(feature)]
         stored += [feature for feature in stored if self._is(feature, self.duplicate_record)]
-        return stored[params["offset"]:params["offset"] + min(params["limit"], 100)]
+        return [self._altered(feature) if self._is(feature, self.alter_record) else feature for feature in stored]
+
+    @staticmethod
+    def _altered(feature: dict[str, Any]) -> dict[str, Any]:
+        return {**feature, "properties": {**feature["properties"], "written_at": "never sent"}}
 
     def _is_lost(self, feature: dict[str, Any]) -> bool:
         return self._is(feature, self.lose_record)
@@ -145,6 +185,7 @@ class SoakLab:
     service: SoakService = field(init=False)
 
     def __post_init__(self) -> None:
+        self.world.alarm_title = ALARM_TITLE
         self.aws, self.service = SoakAws(self.world), SoakService(self.world)
 
     def soak(self, *fault_ids: str) -> SoakRun:

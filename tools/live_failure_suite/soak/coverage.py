@@ -1,0 +1,25 @@
+"""How much a soak must have proven before it may be called a pass."""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from ..models import StackVariant
+from .faults import FAULTS
+
+LEAST_PROVEN_OVERLAPS = 3
+PROVEN_OUTCOMES = ("healed", "escalated")
+
+
+def faults_for(variant: StackVariant) -> list[str]:
+    return [fault_id for fault_id, fault in FAULTS.items() if fault.fits(variant)]
+
+
+def missing_proof(variant: StackVariant, injections: Iterable[dict[str, Any]]) -> list[str]:
+    """What the injections, of one part of a soak or of all, still leave unproven."""
+    proven = [item for item in injections if item["outcome"] in PROVEN_OUTCOMES]
+    unproven = sorted(set(faults_for(variant)) - {item["fault"] for item in proven})
+    overlaps = sum(item["overlapping"] for item in proven)
+    return [*([f"faults not proven: {', '.join(unproven)}"] if unproven else []),
+            *([f"{overlaps} of at least {LEAST_PROVEN_OVERLAPS} overlapping faults proven"]
+              if overlaps < LEAST_PROVEN_OVERLAPS else [])]

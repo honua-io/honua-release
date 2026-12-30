@@ -192,6 +192,7 @@ class World:
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
@@ -340,7 +341,7 @@ class World:
         name = ALARMS[logical_id]
         self.alarms[name] = "ALARM"
         self.alarm_history.setdefault(name, []).append(self.time.utc().isoformat())
-        self.find("cloudwatch-alarm")
+        self.find("cloudwatch-alarm", title=self.alarm_title.format(name=name))
 
     def clear_alarms(self) -> None:
         self.alarms = dict.fromkeys(self.alarms, "OK")

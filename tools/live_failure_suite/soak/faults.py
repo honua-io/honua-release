@@ -28,9 +28,21 @@ from ..models import (
 )
 from ..procedures import BakeWindowRelease, DatabaseFailover, Procedure, RolledBackRelease, TaskKill
 from .procedures import DatabaseStopped, TasksStopped, WorkerKilledMustFinish, overlapped
-from .telling import AlarmHeld, WatchdogStopped
+from .telling import AlarmHeld, PlainCause, WatchdogStopped
 
 SECOND_TASK_LIMIT_SECONDS = CASES["ecs_task_kill"].pass_rule.max_recovery_seconds
+# Every alarm that lost tasks can rightly raise, by its id in the installer's template.
+TASK_LOSS_ALARMS = (
+    "OpsAlarmNoHealthyTargets", "OpsAlarmUnhealthyTargets", "OpsAlarmTasksBelowMinimum", "OpsAlarmTargetLatency",
+    "OpsAlarmTarget5xx", "OpsAlarmAlb5xx", "OpsAlarmEdge5xx", "OpsAlarmEdgeDown", "OpsAlarmEdgeLatency",
+    "OpsAlarmPublicProbe", "OpsAlarmHeartbeat", "OpsAlarmReadinessHealthy", "OpsAlarmSiteDown")
+IMPORT_LOAD_ALARMS = (
+    "OpsAlarmDatabaseCpu", "OpsAlarmDatabaseMemory", "OpsAlarmDatabaseReadLatency", "OpsAlarmDatabaseWriteLatency")
+DATABASE_LOSS_ALARMS = (
+    *TASK_LOSS_ALARMS, *IMPORT_LOAD_ALARMS, "OpsAlarmDatabaseConnections", "OpsAlarmSelfCheckFailures")
+# A release that never serves anyone may be noticed only by its own tasks.
+UNSERVED_RELEASE_ALARMS = ("OpsAlarmUnhealthyTargets", "OpsAlarmTasksBelowMinimum")
+WATCHDOG_LOSS_ALARMS = ("OpsAlarmSiteDown", "WatchdogAlarmHeartbeat")
 WATCHDOG_START_STAGES = ("diagnosed:database_unavailable", "diagnosed:database_stopped", "action:requested")
 
 
@@ -47,6 +59,8 @@ class Fault:
     weight: int
     # The time a plan sets aside, with the wait for a healthy install before it and for a quiet one after it.
     seconds: float
+    # The alarms this fault explains. The ops inbox gives every alarm the same kind, so the kind cannot tell them apart.
+    alarms: tuple[str, ...]
     outcome: ExpectedOutcome = ExpectedOutcome.HEALED
     at_most_once: bool = False
     may_overlap: bool = False
@@ -66,7 +80,8 @@ class Fault:
             limit_is_provisional=True,
             tolerated_ops_inbox_kinds=(*rule.tolerated_ops_inbox_kinds, *TASK_KILL_TOLERATED_INBOX_KINDS),
             extra_assertions=(*rule.extra_assertions, "desired_count_restored"))
-        return replace(self, spec=replace(self.spec, pass_rule=both), procedure=overlapped(self.procedure))
+        return replace(self, spec=replace(self.spec, pass_rule=both), procedure=overlapped(self.procedure),
+                       alarms=(*self.alarms, *TASK_LOSS_ALARMS))
 
 
 def _soak_case(case_id: str, injection: tuple[InjectionKind, str, dict[str, Any]], rule: PassRule) -> CaseSpec:
@@ -85,9 +100,11 @@ def _telling_rule(seconds: float) -> PassRule:
     return replace(_healing_rule(seconds, "cloudwatch-alarm", ()), extra_assertions=("told_in_plain_words",))
 
 
-def _held_alarm(case_id: str, alarm: str, plain_words: tuple[str, ...]) -> Fault:
-    return Fault(_soak_case(case_id, (InjectionKind.HELD_ALARM, "cloudwatch:SetAlarmState", {
-        "alarm": alarm, "plainWords": plain_words}), _telling_rule(300.0)), AlarmHeld, 2, 1500, ExpectedOutcome.ESCALATED)
+def _held_alarm(case_id: str, alarm: str, cause: PlainCause) -> Fault:
+    spec = _soak_case(
+        case_id, (InjectionKind.HELD_ALARM, "cloudwatch:SetAlarmState", {"alarm": alarm, "cause": cause}),
+        _telling_rule(300.0))
+    return Fault(spec, AlarmHeld, 2, 1500, (alarm,), ExpectedOutcome.ESCALATED)
 
 
 def _worker_killed() -> CaseSpec:
@@ -118,33 +135,43 @@ def _crash_at_start() -> CaseSpec:
         "onStackFailure": "ROLLBACK", "parameterKey": "QualificationFault", "parameterValue": "CrashAtStart"}), rule)
 
 
+# A site that is down has another cause and another remedy, so a text that offers both names neither.
+WATCHDOG_SILENT = PlainCause(
+    (("watchdog",), ("stopped", "not running", "not reporting", "no longer", "silent", "missing")), ("outage",))
+STORAGE_LOW = PlainCause((("storage", "disk"), ("running out", "nearly full", "almost full", "low", "little")))
+CONNECTIONS_HIGH = PlainCause((("connections",), ("running out", "nearly", "almost", "limit", "too many", "exhaust")))
+
+
 def _watchdog_stopped() -> CaseSpec:
     return _soak_case("watchdog_stopped", (InjectionKind.CFN_CHANGE_SET, "cloudformation:ExecuteChangeSet", {
         "onStackFailure": "ROLLBACK", "parameterKey": "QualificationFault", "parameterValue": "WatchdogStopped",
-        "alarm": "OpsAlarmSiteDown", "plainWords": ("watchdog",)}), _telling_rule(900.0))
+        "alarm": "OpsAlarmSiteDown", "cause": WATCHDOG_SILENT}), _telling_rule(900.0))
 
 
 _FAULT_LIST = (
-    Fault(CASES["ecs_task_kill"], TaskKill, 6, 900),
-    Fault(_whole_service_stopped(), TasksStopped, 4, 1200),
-    Fault(_worker_killed(), WorkerKilledMustFinish, 3, 3600),
-    Fault(CASES["database_failover"], DatabaseFailover, 5, 1800, may_overlap=True),
+    Fault(CASES["ecs_task_kill"], TaskKill, 6, 900, TASK_LOSS_ALARMS),
+    Fault(_whole_service_stopped(), TasksStopped, 4, 1200, TASK_LOSS_ALARMS),
+    Fault(_worker_killed(), WorkerKilledMustFinish, 3, 3600, (*TASK_LOSS_ALARMS, *IMPORT_LOAD_ALARMS)),
+    Fault(CASES["database_failover"], DatabaseFailover, 5, 1800, DATABASE_LOSS_ALARMS, may_overlap=True),
     # The watchdog may act once in six hours, so a second stop in one soak would rightly stay unhealed.
-    Fault(_database_stopped(), DatabaseStopped, 2, 4500, at_most_once=True),
-    Fault(CASES["bad_config_push"], RolledBackRelease, 3, 1500, may_overlap=True),
-    Fault(CASES["bad_image_deploy"], RolledBackRelease, 3, 1500, may_overlap=True),
-    Fault(_crash_at_start(), RolledBackRelease, 3, 1500, may_overlap=True),
-    Fault(CASES["bake_time_synthetic_probe"], BakeWindowRelease, 2, 1800),
-    Fault(CASES["expired_credential"], CredentialRotation, 2, 1800),
-    Fault(_watchdog_stopped(), WatchdogStopped, 2, 3600, ExpectedOutcome.ESCALATED, at_most_once=True),
-    _held_alarm("storage_nearly_full_alarm", "OpsAlarmDatabaseStorage", ("free space", "disk space", "storage")),
-    _held_alarm("connections_nearly_exhausted_alarm", "OpsAlarmDatabaseConnections", ("connections",)),
+    Fault(_database_stopped(), DatabaseStopped, 2, 4500, DATABASE_LOSS_ALARMS, at_most_once=True),
+    Fault(CASES["bad_config_push"], RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
+    Fault(CASES["bad_image_deploy"], RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
+    Fault(_crash_at_start(), RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
+    Fault(CASES["bake_time_synthetic_probe"], BakeWindowRelease, 2, 1800, TASK_LOSS_ALARMS),
+    Fault(CASES["expired_credential"], CredentialRotation, 2, 1800, TASK_LOSS_ALARMS),
+    Fault(_watchdog_stopped(), WatchdogStopped, 2, 3600, WATCHDOG_LOSS_ALARMS, ExpectedOutcome.ESCALATED,
+          at_most_once=True),
+    _held_alarm("storage_nearly_full_alarm", "OpsAlarmDatabaseStorage", STORAGE_LOW),
+    _held_alarm("connections_nearly_exhausted_alarm", "OpsAlarmDatabaseConnections", CONNECTIONS_HIGH),
 )
 FAULTS: dict[str, Fault] = {fault.fault_id: fault for fault in _FAULT_LIST}
 
 _NEEDS_FIS = "an experiment template and a wider fault role boundary"
 # Reported with every soak, so that a green one is not read as covering them.
 NOT_COVERED: dict[str, str] = {
+    "a worker that dies without a shutdown, mid-job and mid-import":
+        "a gate-only server fault that ends the process at once while it imports; ECS always asks a task to stop first",
     "database reboot without a standby": _NEEDS_FIS,
     "real connection exhaustion": "a gate-only client inside the install's network",
     "real full storage": "a gate-only client that fills the database; today only its alarm is held",
