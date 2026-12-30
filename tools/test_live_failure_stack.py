@@ -158,15 +158,35 @@ def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
     assert account.deleted == [FIS_ID, STACK_ID]
 
 
-def test_an_install_never_starts_beside_another_gate_stack():
-    def listing(**stacks):
-        return as_gate_lane(lambda *_: {"StackSummaries": [
-            {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
+def listing(**stacks):
+    return as_gate_lane(lambda *_: {"StackSummaries": [
+        {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
 
+
+def test_an_install_never_starts_beside_another_gate_stack():
     live_failure_stack.require_no_other_install(listing(unrelated_7="CREATE_COMPLETE", honua_gate_7="DELETE_COMPLETE"))
     for name in ("honua_gate_7", "honua_gate_example_review_1"):
         with pytest.raises(live_failure_stack.ObservationError, match=f"{name.replace('_', '-')};"):
             live_failure_stack.require_no_other_install(listing(**{name: "CREATE_COMPLETE"}))
+
+
+def test_only_the_other_parts_of_its_own_soak_may_be_live_beside_an_install():
+    beside = {"honua_gate_5201_fis": "CREATE_COMPLETE"}
+    live_failure_stack.require_no_other_install(listing(**beside), "52")
+    for others, soak_run in ((beside, ""), (beside, "51"), ({**beside, "honua_gate_9": "CREATE_COMPLETE"}, "52")):
+        with pytest.raises(live_failure_stack.ObservationError, match="another gate stack is live"):
+            live_failure_stack.require_no_other_install(listing(**others), soak_run)
+
+
+def test_an_install_is_created_only_after_the_look_for_others(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: "aws")
+    monkeypatch.setattr(live_failure_stack, "require_no_other_install", lambda aws, run: seen.append((aws.aws, run)))
+    monkeypatch.setattr(live_failure_stack, "create_install", lambda *_unused: seen.append("created"))
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--soak-run", "52", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path)]) == 0
+    assert seen == [("aws", "52"), "created"]
 
 
 def test_teardown_accepts_a_stack_that_was_never_created(config):
@@ -286,7 +306,7 @@ def test_the_install_is_created_from_the_template_url_its_updates_will_use(confi
         calls.append((service, operation, *args))
         return {"StackId": STACK_ID, "Stacks": [{}]}
 
-    for step in ("validate_config", "require_no_other_install", "build_disposable_template", "publish_bound_template"):
+    for step in ("validate_config", "build_disposable_template", "publish_bound_template"):
         monkeypatch.setattr(live_failure_stack, step, lambda *_: None)
     monkeypatch.setattr(live_failure_stack, "discover_installation", lambda *_: SimpleNamespace(origin="https://x"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
@@ -399,3 +419,32 @@ def test_teardown_never_cancels_an_update_of_another_run(config, account, hangin
     account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "7-1"}]
     assert live_failure_stack.tear_down(config, account)
     assert (hanging_update, account.deleted) == ([], [])
+
+
+@pytest.mark.parametrize("code, is_kept", [("AccessDenied", True), ("LimitExceeded", False)])
+def test_only_an_install_that_aws_refused_to_the_suite_keeps_the_refused_call(code, is_kept, monkeypatch, tmp_path):
+    def answer(*_command):
+        raise live_failure_stack.AwsCommandError(f"aws cloudformation list-stacks failed ({code})", code)
+
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: answer)
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--attempt", "2", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path), "--evidence-dir", str(tmp_path / "report")]) == 1
+    kept = tmp_path / "report/refused-call.json"
+    assert kept.exists() is is_kept
+    if is_kept:
+        refusal = json.loads(kept.read_text(encoding="utf-8"))
+        assert (refusal["command"], refusal["runToken"], refusal["stackName"]) == (
+            "create-install", "5201-2", "honua-gate-5201")
+        assert refusal["call"]["error"] == "AwsCommandError: aws cloudformation list-stacks failed (AccessDenied)"
+
+
+def test_an_install_that_failed_after_a_refusal_it_could_do_without_is_not_put_down_to_it():
+    def answer(*_command):
+        raise AwsCommandError("aws logs describe-log-groups failed (AccessDenied)", "AccessDenied")
+
+    aws = live_failure_stack.RecordedAws(answer, live_failure_stack.SYSTEM_CLOCK)
+    with pytest.raises(AwsCommandError) as refused:
+        aws("logs", "describe-log-groups")
+    assert aws.refusal_behind(refused.value).called == "logs describe-log-groups"
+    assert aws.refusal_behind(live_failure_stack.ObservationError("LaunchStack: Database: no capacity left")) is None

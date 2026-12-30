@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, TypeVar
 
 from aws_refusals import REFUSAL_CODES, Refusal
@@ -12,9 +12,42 @@ from .waiting import Clock
 
 READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
+REFUSAL_FILE = "refused-call.json"
+# The install brings its own key and resource policies, so a refusal by one of them is not the suite's fault.
+POLICIES_OF_AN_INSTALL = ("resource-based policy", "VPC endpoint policy")
+INSTALLER_UPDATE_SCRIPT = "the installer's update script"
 
 AwsCall = Callable[..., dict[str, Any]]
 Result = TypeVar("Result")
+
+
+def is_refusal(error: Exception) -> bool:
+    return isinstance(error, AwsCommandError) and error.error_code in REFUSAL_CODES
+
+
+@dataclass(frozen=True)
+class RefusedCall:
+    called: str
+    code: str
+    at: str
+    # What the suite says of the refusal, and what the error itself says.
+    refusal: str
+    error: str
+
+    @property
+    def is_own(self) -> bool:
+        """Whether the suite made the call itself and its own role was refused, by nothing the product brought."""
+        return self.called != INSTALLER_UPDATE_SCRIPT and not any(
+            policy in self.error for policy in POLICIES_OF_AN_INSTALL)
+
+    @property
+    def record(self) -> dict[str, str]:
+        """All of it, for another step of the run to read back."""
+        return asdict(self)
+
+    def to_dict(self) -> dict[str, str]:
+        return {"called": self.called, "code": self.code, "at": self.at, "refusal": self.refusal,
+                "isOwn": self.is_own}
 
 
 @dataclass
@@ -25,6 +58,8 @@ class RecordedAws:
     clock: Clock
     changes: list[tuple[float, str]] = field(default_factory=list)
     refusals: list[tuple[str, Refusal]] = field(default_factory=list)
+    # Every refusal of the run, also after someone has answered for it.
+    refused_calls: list[RefusedCall] = field(default_factory=list)
 
     def __call__(self, *command: str) -> dict[str, Any]:
         service, operation, *_ = command
@@ -37,9 +72,18 @@ class RecordedAws:
         try:
             return call()
         except AwsCommandError as error:
-            if error.error_code in REFUSAL_CODES:
-                self.refusals.append((called, error.refusal or Refusal(called)))
+            if is_refusal(error):
+                refusal = error.refusal or Refusal(called)
+                self.refusals.append((called, refusal))
+                said = f"{type(error).__name__}: {error}"
+                self.refused_calls.append(
+                    RefusedCall(called, error.error_code, self.clock.moment().utc, str(refusal), said))
             raise
+
+    def refusal_behind(self, error: Exception) -> RefusedCall | None:
+        """The refused call that this very error came from; an error that only followed one has another cause."""
+        said = f"{type(error).__name__}: {error}"
+        return next((call for call in self.refused_calls if call.error == said), None)
 
     def take_refusals(self) -> list[tuple[str, Refusal]]:
         """The refusals nobody has answered for yet."""

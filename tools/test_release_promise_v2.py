@@ -36,7 +36,7 @@ LOCK = {
 }
 LOCK_BYTES = json.dumps(LOCK, sort_keys=True).encode()
 CANDIDATE = promise.Candidate.from_lock(LOCK_BYTES)
-ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7), blocking_limits=())
 CONTRACT = promise.load_contract()
 ROWS = {row["id"]: row for row in CONTRACT["rows"]}
 OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
@@ -211,7 +211,7 @@ def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
     assert result["status"] == "PASS" and result["retries"] == [{
         "workflow": "gate-rc2-aot-soak.yml", "failedRun": "https://github.com/run/1", "problem": "run conclusion failure",
         "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
-    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": []})
+    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": []})
     assert "https://github.com/run/1" in report and FAULT in report
     assert "one full retry is allowed" in verdict("aot-soak", [lost_soak(1, 9)])["reason"]
     assert verdict("aot-soak", [lost_soak(3, 8), lost_soak(1, 9), soak(2, 10)])["status"] == "FAIL"
@@ -269,7 +269,7 @@ def test_a_run_that_never_began_is_listed_but_is_no_attempt():
     result = verdict("aot-soak", [idle, lost_soak(1, 8), soak(2, 10)])
     assert result["status"] == "PASS" and result["notCounted"] == listed
     assert "https://github.com/run/3 by someone, its inputs were refused" in promise.render_markdown(
-        {"candidateId": "x", "admissible": True, "rows": [result], "limits": []})
+        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": []})
     alone = verdict("aot-soak", [idle])
     assert alone["status"] == "FAIL" and alone["notCounted"] == listed
 
@@ -336,6 +336,10 @@ def test_a_contract_with_a_field_nobody_defined_is_refused(spoil, tmp_path):
     path.write_text(json.dumps(contract))
     with pytest.raises(ValueError, match="unknown fields"):
         promise.load_contract(path)
+
+
+def test_an_admission_is_blocked_unless_somebody_showed_that_the_testers_were_checked():
+    assert promise.Admission(CANDIDATE, NOW, ADMISSION.window).blocking_limits == (promise.UNCHECKED_TESTERS,)
 
 
 def test_contract_rejects_a_missing_row_or_a_row_without_observed_identities():

@@ -48,10 +48,12 @@ AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 CONTRACT_FIELDS = frozenset({"schema", "authority", "candidateId", "receiptSchema", "artifact", "windowDays",
-                             "producerPolicy", "rows"})
+                             "producerPolicy", "notTesters", "rows"})
 ROW_FIELDS = frozenset({"id", "group", "required", "producer", "receipt", "observes", "criterion"})
 PRODUCER_FIELDS = frozenset({"source", "state", "repo", "workflows", "alsoTestedBy"})
 UNREADABLE = "unreadable"
+UNCHECKED_TESTERS = ("the workflows that test the server without writing a receipt are listed by hand, and the scheduled check "
+                     "of that list has not passed")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
@@ -69,10 +71,10 @@ def candidate_id(lock_bytes: bytes) -> str:
 
 
 def _is_tester(item: object) -> bool:
-    if not isinstance(item, dict) or set(item) - {"jobs"} != {"repo", "workflow"}:
+    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins"} != {"repo", "workflow"}:
         return False
     jobs = item.get("jobs", ["every job"])
-    return (isinstance(jobs, list) and bool(jobs) and all(isinstance(job, str) and job for job in jobs)
+    return (isinstance(jobs, list) and bool(jobs) and all(isinstance(text, str) and text for text in [*jobs, item.get("serverPins", "none")])
             and bool(re.fullmatch(r"honua-io/[a-z0-9-]+", str(item["repo"])) and re.fullmatch(r"[a-z0-9-]+\.yml", str(item["workflow"]))))
 
 
@@ -113,6 +115,13 @@ def _row_problems(row: dict) -> list[str]:
     return problems
 
 
+def _not_tester_problems(listed: object) -> list[str]:
+    if isinstance(listed, list) and all(isinstance(item, dict) and set(item) == {"repo", "workflow", "reason"}
+                                        and all(isinstance(text, str) and text.strip() for text in item.values()) for item in listed):
+        return []
+    return ["release promise notTesters must list a repo, a workflow and the reason why it tests no candidate"]
+
+
 def contract_problems(doc: object) -> list[str]:
     if not isinstance(doc, dict) or doc.get("schema") != CONTRACT_SCHEMA:
         return [f"release promise must declare schema {CONTRACT_SCHEMA}"]
@@ -126,6 +135,7 @@ def contract_problems(doc: object) -> list[str]:
         problems.append("release promise must name the v2 receipt schema and the release-promise-receipts artifact")
     if type(doc.get("windowDays")) is not int or doc["windowDays"] <= 0:
         problems.append("release promise windowDays must be a positive integer")
+    problems.extend(_not_tester_problems(doc.get("notTesters")))
     for row in rows:
         problems.extend(_row_problems(row))
     return problems
@@ -252,6 +262,7 @@ class Admission:
     candidate: Candidate
     now: dt.datetime
     window: dt.timedelta
+    blocking_limits: tuple[str, ...] = (UNCHECKED_TESTERS,)
 
 
 @dataclass(frozen=True)
@@ -481,7 +492,8 @@ def _producer_row(row: dict, record: dict, admission: Admission) -> dict:
     """All attempts of all the row's workflows answer for one case, so together they have one retry."""
     producer = row["producer"]
     found = {workflow: record.get(workflow) or {"runs": [], "gaps": []} for workflow in producer["workflows"]}
-    ignored = {"notCounted": [run for history in found.values() for run in _not_counted(history["runs"], admission.candidate)]}
+    ignored = {"notCounted": [run for history in found.values() 
+                              for run in [*_not_counted(history["runs"], admission.candidate), *history.get("notCounted", ())]]}
     problems = [f"{workflow}: {gap}" for workflow, history in found.items() for gap in history["gaps"]]
     decided, attempts = [], []
     for workflow, history in found.items():
@@ -508,10 +520,11 @@ def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
         "schema": REPORT_SCHEMA,
         "candidateId": admission.candidate.id,
         "evaluatedAt": admission.now.replace(microsecond=0).isoformat(),
-        "admissible": not red,
+        "admissible": not red and not admission.blocking_limits,
         "red": red,
         "rows": rows,
         "limits": list(HISTORY_LIMITS),
+        "blockingLimits": list(admission.blocking_limits),
     }
 
 
@@ -525,5 +538,6 @@ def render_markdown(report: dict) -> str:
     for row in report["rows"]:
         lines += [f"\nNot counted for `{row['id']}`: {run['run']} by {run['actor']}, {run['reason']}"
                   for run in row.get("notCounted", ())]
+    lines += [f"\nBlocking limit, no candidate can be admitted: {limit}." for limit in report["blockingLimits"]]
     lines += [f"\nLimit: {limit}" for limit in report["limits"]]
     return "\n".join(lines) + "\n"

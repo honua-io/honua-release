@@ -59,3 +59,8 @@ def test_only_an_exact_digest_is_inspected(registry, coordinate, digest):
     with pytest.raises(ValueError):
         image_platforms.registry_image_revisions(coordinate, digest)
     assert commands == []
+
+
+def test_a_digest_of_one_platform_reports_its_label(registry):
+    registry({'architecture': 'amd64', 'os': 'linux', **image(REVISION)})
+    assert image_platforms.registry_image_revisions(COORDINATE, DIGEST) == {'amd64': REVISION}

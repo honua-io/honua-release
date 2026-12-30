@@ -56,6 +56,7 @@ class Promotion:
         monkeypatch.setattr(promise, 'CONTRACT', built)
         monkeypatch.setenv('GH_TOKEN', 'test-token')
         monkeypatch.setattr(window, 'fetch_promise_records', self.records)
+        monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: ())
         monkeypatch.setattr(window, '_completed_history', lambda *_: (self.history, True))
         monkeypatch.setattr(window, '_promise_receipt', lambda source, run_id, token: self.reports.get(run_id))
 
@@ -85,6 +86,12 @@ class Promotion:
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
     return Promotion(tmp_path, monkeypatch)
+
+
+def test_nothing_is_promoted_until_the_list_of_testers_is_checked(bundle, monkeypatch):
+    monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: (promise.UNCHECKED_TESTERS,))
+    assert bundle.enforce() == 1 and bundle.red() == []
+    assert promise.UNCHECKED_TESTERS in bundle.out.with_suffix('.md').read_text()
 
 
 def test_receipts_on_the_qualification_lock_admit_the_published_lock(bundle):
@@ -174,7 +181,7 @@ def test_another_operators_later_run_does_not_replace_the_founders(bundle):
 def test_the_gate_report_retains_only_the_receipts_public_fields():
     supplied = {**receipt(promise.SECURITY_SUMMARY_ROW, observedAt=ago(5)), 'note': 'private'}
     row = next(item for item in promise.load_contract()['rows'] if item['id'] == promise.SECURITY_SUMMARY_ROW)
-    admission = promise.Admission(QUALIFIED, dt.datetime.now(dt.timezone.utc), dt.timedelta(days=7))
+    admission = promise.Admission(QUALIFIED, dt.datetime.now(dt.timezone.utc), dt.timedelta(days=7), blocking_limits=())
     result = promise.evaluate_row(row, {promise.MANIFEST_INPUT: {'actor': FOUNDER, 'receipt': supplied}}, admission)
     assert result['status'] == 'PASS' and 'note' not in result['receipt']
     assert promise.receipt_problem(result['receipt'], row, QUALIFIED) is None

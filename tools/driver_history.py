@@ -15,6 +15,7 @@ import re
 import sys
 
 from attempt_rule import TRUNK, digests_in, every_run, gaps, not_counted, read_attempts
+import producer_history
 import rc_gate_window as window
 import release_promise_v2 as promise
 
@@ -73,7 +74,8 @@ def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: s
         ignored += not_counted(attempts)
         if any(not attempt['neverBegan'] for attempt in attempts):
             found.append(_begun_run(run, attempts, token))
-    return {'runs': found, 'notCounted': ignored, 'gaps': gaps(listed, [run_number, *(run['run_number'] for run in live)], run_number)}
+    return {'runs': found, 'notCounted': ignored, 'gaps': gaps(
+        listed, producer_history.history_start(lambda url: window._get(url, token), candidate.server_sha), run_number)}
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -24,10 +24,11 @@ INPUT_CHECKS = {'Use the immutable candidate inputs': 'its inputs were refused',
 REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 HISTORY_LIMITS = (
-    'If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. Runs deleted before '
-    'that are found and are red.',
-    'A failed run that names no server counts against every candidate, unless it started before the source commit of the '
-    'candidate existed.')
+    'If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. Any other run deleted '
+    'since 30 days before the source commit of the candidate is found and is red. One deleted run therefore blocks every '
+    'candidate whose source commit is up to 30 days newer than the run. Only a candidate with a later source commit clears it.',
+    'A failed run that names no server counts against every candidate, unless its latest attempt began before the source '
+    'commit of the candidate existed.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
 
@@ -110,19 +111,18 @@ def every_run(workflow_url: str, read: ReadJson, since: str = '') -> tuple[list[
         older = '&created=' + urllib.parse.quote(f'<={min(run["created_at"] for run in runs.values())}')
 
 
-def gaps(listed: tuple[list[dict], int], own: Iterable[int], asking: int = 0) -> list[str]:
-    """Why results of the server may be missing: GitHub numbers the runs of a workflow without a gap.
+def gaps(listed: tuple[list[dict], int], since: str, asking: int = 0) -> list[str]:
+    """Why results may be missing: GitHub numbers the runs of a workflow without a gap.
 
-    `own` numbers the runs of the server. Runs older than the first of them say nothing about it. `asking` is the number
-    of the run that asks, when it belongs to the same workflow."""
+    Every number missing after the last run from before `since` counts, because nobody can tell which server a deleted run
+    tested. `asking` is the number of the run that asks, when it belongs to the same workflow."""
     runs, total = listed
     found = [f'GitHub counts {total} runs, but {len(runs)} were read'] if len(runs) < total else []
     numbers = {run['run_number'] for run in runs}
-    if first := min(own, default=0):
-        before = max((number for number in numbers if number < first), default=0)
-        missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
-        found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
-            if missing else []
+    before = max((run['run_number'] for run in runs if run['created_at'] < since), default=0)
+    missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
+    found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
+        if missing else []
     return found
 
 
@@ -186,7 +186,8 @@ def _read_attempt(attempt: dict, attempt_url: str, read: ReadJson, is_judged: Ca
             'neverBegan': never_began(attempt.get('conclusion'), jobs) if finished else None,
             'fault': unstarted_fault(jobs) if finished else None,
             'started': [job['name'] for job in jobs if _ran_a_step(job)],
-            'unsuccessful': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped')]}
+            'unsuccessful': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped')],
+            'failed': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped', None)]}
 
 
 def clean_attempt(run: dict) -> dict:
