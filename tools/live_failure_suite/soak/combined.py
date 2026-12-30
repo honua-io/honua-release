@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
+from ..assertions import observed_at
 from ..models import StackVariant
 from .candidate_runs import ImageRuns, PartAttempt
 from .coverage import missing_proof, notices, overlap_counts, unproven_claims
@@ -140,8 +141,14 @@ class ImageVerdict:
                    *missing_proof(StackVariant(first["stackVariant"]), injections)]
         return {**{name: first[name] for name in SHARED_FACTS if name != "schema"},
                 **_verdict(missing, [*reasons, *unproven_claims(self._question.claims, injections)]),
+                "observedAt": _oldest([observed_at(summary["endedAt"]) for summary in good.values()]),
                 "overlaps": overlap_counts(injections), "injectionCount": len(injections),
                 "needsAnotherVariant": first["needsAnotherVariant"], "notCovered": first["notCovered"]}
+
+
+def _oldest(times: list[str | None]) -> str | None:
+    """A verdict is as old as its oldest part, and undated when one part is."""
+    return None if None in times else min(times)
 
 
 def _verdict(missing: list[str], reasons: list[str]) -> dict[str, Any]:

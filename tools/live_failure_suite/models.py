@@ -230,10 +230,12 @@ class CaseResult:
     rig_faults: tuple[str, ...] = ()
     ops_inbox_records: tuple[dict[str, Any], ...] = ()
     phases: tuple[dict[str, Any], ...] = ()
+    observed_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "caseId": self.case_id,
+            "observedAt": self.observed_at,
             "kind": self.kind.value,
             "expectation": self.expectation.value,
             "status": self.status.value,

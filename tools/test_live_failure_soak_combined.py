@@ -59,6 +59,13 @@ def why_not(verdict: dict) -> str:
     return "; ".join(verdict["reasons"])
 
 
+@pytest.mark.parametrize("ended, observed", [
+    ("2026-12-29T08:00:00.5+00:00", "2026-12-29T08:00:00Z"), ("", None)])
+def test_a_verdict_is_as_old_as_its_oldest_part(ended, observed):
+    parts = [attempt(1, endedAt=ended), attempt(2, endedAt="2026-12-30T08:00:00+00:00")]
+    assert verdict_on(*parts)["observedAt"] == observed
+
+
 def test_all_parts_of_a_run_pass_together_and_every_attempt_is_listed():
     verdict = verdict_on(*GOOD)
     assert (verdict["overall"], verdict["exitCode"]) == ("pass", 0), verdict

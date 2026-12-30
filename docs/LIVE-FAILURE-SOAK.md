@@ -121,6 +121,9 @@ Whoever relies on the verdict for a certain fault names it in `soak_claims`; the
 proved that fault. **Hard worker death is not covered**: ECS asks every worker to stop before it kills it, so no soak
 shows yet that a job finishes when its worker dies without warning. Every verdict says so in its `notices`.
 
+A verdict is as old as its oldest good part: `observedAt` is the time that part ended, and not the time of the verdict.
+Each case has its own `observedAt`.
+
 `summary.json` has one verdict for each injection, with the requests that failed and what the inbox said, the mean and
 worst recovery, `missingProof`, and `notCovered`: the faults no soak can inject yet, each with what it needs. While a
 soak runs, `soak-progress.json` holds the same for the injections so far.
