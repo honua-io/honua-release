@@ -1433,3 +1433,23 @@ def test_local_workflow_callers_only_pass_declared_inputs():
         required = {name for name, spec in declared.items() if isinstance(spec, dict) and spec.get("required")}
         missing = sorted(required - set(passed))
         assert not missing, f"{caller}:{job_id} omits required inputs for {callee_name}: {missing}"
+
+
+def test_release_train_report_depends_on_and_records_every_gate_job():
+    jobs = _workflow("release-train.yml")["jobs"]
+    gate_jobs = {name for name in jobs if name.startswith("gate_")}
+    report = jobs["report"]
+    needs = set(report["needs"])
+    missing_needs = sorted(gate_jobs - needs)
+    assert not missing_needs, f"release-train.yml report.needs omits gate jobs: {missing_needs}"
+    assemble = next(
+        step for step in report["steps"] if step.get("name") == "Assemble platform gate-report.json"
+    )
+    referenced = {
+        match
+        for value in (assemble.get("env") or {}).values()
+        for match in re.findall(r"needs\.(\w+)\.", str(value))
+    }
+    missing_rows = sorted(gate_jobs - referenced)
+    assert not missing_rows, f"Assemble platform gate-report.json env omits gate jobs: {missing_rows}"
+    assert "terminal-journey-contract|$S_TERMINAL_JOURNEY_CONTRACT" in assemble["run"]
