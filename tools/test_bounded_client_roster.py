@@ -9,6 +9,7 @@ closed when a bounded row cannot join.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import shutil
@@ -395,15 +396,21 @@ def test_validator_rejects_a_roster_cell_off_the_test_id_rule(certification_copy
     assert f"must use test ID {QGIS_WFS_TEST_ID!r}" in result.stderr
 
 
-def _load_generator_module():
-    spec = importlib.util.spec_from_file_location(
-        "generate_protocol_requirements",
-        CERTIFICATION / "generate-protocol-requirements.py",
-    )
+def _load_cert_module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, CERTIFICATION / filename)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _supported_addressable_rows(catalog: dict, operation: str) -> list[dict]:
+    return [
+        row for row in catalog["requirements"]
+        if row["operation"] == operation
+        and row["maturity"] == "supported"
+        and row["addressable_by_client"]
+    ]
 
 
 def test_wmts_matrix_operation_maps_to_serve_wmts_and_has_no_supported_rows():
@@ -412,13 +419,7 @@ def test_wmts_matrix_operation_maps_to_serve_wmts_and_has_no_supported_rows():
     roster = _load(CERTIFICATION / ROSTER)
     ogc_matrix = _load(CERTIFICATION / "sources/geoservices-rest/matrix/ogc.matrix.json")
 
-    supported_wmts = [
-        row for row in catalog["requirements"]
-        if row["operation"] == wmts_operation
-        and row["maturity"] == "supported"
-        and row["addressable_by_client"]
-    ]
-    assert supported_wmts == []
+    assert _supported_addressable_rows(catalog, wmts_operation) == []
 
     preview_wmts = [
         cell for cell in roster["preview_cells"]
@@ -433,7 +434,9 @@ def test_wmts_matrix_operation_maps_to_serve_wmts_and_has_no_supported_rows():
         case for case in ogc_matrix["cases"]
         if case["id"] == "OGC-OP-WMS-GETCAPABILITIES-GETMAP-GETFEATUREINF"
     )
-    generator = _load_generator_module()
+    generator = _load_cert_module(
+        "generate_protocol_requirements", "generate-protocol-requirements.py"
+    )
     assert generator.ogc_matrix_capability(wmts_case) == "serve.wmts"
     assert generator.ogc_matrix_capability(wms_case) == "serve.ogc"
 
@@ -452,12 +455,7 @@ def test_wmts_matrix_stays_excluded_when_server_matrix_marks_wmts_implemented(
     generated = _run(certification_copy, "generate-protocol-requirements.py")
     assert generated.returncode == 0, generated.stderr
     regenerated = _load(certification_copy / CATALOG)
-    assert [
-        row for row in regenerated["requirements"]
-        if row["operation"] == wmts_operation
-        and row["maturity"] == "supported"
-        and row["addressable_by_client"]
-    ] == []
+    assert _supported_addressable_rows(regenerated, wmts_operation) == []
 
     roster_path = certification_copy / ROSTER
     roster = _load(roster_path)
@@ -467,3 +465,20 @@ def test_wmts_matrix_stays_excluded_when_server_matrix_marks_wmts_implemented(
     refused = _run(certification_copy, "generate-protocol-requirements.py")
     assert refused.returncode != 0
     assert f"bounded-roster cell {key} governs Preview capability 'serve.wmts'" in refused.stderr
+
+
+def test_validator_rejects_non_driver_addressable_row_on_preview_capability():
+    catalog = copy.deepcopy(_load(CERTIFICATION / CATALOG))
+    roster = _load(CERTIFICATION / ROSTER)
+    cite_template = copy.deepcopy(
+        next(row for row in catalog["requirements"] if row["client_lane"] == "cite-ogc")
+    )
+    cite_template["capability_key"] = "serve.wmts"
+    cite_template["operation"] = "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
+    catalog["requirements"].append(cite_template)
+
+    validator = _load_cert_module(
+        "validate_protocol_requirements", "validate-protocol-requirements.py"
+    )
+    with pytest.raises(ValueError, match="preview-surfaces ruling"):
+        validator.validate_desktop_clients(catalog, roster)

@@ -703,9 +703,7 @@ def apply_gp_preview_floor(requirements: list[dict[str, Any]]) -> dict[str, int]
 
 
 def ogc_matrix_capability(case: dict[str, Any]) -> str:
-    group = str(case.get("group") or "").lower()
-    name = str(case.get("name") or "").lower()
-    if group == "wmts" or "wmts" in name:
+    if str(case.get("group") or "").lower() == "wmts":
         return "serve.wmts"
     return "serve.ogc"
 
@@ -835,9 +833,9 @@ def main() -> None:
         recorded = server_by_key.get(capability)
         if recorded is not None and not catalog_capability_available(recorded):
             return
-        # The preview-surfaces ruling (release#351) covers every client driver (R40), not only
-        # the bounded roster: an addressable driver row on a Preview capability would be a
-        # supported requirement the release gate demands. PyQGIS keeps its not-applicable grid row.
+        # The preview-surfaces ruling applies to every client, not only the bounded roster or
+        # desktop drivers: an addressable row on a Preview capability would enter the release
+        # denominator. PyQGIS keeps its non-addressable grid rows.
         if addressable and capability in preview_capabilities and client not in bounded_roster["clients"]:
             return
         row = {

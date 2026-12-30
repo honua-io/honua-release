@@ -443,11 +443,17 @@ def main() -> None:
         (cell["canonical_client"], cell["surface"], cell["operation"])
         for cell in bounded_roster["preview_cells"]
     }
+    preview_capabilities = set(next(
+        ruling["preview_capability_keys"]
+        for ruling in bounded_roster["rulings"]
+        if ruling["id"] == "preview-surfaces"
+    ))
     canonical_expectations = [
         item for item in generator.resolve_canonical_assignments(
             assignments, advertised_keys, revisions["server"]["commit"],
         )
-        if (item["client_name"], item["surface"], item["capability_key"]) not in roster_preview_cells
+        if item["capability_key"] not in preview_capabilities
+        and (item["client_name"], item["surface"], item["capability_key"]) not in roster_preview_cells
     ]
     _validate_canonical_assignments(catalog, canonical_expectations)
     harness_source_sha = revisions["server-certification"]["commit"]
@@ -1036,6 +1042,11 @@ def _rows_by_driver(rows, desktop) -> dict[str, list[dict]]:
                 "and release_bucket together."
             )
         if not has_driver:
+            if row["capability_key"] in desktop.preview and row["addressable_by_client"]:
+                raise ValueError(
+                    f"{row['canonical_client']} row {row['surface']}/{row['operation']} carries a supported "
+                    f"requirement on Preview capability {row['capability_key']!r} (preview-surfaces ruling)."
+                )
             continue
         driver, bucket = row["client_driver"], row["release_bucket"]
         if driver not in by_driver or bucket not in (desktop.must_fix, desktop.prove):
