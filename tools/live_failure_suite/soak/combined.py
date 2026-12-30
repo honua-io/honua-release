@@ -101,17 +101,17 @@ class ImageVerdict:
             self._question.corrections[item.token], (item.commit, self._proving_commit))
 
     def _attempt_reasons(self) -> list[str]:
-        """Each part may have one excused attempt in all runs together."""
+        """Each part may have one attempt set aside, on either ground, in all runs together."""
         reasons = [f"attempt {item.attempt.token}: {item.objection or '; '.join(item.problems)}"
                    for item in self._judged if item.result == "red"]
-        excused, good = defaultdict(list), defaultdict(list)
+        set_aside, good = defaultdict(list), defaultdict(list)
         for item in self._judged:
-            if item.result == "excused":
-                excused[item.attempt.part].append(item)
+            if item.set_aside:
+                set_aside[item.attempt.part].append(item)
             elif item.result == "good":
                 good[item.attempt.run_id, item.attempt.part].append(item)
-        reasons += [f"part {part} has {len(items)} excused attempts; one is allowed"
-                    for part, items in sorted(excused.items()) if len(items) > 1]
+        reasons += [f"part {part} has {len(items)} attempts set aside; one is allowed"
+                    for part, items in sorted(set_aside.items()) if len(items) > 1]
         return reasons + [f"part {part} of run {run_id} ran again although an attempt of it was good"
                           for (run_id, part), items in sorted(good.items()) if len(items) > 1]
 

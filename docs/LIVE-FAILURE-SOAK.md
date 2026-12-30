@@ -66,11 +66,12 @@ A run or a part that, by GitHub's record of its steps, never began to create its
 count, but the verdict lists each one with its reason and who started it.
 
 **Setting a red attempt aside.** An attempt is named by its install and its attempt, as in the name of its report:
-`<run id><two digits of the part>-<attempt>`. There are two grounds, and the tool checks both:
+`<run id><two digits of the part>-<attempt>`. There are two grounds, and the tool checks both. A part may
+have one attempt set aside in all runs together, on either ground:
 
 | Ground | Input of the verdict | Accepted when |
 | --- | --- | --- |
-| AWS refused the suite's own role a call | `soak_rig_faults`: `ATTEMPT=EVIDENCE` | the attempt's own `rigReasons` explain all that went wrong; once for each part in all runs together |
+| AWS refused the suite's own role a call | `soak_rig_faults`: `ATTEMPT=EVIDENCE` | the attempt's own `rigReasons` explain all that went wrong |
 | The soak itself was wrong | `soak_corrections`: `ATTEMPT=COMMIT` | that commit changed the soak's code, after the red attempt and in the run that is to prove the image, and nothing in the record may be the image's |
 
 `rigReasons` holds the reasons that a recorded refusal explains word for word. `soakReasons` holds those that rest on a
@@ -86,7 +87,7 @@ gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f s
   -f soak_run=<run id> -f soak_rig_faults="<attempt>=<evidence>"
 ```
 
-The verdict keeps each ground and who gave it. Only this workflow on trunk gives a verdict. `command.py combine` prints
+The verdict shows each ground, who gave it, the run of the red attempt and the run that is to prove the image. Only this workflow on trunk gives a verdict. `command.py combine` prints
 the same anywhere else, but as `not_a_verdict`.
 
 Whoever relies on the verdict for a certain fault names it in `soak_claims`; the verdict is then a `fail` when no part

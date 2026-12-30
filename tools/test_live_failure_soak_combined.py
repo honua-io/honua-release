@@ -103,10 +103,15 @@ def test_a_part_that_ran_again_after_a_refused_call_passes_with_the_evidence_of_
     assert shown["refusedCalls"] == RED["refusedCalls"]
 
 
-def test_a_second_excused_attempt_of_a_part_is_one_too_many_in_any_run():
-    red = [attempt(1, 9, **RED), attempt(1, 10, **RED)]
-    assert "part 1 has 2 excused attempts" in why_not(verdict_on(*red, *GOOD, **excusing("901-1", "1001-1")))
-    other_part = [red[0], attempt(2, 10, **RED)]
+@pytest.mark.parametrize("second, said", [
+    (RED, excusing("901-1", "1001-1")), (MISJUDGED, {**excusing("901-1"), **correcting("1001-1")})])
+def test_a_second_attempt_of_a_part_that_is_set_aside_is_one_too_many_on_any_ground(second, said):
+    red = [attempt(1, 9, **RED), attempt(1, 10, **second)]
+    assert "part 1 has 2 attempts set aside" in why_not(verdict_on(*red, *GOOD, **said))
+
+
+def test_each_part_may_have_one_attempt_set_aside():
+    other_part = [attempt(1, 9, **RED), attempt(2, 10, **RED)]
     assert verdict_on(*other_part, *GOOD, **excusing("901-1", "1002-1"))["overall"] == "pass"
 
 
@@ -219,8 +224,8 @@ def test_the_page_shows_what_was_said_for_each_red_attempt_and_by_whom():
     red = attempt(1, 9, **RED), attempt(2, 10, **MISJUDGED)
     verdict = verdict_on(*red, *GOOD, **excusing("901-1"), **correcting("1002-1"))
     page = render_verdict({**verdict, "decision": {"triggeringActor": "someone"}})
-    assert "- 901-1, according to someone: AWS refused a call: the role lacked a grant" in page
-    assert f"- 1002-1, according to someone: the soak was corrected by {FIX}" in page
+    assert "- Attempt 901-1 of run 9, to be proven by run 20, according to someone: AWS refused a call: the role lacked a grant" in page
+    assert f"- Attempt 1002-1 of run 10, to be proven by run 20, according to someone: the soak was corrected by {FIX}" in page
 
 
 def test_nothing_may_claim_a_hard_worker_death_no_soak_can_inject():

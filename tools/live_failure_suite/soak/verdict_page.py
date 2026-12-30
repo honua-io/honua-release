@@ -24,7 +24,9 @@ def _grounds(verdict: dict[str, Any]) -> list[str]:
     actor = (verdict.get("decision") or {}).get("triggeringActor", "nobody the tool can name")
     said = [*((token, f"AWS refused a call: {text}") for token, text in verdict["excuses"].items()),
             *((token, f"the soak was corrected by {text}") for token, text in verdict["corrections"].items())]
-    return [*[f"- {token}, according to {actor}: {text}" for token, text in said], ""] if said else []
+    runs = {item["attempt"]: item["runId"] for item in verdict["attempts"]}
+    return [*[f"- Attempt {token} of run {runs[token]}, to be proven by run {verdict['provingRun']}, "
+              f"according to {actor}: {text}" for token, text in said], ""] if said else []
 
 
 def _not_counted(entries: list[dict[str, Any]]) -> list[str]:
