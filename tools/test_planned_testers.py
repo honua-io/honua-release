@@ -49,6 +49,12 @@ def test_a_case_that_is_missing_keeps_its_entry_although_its_producer_is_built()
     assert len(planned_testers.case_problems(waiting_for('ecs_task_kill'), plan)) == 1
 
 
+def test_every_entry_blocks_admission_until_it_is_gone():
+    [limit] = planned_testers.blocking_limits(CONTRACT)
+    assert all(item['workflow'] in limit for item in CONTRACT[planned_testers.FIELD])
+    assert planned_testers.blocking_limits(CONTRACT | {planned_testers.FIELD: []}) == ()
+
+
 @pytest.mark.parametrize('listed', [None, {}, [{'repo': HERE, 'workflow': WAITING}], [{'repo': HERE, 'workflow': WAITING, 'case': ''}],
                                     [{'repo': HERE, 'workflow': WAITING, 'case': 'install', 'reason': 'later'}]])
 def test_an_entry_without_exactly_a_workflow_and_its_case_is_refused(listed):
@@ -73,12 +79,6 @@ def test_validate_reports_a_wrong_entry(monkeypatch, contract):
     monkeypatch.setattr(promise, 'load_contract', lambda: contract)
     checks.check_release_promise(Findings())
     assert any(planned_testers.FIELD in error or 'is built' in error for error in Findings.errors)
-
-
-@pytest.mark.parametrize('listed', LISTED_HERE, ids=lambda listed: listed['workflow'])
-def test_every_job_listed_for_a_workflow_of_this_repository_exists(listed):
-    jobs = artifacts.load(artifacts.WORKFLOWS / listed['workflow'])['jobs']
-    assert {name.split(' / ')[0] for name in listed.get('jobs', ())} <= {job.get('name', key) for key, job in jobs.items()}
 
 
 @pytest.mark.parametrize('workflow', sorted({

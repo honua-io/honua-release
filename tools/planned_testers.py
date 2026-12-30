@@ -1,8 +1,8 @@
 """Workflows that test the server for a case that nobody has built yet.
 
-While the case is missing, the gate it belongs to is not proven, so a failure of such a workflow changes nothing. Once the
-case is built, that failure could be overlooked. The entry then becomes invalid, and the workflow has to move to
-`alsoTestedBy` or `notTesters` in the change that builds the case."""
+While the case is missing, its gate is not proven. Admission and promotion do not read the gate plan, so each entry also blocks
+them. Once the case is built, the entry is invalid, and the workflow has to move to `alsoTestedBy` or `notTesters` in the
+change that builds the case."""
 from __future__ import annotations
 
 FIELD = 'testersOfPlannedCases'
@@ -27,6 +27,12 @@ def case_problems(contract: dict, plan: dict) -> list[str]:
                 None: 'is not in the gate plan'}
     return [f'{item["repo"]} {item["workflow"]}: the case {item["case"]} {problem}'
             for item in contract[FIELD] if (problem := problems[cases.get(item['case'])])]
+
+
+def blocking_limits(contract: dict) -> tuple[str, ...]:
+    """Nobody reads the failures of these workflows, so nothing is admitted or promoted while one is left."""
+    waiting = sorted({item['workflow'] for item in contract[FIELD]})
+    return (f'the failures of {len(waiting)} workflows are not read until their cases of the gate plan are built: {", ".join(waiting)}',) if waiting else ()
 
 
 def named_twice(contract: dict) -> list[str]:

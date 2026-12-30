@@ -75,7 +75,8 @@ def candidate_id(lock_bytes: bytes) -> str:
 
 
 def _is_tester(item: object) -> bool:
-    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins"} != {"repo", "workflow"}:
+    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins", "serverInJobs"} != {"repo", "workflow"} \
+            or item.get("serverInJobs", True) is not True:
         return False
     jobs = item.get("jobs", ["every job"])
     return (isinstance(jobs, list) and bool(jobs) and all(isinstance(text, str) and text for text in [*jobs, item.get("serverPins", "none")])

@@ -11,6 +11,7 @@ import check_promotion_readiness as readiness
 import fetch_promotion_evidence as fetcher
 import promotion_promises as promotion
 import rc_gate_window as window
+import planned_testers
 import release_promise_v2 as promise
 from test_release_promise_v2 import LOCK, LOCK_BYTES, history, receipt, run
 
@@ -51,6 +52,7 @@ class Promotion:
         contract = copy.deepcopy(promise.load_contract())
         for row in contract['rows']:
             row['producer']['state'] = 'built'
+        contract[planned_testers.FIELD] = []
         built = tmp_path / 'contract.json'
         built.write_text(json.dumps(contract))
         monkeypatch.setattr(promise, 'CONTRACT', built)
@@ -93,6 +95,14 @@ def test_nothing_is_promoted_until_the_list_of_testers_is_checked(bundle, monkey
     monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: (promise.UNCHECKED_TESTERS,))
     assert bundle.enforce() == 1 and bundle.red() == []
     assert promise.UNCHECKED_TESTERS in bundle.out.with_suffix('.md').read_text()
+
+
+def test_nothing_is_promoted_while_a_tester_waits_for_its_case(bundle, capsys):
+    contract = json.loads(promise.CONTRACT.read_text())
+    contract[planned_testers.FIELD] = [{'repo': 'honua-io/honua-server', 'workflow': 'rollback-certification.yml', 'case': 'upgrade-good-schema'}]
+    promise.CONTRACT.write_text(json.dumps(contract))
+    assert bundle.enforce() == 1 and bundle.red() == []
+    assert 'the failures of 1 workflows are not read until their cases of the gate plan are built: rollback-certification.yml' in capsys.readouterr().err
 
 
 def test_nothing_is_promoted_while_an_accepted_finding_is_hidden_and_the_error_says_so(bundle, monkeypatch, capsys):

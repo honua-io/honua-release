@@ -95,9 +95,18 @@ def test_the_workflows_of_another_repository_are_read_and_an_empty_answer_is_ref
         scan.remote_sources(SERVER, lambda url: [])
 
 
+def test_the_command_fails_while_a_listed_job_is_gone(monkeypatch, capsys):
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    monkeypatch.setattr(scan, 'unnamed_testers', lambda *_: [])
+    monkeypatch.setattr(scan, 'remote_sources', lambda repository, read: {})
+    monkeypatch.setattr(scan, 'renamed_jobs', lambda *_: ['the job is gone'])
+    assert scan.main() == 1 and 'the job is gone' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(('source', 'code'), [('on: push\njobs: {}\n', 0), (DISPATCHED.format(name='server_image'), 1)])
 def test_the_command_fails_while_one_tester_is_not_named(monkeypatch, capsys, source, code):
     monkeypatch.setenv('GH_TOKEN', 'token')
     monkeypatch.setattr(scan, '_local_sources', lambda: {'here.yml': 'on: push\njobs: {}\n'})
     monkeypatch.setattr(scan, 'remote_sources', lambda repository, read: {'new.yml': source})
+    monkeypatch.setattr(scan, 'renamed_jobs', lambda *_: [])
     assert scan.main() == code and f'{len(scan.OTHER_REPOSITORIES) * code} of 5 workflows' in capsys.readouterr().out
