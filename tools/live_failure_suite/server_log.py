@@ -60,9 +60,32 @@ def _utc(milliseconds: int) -> str:
     return dt.datetime.fromtimestamp(milliseconds / 1000, dt.timezone.utc).isoformat()
 
 
-def refused_actions(lines: Iterable[dict[str, Any]]) -> dict[str, int]:
-    """How often AWS refused the server each action it names."""
-    return dict(Counter(match[1] for line in lines if (match := REFUSED_ACTION_RE.search(line.get("line", "")))))
+def _is_exempt_refusal(
+    line: dict[str, Any],
+    action: str,
+    exempt: tuple[tuple[tuple[dt.datetime, dt.datetime], frozenset[str]], ...],
+) -> bool:
+    if not exempt:
+        return False
+    at_raw = line.get("at")
+    if not isinstance(at_raw, str) or not at_raw:
+        return False
+    at = as_utc(at_raw)
+    return any(start <= at <= end and action in actions for (start, end), actions in exempt)
+
+
+def refused_actions(
+    lines: Iterable[dict[str, Any]],
+    exempt: Iterable[tuple[tuple[str, str], frozenset[str]]] = (),
+) -> dict[str, int]:
+    """How often AWS refused the server each action it names, excluding actions a case denied on purpose."""
+    parsed_exempt = tuple(((as_utc(start), as_utc(end)), actions) for (start, end), actions in exempt)
+    counts: Counter[str] = Counter()
+    for line in lines:
+        match = REFUSED_ACTION_RE.search(line.get("line", ""))
+        if match and not _is_exempt_refusal(line, match[1], parsed_exempt):
+            counts[match[1]] += 1
+    return dict(counts)
 
 
 def repeated_write_refusals(refused: dict[str, int]) -> list[str]:

@@ -26,7 +26,8 @@ SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
 DATABASE = f"{STACK_NAME}-db"
 DATABASE_ARN = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
 STORAGE_BUCKET = f"{STACK_NAME}-storage"
-TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{STACK_NAME}-task-role"
+TASK_ROLE_NAME = f"{STACK_NAME}-task-role"
+TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{TASK_ROLE_NAME}"
 LOG_GROUP = f"/honua/{STACK_NAME}"
 STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
@@ -39,7 +40,8 @@ INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
     "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredenti-a1B2c3D4e5F6-g7H8i9",
-    "StorageBucket": STORAGE_BUCKET,
+    "FilesBucket": STORAGE_BUCKET,
+    "TaskRole": TASK_ROLE_NAME,
     "ApplicationLogs": LOG_GROUP, **ALARMS,
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
@@ -619,15 +621,7 @@ class FakeAws:
             {"serviceRevisionArn": arn, "taskDefinition": f"{prefix}:{arn.rsplit('-', 1)[1]}"} for arn in args[1:]]}
 
     def ecs_describe_task_definition(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"taskDefinition": {
-            "taskDefinitionArn": self.world.task_definition,
-            "taskRoleArn": TASK_ROLE_ARN,
-            "containerDefinitions": [{
-                "name": "honua",
-                "image": self.world.image,
-                "environment": [{"name": "FileStorage__AwsS3__BucketName", "value": STORAGE_BUCKET}],
-            }],
-        }}
+        raise AssertionError("ecs describe-task-definition is explicitly denied for HonuaGateRunsItself")
 
     def s3api_get_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         assert options["--bucket"] == STORAGE_BUCKET

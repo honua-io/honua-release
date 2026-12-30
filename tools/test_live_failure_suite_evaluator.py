@@ -171,7 +171,7 @@ def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
     ]) == 0
     ha_plan = json.loads((tmp_path / "ha" / "plan.json").read_text(encoding="utf-8"))
     assert ha_plan["stackVariant"] == "high-availability"
-    assert ha_plan["plannedCount"] == 8
+    assert ha_plan["plannedCount"] == 7
     assert cli_main([
         "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
         "--case-set", "load", "--out", str(tmp_path / "load"),
@@ -179,6 +179,13 @@ def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
     load_plan = json.loads((tmp_path / "load" / "plan.json").read_text(encoding="utf-8"))
     assert load_plan["stackVariant"] == "standard"
     assert load_plan["plannedCount"] == 1
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
+        "--case-set", "storage", "--out", str(tmp_path / "storage"),
+    ]) == 0
+    storage_plan = json.loads((tmp_path / "storage" / "plan.json").read_text(encoding="utf-8"))
+    assert storage_plan["stackVariant"] == "standard"
+    assert storage_plan["plannedCount"] == 1
 
 
 def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):

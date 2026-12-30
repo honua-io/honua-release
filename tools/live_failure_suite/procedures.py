@@ -97,6 +97,10 @@ class Procedure:
         """Sources that only this kind of case has."""
         return {}
 
+    def expected_refusal_windows(self) -> tuple[tuple[tuple[str, str], frozenset[str]], ...]:
+        """UTC windows and AWS action names this case denies on purpose, excluded from run-wide refusal checks."""
+        return ()
+
     def clean_up(self) -> None:
         """Undo what the procedure itself left behind."""
 

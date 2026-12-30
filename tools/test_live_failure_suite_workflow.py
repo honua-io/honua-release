@@ -51,11 +51,12 @@ def test_workflow_checks_ephemeral_inputs():
     default_plan = resolve_cases(inputs["case_set"]["default"])
     for spec in default_plan:
         validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
-    for name in ("core", "failure", "bake_probe", "upgrade"):
+    for name in ("core", "failure", "storage", "bake_probe", "upgrade"):
         for spec in resolve_cases(name):
             validate_case_variant(spec, StackVariant.HIGH_AVAILABILITY)
-    for spec in resolve_cases("load"):
-        validate_case_variant(spec, StackVariant.STANDARD)
+    for name in ("load", "storage"):
+        for spec in resolve_cases(name):
+            validate_case_variant(spec, StackVariant.STANDARD)
     assert "bake_probe" in inputs["case_set"]["options"]
     assert "bake_window_minutes" not in inputs
     assert "good_image_uri" in inputs

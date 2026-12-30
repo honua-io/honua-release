@@ -6,11 +6,15 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-IAM_ROLE_ARN_RE = re.compile(r"^arn:(aws[a-z-]*):iam::([0-9]{12}):role/.+$")
+from .guards import STACK_ID_RE, InjectionGuardError, validate_stack_name
+
+DEFAULT_STORAGE_KEY_PREFIX = "honua"
+FILES_BUCKET_RESOURCE = "FilesBucket"
+TASK_ROLE_RESOURCE = "TaskRole"
+IAM_ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9+=,.@_-]{1,64}$")
+IAM_ROLE_ARN_RE = re.compile(r"^arn:(aws[a-z-]*):iam::([0-9]{12}):role/[A-Za-z0-9+=,.@_-]{1,64}$")
 S3_BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 S3_DENY_STATEMENT_SID = "HonuaGateLiveFailureS3Deny"
-S3_BUCKET_ENV_KEY = "FileStorage__AwsS3__BucketName"
-S3_PREFIX_ENV_KEY = "FileStorage__AwsS3__KeyPrefix"
 S3_DENIED_ACTIONS = (
     "s3:GetObject",
     "s3:PutObject",
@@ -25,45 +29,36 @@ S3_DENIED_ACTIONS = (
 class StorageTarget:
     bucket: str
     task_role_arn: str
-    key_prefix: str = ""
+    key_prefix: str = DEFAULT_STORAGE_KEY_PREFIX
 
 
 def resolve_storage_target(
-    task_definition: dict[str, Any],
     stack_resources: dict[str, str],
     stack_id: str,
+    key_prefix: str = DEFAULT_STORAGE_KEY_PREFIX,
 ) -> StorageTarget:
-    """Resolve the install's own S3 bucket and task role, refusing any foreign bucket or role."""
-    from .injectors import STACK_ID_RE, InjectionGuardError, validate_stack_name
-
+    """Resolve the install's own S3 bucket and task role from CloudFormation resources."""
     stack_match = STACK_ID_RE.fullmatch(stack_id)
     if stack_match is None:
         raise InjectionGuardError("install stack_id must be a valid CloudFormation stack ARN")
     partition, _region, account, stack_name = stack_match.groups()
     validate_stack_name(stack_name)
-    role_arn = str(task_definition.get("taskRoleArn") or "")
-    role_match = IAM_ROLE_ARN_RE.fullmatch(role_arn)
-    if role_match is None or role_match.groups() != (partition, account):
-        raise InjectionGuardError("task definition taskRoleArn must belong to the test stack's account")
-    env = _container_environment(task_definition)
-    bucket = env.get(S3_BUCKET_ENV_KEY, "").strip()
-    if not S3_BUCKET_NAME_RE.fullmatch(bucket) or bucket not in stack_resources.values():
-        raise InjectionGuardError(f"storage bucket '{bucket or '(missing)'}' is not owned by the test install stack")
-    return StorageTarget(bucket, role_arn, env.get(S3_PREFIX_ENV_KEY, "").strip().strip("/"))
 
+    bucket = str(stack_resources.get(FILES_BUCKET_RESOURCE) or "").strip()
+    if not S3_BUCKET_NAME_RE.fullmatch(bucket):
+        raise InjectionGuardError(
+            f"stack resource '{FILES_BUCKET_RESOURCE}' has invalid bucket '{bucket or '(missing)'}'"
+        )
 
-def _container_environment(task_definition: dict[str, Any]) -> dict[str, str]:
-    from .injectors import InjectionGuardError
-
-    containers = task_definition.get("containerDefinitions") or []
-    honua = next((item for item in containers if isinstance(item, dict) and item.get("name") == "honua"), None)
-    if honua is None:
-        raise InjectionGuardError("task definition has no 'honua' container")
-    return {
-        str(item.get("name", "")): str(item.get("value", ""))
-        for item in honua.get("environment") or []
-        if isinstance(item, dict)
-    }
+    role_name = str(stack_resources.get(TASK_ROLE_RESOURCE) or "").strip()
+    if not IAM_ROLE_NAME_RE.fullmatch(role_name):
+        raise InjectionGuardError(
+            f"stack resource '{TASK_ROLE_RESOURCE}' has invalid IAM role name '{role_name or '(missing)'}'"
+        )
+    role_arn = f"arn:{partition}:iam::{account}:role/{role_name}"
+    if IAM_ROLE_ARN_RE.fullmatch(role_arn) is None:
+        raise InjectionGuardError("resolved task role ARN is malformed")
+    return StorageTarget(bucket, role_arn, key_prefix.strip().strip("/"))
 
 
 def _s3_deny_resources(bucket: str, partition: str) -> list[str]:
@@ -92,8 +87,6 @@ def build_s3_deny_policy(
 
 def validate_s3_deny_policy(policy: dict[str, Any], target: StorageTarget, partition: str = "aws") -> None:
     """Refuse a deny policy that could lock out the gate role or reach past the stack's storage bucket."""
-    from .injectors import InjectionGuardError
-
     statements = policy.get("Statement")
     if not isinstance(statements, list):
         raise InjectionGuardError("S3 deny policy must contain a Statement list")

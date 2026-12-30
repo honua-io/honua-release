@@ -374,7 +374,10 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
 
 CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 
-FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
+STORAGE_CASES = ("s3_access_denied",)
+FAILURE_CASES = tuple(
+    spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE and spec.case_id not in STORAGE_CASES
+)
 BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
 LOAD_CASES = ("mixed_load_rolling_update",)
 UPGRADE_CASES = tuple(
@@ -385,7 +388,6 @@ CORE_CASES = (
     "database_failover",
     "worker_killed_mid_job",
     "expired_credential",
-    "s3_access_denied",
     "bake_time_synthetic_probe",
     "upgrade_good_image",
     "upgrade_good_config",
@@ -393,6 +395,7 @@ CORE_CASES = (
 
 CASE_SETS: dict[str, tuple[str, ...]] = {
     "failure": FAILURE_CASES,
+    "storage": STORAGE_CASES,
     "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
     "load": LOAD_CASES,

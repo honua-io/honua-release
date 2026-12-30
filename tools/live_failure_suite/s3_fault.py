@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
+import datetime as dt
 import hashlib
 from http import HTTPStatus
 import json
@@ -12,8 +13,10 @@ from typing import Any, ClassVar
 from launch_stack_aws import AwsCommandError
 
 from .assertions import REDACTION_PATTERNS
+from .gate_stack import as_utc
 from .procedures import Procedure, check
 from .s3_policy import (
+    S3_DENIED_ACTIONS,
     StorageTarget,
     build_s3_deny_policy,
     resolve_storage_target,
@@ -24,8 +27,11 @@ from .waiting import StepTimeout
 
 OBJECT_STORAGE_RULE = "object-storage-unreachable"
 STORAGE_UNAVAILABLE_CODE = "upload.storage_unavailable"
+COMPLETION_IN_PROGRESS_CODE = "upload.completion_in_progress"
+DENY_PROPAGATION_LIMIT_SECONDS = 60.0
 DETECTION_LIMIT_SECONDS = 180.0
 ORPHAN_CLEANUP_LIMIT_SECONDS = 180.0
+REFUSAL_WINDOW_PADDING_SECONDS = 30.0
 PART_PAYLOAD = b'{"type":"FeatureCollection","features":[]}\n'
 PART_SHA256_HEX = hashlib.sha256(PART_PAYLOAD).hexdigest()
 PART_CONTENT_DIGEST = f"sha-256=:{base64.b64encode(hashlib.sha256(PART_PAYLOAD).digest()).decode('ascii')}:"
@@ -64,11 +70,17 @@ def _assess_storage_error(error: ServiceError, bucket: str) -> tuple[bool, str]:
     if _leaks_storage_details(error.body, bucket):
         problems.append("error response leaked storage bucket, ARN or account detail")
     code = _response_code(error.body)
-    if code and code != STORAGE_UNAVAILABLE_CODE:
-        problems.append(f"unexpected error code {code!r}")
+    if code != STORAGE_UNAVAILABLE_CODE:
+        problems.append(f"expected error code {STORAGE_UNAVAILABLE_CODE!r}, got {code or '(missing)'!r}")
     if problems:
         return False, "storage_error_retryable: " + "; ".join(problems)
     return True, f"HTTP 503 with Retry-After={retry_after}s and no leaked storage details"
+
+
+def _is_retryable_upload_error(error: ServiceError) -> bool:
+    if error.is_transient:
+        return True
+    return error.status == HTTPStatus.CONFLICT and _response_code(error.body) == COMPLETION_IN_PROGRESS_CODE
 
 
 def _session_prefix(key_prefix: str, session_id: str) -> str:
@@ -77,51 +89,63 @@ def _session_prefix(key_prefix: str, session_id: str) -> str:
     return f"{root}{clean_id}/"
 
 
+def _shifted_utc(timestamp: str, seconds: float) -> str:
+    return (as_utc(timestamp) + dt.timedelta(seconds=seconds)).isoformat()
+
+
 @dataclass
 class S3AccessDenied(Procedure):
-    minimum_seconds: ClassVar[float] = 360.0
+    minimum_seconds: ClassVar[float] = 600.0
     quiet_inbox_seconds: ClassVar[float] = 90.0
 
     target: StorageTarget | None = None
     partition: str = "aws"
     prior_policy: dict[str, Any] | None = None
     policy_applied: bool = False
+    deny_started_utc: str = ""
+    deny_ended_utc: str = ""
     orphan_session_id: str = ""
     retry_session_id: str = ""
+    pre_deny_sessions: list[str] = field(default_factory=list)
     aborted_sessions: set[str] = field(default_factory=set)
+    deny_attempts: int = 0
     fault_observed: bool = False
     alert_detected: bool = False
     retryable_ok: bool = False
     retryable_detail: str = "storage error was not exercised"
+    retry_part_uploaded: bool = False
     retry_succeeded: bool = False
     orphans_remaining: int = -1
 
     def prepare(self) -> None:
         installation = self.harness.stack.installation
-        task_def_arn = self.harness.stack.service()["taskDefinition"]
-        task_def = self.harness.aws(
-            "ecs", "describe-task-definition", "--task-definition", task_def_arn
-        ).get("taskDefinition") or {}
         self.partition = installation.stack_id.split(":")[1]
-        self.target = resolve_storage_target(task_def, installation.resources, installation.stack_id)
+        self.target = resolve_storage_target(installation.resources, installation.stack_id)
         self.prior_policy = self._read_prior_policy()
         self.orphan_session_id = self._create_session("orphan")
         self._upload_part(self.orphan_session_id)
-        self.retry_session_id = self._create_session("retry")
+        self._require_staged_part_visible(self.orphan_session_id)
 
     def inject(self) -> None:
         if self.target is None:
             raise RuntimeError("S3 storage target was not prepared")
         self.session.mark_fault()
         deny_policy = build_s3_deny_policy(self.target, self.prior_policy, self.partition)
+        self.deny_started_utc = self.harness.clock.moment().utc
         try:
-            self._put_policy(deny_policy)
             self.policy_applied = True
+            self._put_policy(deny_policy)
             self._exercise_denied_upload()
             self._abort_during_fault()
             self._wait_for_storage_alert()
         finally:
-            self._restore_policy()
+            try:
+                self._restore_policy()
+            finally:
+                self.deny_ended_utc = _shifted_utc(
+                    self.harness.clock.moment().utc,
+                    REFUSAL_WINDOW_PADDING_SECONDS,
+                )
 
     def confirm_fault(self) -> None:
         if not self.fault_observed:
@@ -137,8 +161,9 @@ class S3AccessDenied(Procedure):
         return self.retry_succeeded
 
     def gather_evidence(self) -> None:
-        if self.orphan_session_id and self.orphan_session_id not in self.aborted_sessions:
-            self._abort_session(self.orphan_session_id)
+        for session_id in (self.orphan_session_id, *self.pre_deny_sessions):
+            if session_id and session_id not in self.aborted_sessions:
+                self._abort_session(session_id)
         try:
             self.session.watch_until(
                 self._orphans_cleared,
@@ -170,13 +195,22 @@ class S3AccessDenied(Procedure):
     def logged_requests(self) -> tuple[str, ...]:
         return (self.retry_session_id,) if self.retry_session_id else ()
 
+    def expected_refusal_windows(self) -> tuple[tuple[tuple[str, str], frozenset[str]], ...]:
+        if not self.deny_started_utc:
+            return ()
+        ended = self.deny_ended_utc or _shifted_utc(
+            self.harness.clock.moment().utc,
+            REFUSAL_WINDOW_PADDING_SECONDS,
+        )
+        return (((self.deny_started_utc, ended), frozenset(S3_DENIED_ACTIONS)),)
+
     def clean_up(self) -> None:
         problems: list[str] = []
         try:
             self._restore_policy()
         except Exception as error:  # noqa: BLE001
             problems.append(f"bucket policy restore failed: {error}")
-        pending_abort = [self.orphan_session_id]
+        pending_abort = [self.orphan_session_id, *self.pre_deny_sessions]
         if not self.retry_succeeded:
             pending_abort.append(self.retry_session_id)
         for session_id in pending_abort:
@@ -254,17 +288,35 @@ class S3AccessDenied(Procedure):
                 raise
         self.aborted_sessions.add(session_id)
 
+    def _require_staged_part_visible(self, session_id: str) -> None:
+        objects, _uploads, prefix = self._session_artifacts(session_id)
+        if not objects:
+            raise RuntimeError(f"staged upload part was not visible under prefix '{prefix}'")
+
     def _exercise_denied_upload(self) -> None:
-        assert self.target is not None
         try:
-            self._upload_part(self.retry_session_id)
+            self.session.watch_until(
+                self._try_denied_upload,
+                (DENY_PROPAGATION_LIMIT_SECONDS, "S3 access denial to take effect"),
+            )
+        except StepTimeout:
+            self.fault_observed = False
+            self.retryable_ok = False
+            self.retryable_detail = "storage_error_retryable: staged upload succeeded while S3 access was denied"
+
+    def _try_denied_upload(self) -> bool:
+        assert self.target is not None
+        self.deny_attempts += 1
+        session_id = self._create_session(f"retry-{self.deny_attempts}")
+        try:
+            self._upload_part(session_id)
         except ServiceError as error:
+            self.retry_session_id = session_id
             self.fault_observed = True
             self.retryable_ok, self.retryable_detail = _assess_storage_error(error, self.target.bucket)
-            return
-        self.fault_observed = False
-        self.retryable_ok = False
-        self.retryable_detail = "storage_error_retryable: staged upload succeeded while S3 access was denied"
+            return True
+        self.pre_deny_sessions.append(session_id)
+        return False
 
     def _abort_during_fault(self) -> None:
         try:
@@ -282,12 +334,14 @@ class S3AccessDenied(Procedure):
 
     def _attempt_retry_upload(self) -> None:
         try:
-            self._upload_part(self.retry_session_id)
+            if not self.retry_part_uploaded:
+                self._upload_part(self.retry_session_id)
+                self.retry_part_uploaded = True
             self._complete_session(self.retry_session_id)
         except ServiceError as error:
-            if not error.is_transient:
-                raise
-            return
+            if _is_retryable_upload_error(error):
+                return
+            raise
         self.retry_succeeded = True
 
     def _orphans_cleared(self) -> bool:
@@ -296,8 +350,9 @@ class S3AccessDenied(Procedure):
 
     def _count_orphans(self) -> int:
         total = 0
-        if self.orphan_session_id:
-            total += self._aborted_session_orphans(self.orphan_session_id)
+        for session_id in (self.orphan_session_id, *self.pre_deny_sessions):
+            if session_id:
+                total += self._aborted_session_orphans(session_id)
         if self.retry_session_id:
             total += (
                 self._completed_session_orphans(self.retry_session_id)

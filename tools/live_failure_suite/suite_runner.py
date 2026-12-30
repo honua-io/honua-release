@@ -104,6 +104,9 @@ class CaseRunner:
         return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence,
                        rig_faults=self._harness.take_rig_faults())
 
+    def expected_refusal_windows(self) -> tuple[tuple[tuple[str, str], frozenset[str]], ...]:
+        return self._procedure.expected_refusal_windows()
+
     def _inject(self) -> None:
         self._harness.phases.enter(PREPARING)
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
@@ -194,6 +197,7 @@ class SuiteRunner:
         self._context = context
         # An error may quote a text of several lines, and a job takes a line that starts with "::" for a command.
         self._report = lambda line: report(" ".join(line.split()))
+        self._exempt_refusals: list[tuple[tuple[str, str], frozenset[str]]] = []
 
     def run(self, cases: Sequence[CaseSpec]) -> SuiteRun:
         run = SuiteRun()
@@ -289,7 +293,9 @@ class SuiteRunner:
             harness.phases.enter(AWAITING_HEALTH)
             run.problems += self._wait_until_healthy()
             self._report(f"{spec.case_id}: starting" + (f" attempt {number}" if number > 1 else ""))
-            observation = CaseRunner(harness, spec, self._context.for_attempt(number)).run()
+            runner = CaseRunner(harness, spec, self._context.for_attempt(number))
+            observation = runner.run()
+            self._exempt_refusals.extend(runner.expected_refusal_windows())
             result = evaluate_case(spec, observation)
             attempts.append(_attempt(number, result))
             if procedure.max_attempts > 1:
@@ -322,7 +328,7 @@ class SuiteRunner:
             if read.refused and self._harness.evidence.issues.is_open(LOG_ACCESS):
                 return []
             return [f"the server's log could not be searched for refusals: {read.problem}"]
-        run.refused_actions = refused_actions(read.facts)
+        run.refused_actions = refused_actions(read.facts, exempt=self._exempt_refusals)
         return repeated_write_refusals(run.refused_actions)
 
     def _wait_until_healthy(self) -> list[str]:
