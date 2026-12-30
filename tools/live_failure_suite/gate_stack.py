@@ -131,11 +131,16 @@ class GateStack:
     def running_task_arns(self) -> set[str]:
         return {task["taskArn"] for task in self.tasks() if task.get("lastStatus") == "RUNNING"}
 
-    def stop_times(self, task_arn: str) -> tuple[Any, Any]:
-        """When ECS began to stop the task and when it had stopped; None for a time that ECS does not report."""
+    def task(self, task_arn: str) -> dict[str, Any]:
+        """A task as ECS describes it, also for some time after its end; empty when ECS does not know it."""
         found = self._aws("ecs", "describe-tasks", "--cluster", self.installation.resources["Cluster"],
                           "--tasks", task_arn).get("tasks") or [{}]
-        return found[0].get("stoppingAt"), found[0].get("stoppedAt")
+        return found[0]
+
+    def stop_times(self, task_arn: str) -> tuple[Any, Any]:
+        """When ECS began to stop the task and when it had stopped; None for a time that ECS does not report."""
+        task = self.task(task_arn)
+        return task.get("stoppingAt"), task.get("stoppedAt")
 
     def task_facts(self) -> list[dict[str, Any]]:
         """Every task the cluster still knows, by its start and its stop, and the service's own events."""

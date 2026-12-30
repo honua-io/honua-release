@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .assertions import titled_kind
 from .cause_catalogue import CAUSE_EVIDENCE
+from .injectors import KILL_ACTION
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
@@ -121,6 +122,32 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind=None,
             tolerated_ops_inbox_kinds=JOB_LOSS_TOLERATED_INBOX_KINDS,
             extra_assertions=("no_partial_layer", "job_failure_reported"),
+        ),
+    ),
+    CaseSpec(
+        case_id="worker_killed_without_warning",
+        title="A worker killed without warning mid-job loses no work",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        required_stack_variant=StackVariant.HARD_KILL,
+        injection=InjectionSpec(
+            kind=InjectionKind.WORKER_MID_JOB,
+            action_id=KILL_ACTION,
+            target_scope=STANDARD_TAG_SCOPE,
+            parameters={"targetProgressPct": 5, "action": {
+                "processName": "Honua.Server", "signal": "SIGKILL", "installDependencies": "false"}},
+            description=(
+                "Start a durable job, kill the server's process without warning and verify that another task finishes "
+                "the job. The task carries the agent of AWS FIS, which no customer's task has."),
+        ),
+        pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["worker_killed_without_warning"],
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind=None,
+            tolerated_ops_inbox_kinds=TASK_KILL_TOLERATED_INBOX_KINDS,
+            extra_assertions=("no_partial_layer", "interrupted_jobs_finished", "agent_registration_removed"),
         ),
     ),
     CaseSpec(
@@ -347,7 +374,9 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
 
 CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 
-FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
+HARD_KILL_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.required_stack_variant is StackVariant.HARD_KILL)
+FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST
+                      if spec.kind is CaseKind.FAILURE and spec.case_id not in HARD_KILL_CASES)
 BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
 LOAD_CASES = ("mixed_load_rolling_update",)
 UPGRADE_CASES = tuple(
@@ -368,6 +397,7 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
     "load": LOAD_CASES,
+    "hard-kill": HARD_KILL_CASES,
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
 }

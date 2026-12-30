@@ -34,6 +34,10 @@ STACK_ID_RE = re.compile(r"^arn:(aws[a-z-]*):cloudformation:([a-z0-9-]+):([0-9]{
 MISSING_WEBHOOK_SECRET = "honua-gate-missing-webhook-AbC123"
 
 
+KILL_ACTION = "aws:ecs:task-kill-process"
+ONE_TASK_ACTIONS = frozenset({"aws:ecs:stop-task", KILL_ACTION})
+
+
 class InjectionGuardError(ValueError):
     """Raised when a stack or experiment target violates safety scoping."""
 
@@ -150,9 +154,11 @@ def validate_fis_template_safety(template: dict[str, Any], spec: CaseSpec, conte
         (actions[0].get("parameters") or {}).get("forceFailover") != "true"
     ):
         raise InjectionGuardError("FIS template reboots the database without forcing a failover")
+    if spec.injection.action_id == KILL_ACTION and actions[0].get("parameters") != spec.injection.parameters["action"]:
+        raise InjectionGuardError("FIS template does not send SIGKILL to the server's process, so it is no kill without warning")
     selections = {target.get("selectionMode") for target in template["targets"].values()}
-    if spec.injection.action_id == "aws:ecs:stop-task" and selections != {"COUNT(1)"}:
-        raise InjectionGuardError("FIS template must stop exactly one task")
+    if spec.injection.action_id in ONE_TASK_ACTIONS and selections != {"COUNT(1)"}:
+        raise InjectionGuardError("FIS template must hit exactly one task")
     stop_conditions = template.get("stopConditions") or []
     if not stop_conditions or any(
         item.get("source") != "aws:cloudwatch:alarm" or not item.get("value") for item in stop_conditions

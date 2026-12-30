@@ -15,6 +15,7 @@ from .evaluator import evaluate_case
 from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .mixed_load import MixedLoadRollingUpdate
+from .hard_kill import WorkerKilledWithoutWarning
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .ops_inbox import described, distinct_kinds, inbox_record
 from .phase_times import (
@@ -49,6 +50,7 @@ PROCEDURES: dict[str, type[Procedure]] = {
     "ecs_task_kill": TaskKill,
     "database_failover": DatabaseFailover,
     "worker_killed_mid_job": WorkerKilledMidJob,
+    "worker_killed_without_warning": WorkerKilledWithoutWarning,
     "bad_config_push": RolledBackRelease,
     "bad_image_deploy": RolledBackRelease,
     "expired_credential": CredentialRotation,

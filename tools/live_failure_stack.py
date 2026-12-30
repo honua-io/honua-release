@@ -33,6 +33,10 @@ DISPOSABLE_BUILDER = Path("aws/scripts/disposable_template.py")
 CUSTOMER_TEMPLATE = Path("aws/cloudformation/container-product/deploy.yaml")
 INSTALL_TEMPLATE = Path("aws/cloudformation/chaos/ephemeral-test-stack.yaml")
 EXPERIMENTS_TEMPLATE = Path("aws/cloudformation/chaos/fis-experiments.yaml")
+HARD_KILL_EXPERIMENT = Path(__file__).parent / "live_failure_suite/hard-kill-experiment.yaml"
+# The other experiments need these too; the hard-kill template has only one, against a task.
+ONLY_OTHER_EXPERIMENTS_TAKE = frozenset({
+    "TargetStackVariant", "TargetDatabaseArn", "TargetDatabaseInstanceIdentifier", "BudgetNotificationEmail"})
 BUILD_TIMEOUT_SECONDS = 300
 CREATE_TIMEOUT_MINUTES = 50
 CONTAINER_INSIGHTS_RETENTION_DAYS = 1
@@ -244,6 +248,9 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
         "PermissionsBoundaryArn": f"arn:{partition}:iam::{account}:policy/HonuaGateFisBoundary",
     }
     template = config.harness_dir / EXPERIMENTS_TEMPLATE
+    if StackVariant(install["variant"]) is StackVariant.HARD_KILL:
+        template = HARD_KILL_EXPERIMENT
+        parameters = {name: value for name, value in parameters.items() if name not in ONLY_OTHER_EXPERIMENTS_TAKE}
     return StackRequest(stack_names(config)["experiments"], template, config.cfn_role_arn, parameters, {
         **owner_tags(config), "honua:chaos-target": "true", "honua:stack-role": "fis-harness",
         "honua:stack-name": install["name"]})

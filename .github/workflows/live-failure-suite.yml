@@ -13,12 +13,13 @@ on:
         required: true
         type: string
       stack_variant:
-        description: Install variant (core and failure need high-availability for database_failover; load needs standard for mixed_load_rolling_update)
+        description: Install variant (core and failure need high-availability for database_failover; load needs standard for mixed_load_rolling_update; hard-kill needs hard-kill)
         required: true
         type: choice
         options:
           - standard
           - high-availability
+          - hard-kill
         default: high-availability
       case_set:
         description: Cases to run against the install this run creates and deletes
@@ -30,6 +31,7 @@ on:
           - bake_probe
           - upgrade
           - load
+          - hard-kill
           - soak
           - soak-verdict
           - custom

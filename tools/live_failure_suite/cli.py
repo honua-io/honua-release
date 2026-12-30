@@ -220,7 +220,7 @@ def add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--stack-name", required=True)
     parser.add_argument(
         "--stack-variant",
-        choices=(StackVariant.STANDARD.value, StackVariant.HIGH_AVAILABILITY.value),
+        choices=[item.value for item in StackVariant],
         default=StackVariant.STANDARD.value,
     )
     parser.add_argument("--good-image-uri", default="")

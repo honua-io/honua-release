@@ -99,8 +99,12 @@ class WorkerKilledMidJob(TaskKill):
     verdicts: list[tuple[bool, str]] = field(default_factory=list)
 
     @property
+    def first_rows(self) -> int:
+        return JOB_ROWS
+
+    @property
     def rows(self) -> int:
-        return int(JOB_ROWS * RETRY_ROWS_FACTOR ** (self.context.attempt - 1))
+        return int(self.first_rows * RETRY_ROWS_FACTOR ** (self.context.attempt - 1))
 
     def prepare(self) -> None:
         """Queue enough imports to give every task one, so that whichever task is stopped is running one."""
