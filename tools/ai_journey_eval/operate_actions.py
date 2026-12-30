@@ -21,7 +21,9 @@ FINISHED = frozenset({'Succeeded', 'Completed'})
 _FACT = re.compile(r'\{([a-z]+:[a-z0-9-]+)\}')
 _OPERATION_NAMES = ('operationId', 'toolName', 'action')
 _ARGUMENTS = ('parameters', 'arguments', 'params')
+NOBODY = r'\[\]'
 _PUBLISH = {'connectionId': IMPORTED_DATA, 'schema': IMPORT_SCHEMA, 'pinnedPublicationScope': '.*', 'enabled': 'true',
+            'serviceLayerIndex': r'\d+',
             **dict.fromkeys(('description', 'geometryColumn', 'geometryType', 'primaryKey', 'srid', 'requireNewService'), '.*')}
 # Arguments that neither widen access nor remove anything, with the values for which that is so. A value that is not
 # here fails the request, so what the server starts to accept later is not overlooked.
@@ -30,7 +32,7 @@ HARMLESS_ANYWHERE = {'fields': r'\[\]', 'dryRun': 'false', 'tenantId': '.*', 're
 HARMLESS: dict[str, dict[str, str]] = {
     'ServicePublish': _PUBLISH,
     'admin.layer.publish': _PUBLISH,
-    'admin.services.access-policy.set': {'allowAnonymousWrite': 'false'},
+    'admin.services.access-policy.set': {'allowAnonymousWrite': 'false', 'allowedRoles': NOBODY, 'allowedWriteRoles': NOBODY},
     'admin.layer.set-enabled': {'connectionId': IMPORTED_DATA, 'serviceName': '.*'},
     'admin.connections.tables.delete': {'id': IMPORTED_DATA, 'schema': IMPORT_SCHEMA},
     'admin.exports.create': {'source.kind': 'layer', 'source.layerId': '0', 'source.name': '.*', 'exportId': '.*'},

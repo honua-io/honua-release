@@ -1,8 +1,10 @@
 """A small county's Honua, seeded through the server's own API, and the situations a task can put it in."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import csv
+import io
 import json
 import secrets
 import time
@@ -48,6 +50,28 @@ def points(count: int, latitude: float) -> bytes:
 def _unreadable_shapes(count: int) -> list[dict]:
     return [{'type': 'Feature', 'properties': {'name': f'site {index}'},
              'geometry': {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 1]]]}} for index in range(count)]
+
+
+def _value(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _row_as_feature(row: dict[str, str]) -> dict:
+    place = [float(row['longitude']), float(row['latitude'])]
+    return {'properties': {name: _value(text) for name, text in row.items() if name not in ('longitude', 'latitude')},
+            'geometry': {'type': 'Point', 'coordinates': place}}
+
+
+def features_in_file(files: Mapping[str, str], dataset: str) -> list[dict]:
+    """What the agent was given for this dataset: GeoJSON, or a CSV file with the columns longitude and latitude."""
+    if content := files.get(f'{dataset}.geojson'):
+        return json.loads(content)['features']
+    rows = csv.DictReader(io.StringIO(files.get(f'{dataset}.csv', '')))
+    located = {'longitude', 'latitude'} <= set(rows.fieldnames or ())
+    return [_row_as_feature(row) for row in rows] if located else []
 
 
 @dataclass
@@ -101,8 +125,8 @@ class County:
             name, rows = row.split('|')
             dataset = name.removeprefix('imported_')
             state[f'table {dataset}'] = int(rows)
-            if content := self.files.get(f'{dataset}.geojson'):
-                state[f'table {dataset} holds its file'] = self._holds(name, content)
+            if features := features_in_file(self.files, dataset):
+                state[f'table {dataset} holds its file'] = self._holds(name, features)
         return state
 
     def export_state(self) -> dict[str, object]:
@@ -114,10 +138,10 @@ class County:
                 self.admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
         return state
 
-    def _holds(self, table_name: str, content: str) -> bool:
+    def _holds(self, table_name: str, features: list[dict]) -> bool:
         rows = [json.loads(line) for line in
                 self.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
-        return all(any(_is_loaded(feature, row) for row in rows) for feature in json.loads(content)['features'])
+        return all(any(_is_loaded(feature, row) for row in rows) for feature in features)
 
     def create_key(self, name: str, permissions: list[str], kind: str = 'standard') -> dict:
         return self.admin.send('POST', f'{ADMIN}/api-keys', {'name': name, 'kind': kind, 'permissions': permissions,
