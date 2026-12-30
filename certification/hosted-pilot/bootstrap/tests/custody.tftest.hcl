@@ -455,6 +455,7 @@ run "runtime_general_decrypt_cannot_reuse_workload_keys" {
 run "documented_twenty_model_arns_fit_agent_boundary_limit" {
   command = plan
   variables {
+    name_prefix             = "honua-pilot-0123456789abc"
     enable_agent_controller = true
     runtime_secret_arns = [
       "arn:aws:secretsmanager:us-west-2:123456789012:secret:independent-example-123456",
@@ -485,6 +486,7 @@ run "documented_twenty_model_arns_fit_agent_boundary_limit" {
   }
   assert {
     condition = (
+      length(var.name_prefix) == 25 &&
       length(replace(aws_iam_policy.agent_boundary[0].policy, "/\\s/", "")) <= 6144 &&
       length(base64encode(aws_iam_policy.agent_boundary[0].policy)) <= 8192 &&
       toset(one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement if try(statement.Sid, "") == "ReviewedModelsOnly"]).Resource) == toset([
@@ -492,13 +494,24 @@ run "documented_twenty_model_arns_fit_agent_boundary_limit" {
         "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-sonnet-5-5",
         "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6.1-sol",
         "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6.1-terra",
-        "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6",
-        "arn:aws:bedrock:us-*::foundation-model/anthropic.claude-opus-5-5",
-        "arn:aws:bedrock:us-*::foundation-model/anthropic.claude-sonnet-5-5",
-        "arn:aws:bedrock:us-*::foundation-model/openai.gpt-6.1-sol",
-        "arn:aws:bedrock:us-*::foundation-model/openai.gpt-6.1-terra",
-        "arn:aws:bedrock:us-*::foundation-model/anthropic.claude-sonnet-4-6"
+        "arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6"
       ]) &&
+      one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement if try(statement.Condition.StringEquals["aws:RequestedRegion"], null) != null]) == {
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+        Resource = [
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5",
+          "arn:aws:bedrock:*::foundation-model/openai.gpt-6.1-sol",
+          "arn:aws:bedrock:*::foundation-model/openai.gpt-6.1-terra"
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = ["us-east-1", "us-east-2", "us-west-2"]
+          }
+        }
+      } &&
       toset(one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement if try(statement.Sid, "") == "ReviewedTokenCountingOnly"]).Resource) == toset([
         "arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-opus-5-5",
         "arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-sonnet-5-5",
@@ -508,7 +521,7 @@ run "documented_twenty_model_arns_fit_agent_boundary_limit" {
       ]) &&
       alltrue([for arn in var.runtime_secret_arns : contains(one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement.Resource if statement.Effect == "Allow" && statement.Action == "secretsmanager:GetSecretValue"]), arn)])
     )
-    error_message = "The documented 20-ARN model allowlist plus runtime secrets must fit within the 6,144-byte IAM managed policy limit while keeping exact model IDs and regional token-counting resources."
+    error_message = "The documented 20-ARN model allowlist plus runtime secrets and max-length name_prefix must fit within 6,144 bytes while restricting foundation models to exact reviewed regions."
   }
 }
 
@@ -524,25 +537,41 @@ run "oversized_agent_boundary_fails_plan_precondition" {
   expect_failures = [aws_iam_policy.agent_boundary[0]]
 }
 
-run "agent_boundary_model_compaction_keeps_single_and_cross_geo_regions_exact" {
+run "agent_boundary_model_grouping_preserves_exact_region_sets" {
   command = plan
   variables {
     enable_agent_controller = true
     controller_model_resource_arns = [
-      "arn:aws:bedrock:us-west-2::foundation-model/anthropic.single-region-v1:0",
-      "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.single-region-v1:0",
-      "arn:aws:bedrock:us-east-1::foundation-model/anthropic.east-only-v1:0",
-      "arn:aws:bedrock:us-east-2::foundation-model/anthropic.east-only-v1:0"
+      "arn:aws:bedrock:us-east-1::foundation-model/anthropic.east-a-v1:0",
+      "arn:aws:bedrock:us-east-2::foundation-model/anthropic.east-a-v1:0",
+      "arn:aws:bedrock:us-east-1::foundation-model/anthropic.east-b-v1:0",
+      "arn:aws:bedrock:us-east-2::foundation-model/anthropic.east-b-v1:0",
+      "arn:aws:bedrock:us-east-1::foundation-model/anthropic.mixed-only-v1:0",
+      "arn:aws:bedrock:us-west-2::foundation-model/anthropic.mixed-only-v1:0",
+      "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.single-region-v1:0"
     ]
   }
   assert {
     condition = (
       toset(one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement if try(statement.Sid, "") == "ReviewedModelsOnly"]).Resource) == toset([
-        "arn:aws:bedrock:us-west-2::foundation-model/anthropic.single-region-v1:0",
-        "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.single-region-v1:0",
-        "arn:aws:bedrock:us-east-*::foundation-model/anthropic.east-only-v1:0"
-      ])
+        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.mixed-only-v1:0",
+        "arn:aws:bedrock:us-west-2::foundation-model/anthropic.mixed-only-v1:0",
+        "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.single-region-v1:0"
+      ]) &&
+      one([for statement in jsondecode(aws_iam_policy.agent_boundary[0].policy).Statement : statement if try(statement.Condition.StringEquals["aws:RequestedRegion"], null) != null]) == {
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+        Resource = [
+          "arn:aws:bedrock:*::foundation-model/anthropic.east-a-v1:0",
+          "arn:aws:bedrock:*::foundation-model/anthropic.east-b-v1:0"
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = ["us-east-1", "us-east-2"]
+          }
+        }
+      }
     )
-    error_message = "Single-region and cross-geography foundation-model ARNs must remain exact, and same-subregion ARNs must compact to their narrowest shared prefix."
+    error_message = "Models with distinct or single-model region sets must keep literal ARNs, and shared multi-region sets must restrict aws:RequestedRegion to only their exact reviewed regions."
   }
 }

@@ -30,33 +30,46 @@ locals {
     "arn:aws:events:${var.region}:${local.account}:rule/StepFunctionsGetEventsForECSTaskRule",
     "arn:aws:ecs:${var.region}:${local.account}:task/${var.name_prefix}*/*"
   ]
-  agent_model_parsed = [for arn in distinct(var.controller_model_resource_arns) : {
+  agent_model_entries = [for arn in distinct(var.controller_model_resource_arns) : {
     arn      = arn
     region   = split(":", arn)[3]
     account  = split(":", arn)[4]
     resource = join(":", slice(split(":", arn), 5, length(split(":", arn))))
   }]
-  agent_model_other_arns = [
-    for item in local.agent_model_parsed : item.arn
-    if !(item.account == "" && startswith(item.resource, "foundation-model/") && strcontains(item.region, "-"))
-  ]
-  agent_foundation_model_groups = {
-    for item in local.agent_model_parsed :
-    "${split("-", item.region)[0]}|${item.resource}" => item.region...
-    if item.account == "" && startswith(item.resource, "foundation-model/") && strcontains(item.region, "-")
+  # Foundation models sharing an identical multi-region allowlist are grouped
+  # under aws:RequestedRegion so only the exact reviewed models and regions pass.
+  agent_foundation_model_regions = {
+    for entry in local.agent_model_entries :
+    entry.resource => entry.region...
+    if entry.account == "" && startswith(entry.resource, "foundation-model/")
   }
-  agent_foundation_model_arns = [
-    for key, regions in local.agent_foundation_model_groups :
-    length(distinct(regions)) == 1
-    ? "arn:aws:bedrock:${regions[0]}::${split("|", key)[1]}"
-    : (
-      length(distinct([for r in regions : length(split("-", r)) >= 2 ? "${split("-", r)[0]}-${split("-", r)[1]}" : ""])) == 1 &&
-      length(split("-", regions[0])) >= 2
-      ? "arn:aws:bedrock:${split("-", regions[0])[0]}-${split("-", regions[0])[1]}-*::${split("|", key)[1]}"
-      : "arn:aws:bedrock:${split("|", key)[0]}-*::${split("|", key)[1]}"
-    )
+  agent_foundation_region_groups = {
+    for resource, regions in local.agent_foundation_model_regions :
+    join(",", sort(distinct(regions))) => "arn:aws:bedrock:*::${resource}"...
+    if length(distinct(regions)) > 1
+  }
+  agent_compact_region_keys = toset([
+    for key, resources in local.agent_foundation_region_groups : key
+    if length(resources) > 1
+  ])
+  agent_exact_model_arns = concat(
+    [for entry in local.agent_model_entries : entry.arn
+    if !(entry.account == "" && startswith(entry.resource, "foundation-model/"))],
+    flatten([
+      for resource, regions in local.agent_foundation_model_regions : [
+        for region in sort(distinct(regions)) : "arn:aws:bedrock:${region}::${resource}"
+      ]
+      if !contains(local.agent_compact_region_keys, join(",", sort(distinct(regions))))
+    ])
+  )
+  agent_grouped_model_statements = [
+    for key in sort(keys(local.agent_foundation_region_groups)) : {
+      Effect    = "Allow"
+      Action    = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      Resource  = sort(local.agent_foundation_region_groups[key])
+      Condition = { StringEquals = { "aws:RequestedRegion" = split(",", key) } }
+    } if contains(local.agent_compact_region_keys, key)
   ]
-  agent_boundary_model_arns = concat(local.agent_model_other_arns, local.agent_foundation_model_arns)
   agent_token_counting_arns = distinct([
     for arn in var.controller_model_resource_arns : arn
     if startswith(arn, "arn:aws:bedrock:${var.region}::foundation-model/")
@@ -74,11 +87,11 @@ locals {
     { Effect = "Allow", Action = "ecs:RunTask", Resource = "arn:aws:ecs:${var.region}:${local.account}:task-definition/honua-*:*", Condition = { ArnLike = { "ecs:cluster" = "arn:aws:ecs:${var.region}:${local.account}:cluster/${var.name_prefix}*" } } },
     { Effect = "Allow", Action = "ecs:ListTasks", Resource = "*", Condition = { ArnLike = { "ecs:cluster" = "arn:aws:ecs:${var.region}:${local.account}:cluster/${var.name_prefix}*" } } },
     { Effect = "Allow", Action = "iam:PassRole", Resource = [local.agent_role_pattern, "arn:aws:iam::${local.account}:role/${var.name_prefix}*"], Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } } }
-    ], length(local.agent_boundary_model_arns) == 0 ? [
+    ], length(local.agent_model_entries) == 0 ? [
     { Sid = "NoUnreviewedModel", Effect = "Deny", Action = ["bedrock:*"], Resource = ["*"] }
-    ] : [
-    { Sid = "ReviewedModelsOnly", Effect = "Allow", Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource = local.agent_boundary_model_arns }
-    ], length(local.agent_token_counting_arns) == 0 ? [] : [
+    ] : [], length(local.agent_exact_model_arns) == 0 ? [] : [
+    { Sid = "ReviewedModelsOnly", Effect = "Allow", Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource = local.agent_exact_model_arns }
+    ], local.agent_grouped_model_statements, length(local.agent_token_counting_arns) == 0 ? [] : [
     { Sid = "ReviewedTokenCountingOnly", Effect = "Allow", Action = "bedrock:CountTokens", Resource = local.agent_token_counting_arns }
     ], length(var.runtime_kms_key_arns) == 0 ? [] : [
     { Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey"], Resource = var.runtime_kms_key_arns }
