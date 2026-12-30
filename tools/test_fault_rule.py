@@ -5,6 +5,7 @@ import copy
 
 import pytest
 
+from fault_rule import unready_problems
 import live_suite_rules
 from live_failure_suite import CASES
 import release_gates as gates
@@ -43,6 +44,12 @@ def test_only_a_fault_that_stops_writes_excuses_a_write_that_was_not_acknowledge
 def test_every_fault_case_of_the_committed_plan_still_says_what_is_missing():
     assert set(FAULT_RULES) == live_suite_rules.NEEDS_FAULT_RULE and gates.plan_problems(PLAN) == []
     assert all(planned(PLAN, case)['missing'] for case in FAULT_RULES)
+
+
+def test_a_repair_without_a_measured_limit_is_not_ready():
+    rule = FAULT_RULES['failed_rollback_repaired']
+    assert 'without a limit for its recovery and its repair' in unready_problems(rule)[0]
+    assert unready_problems(rule | {'repair': rule['repair'] | {'maxSeconds': 600}}) == []
 
 
 @pytest.mark.parametrize('case', sorted(CASES))

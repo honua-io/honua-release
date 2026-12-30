@@ -116,7 +116,8 @@ def test_a_write_during_the_fault_is_acknowledged_unless_the_fault_stops_writes(
 
     def refuse(loss: dict, proof: dict) -> None:
         _write('during', acknowledgedAt=None)(loss, proof)
-    assert judged(case, refuse).endswith('' if stops else 'no write was acknowledged during the fault')
+    problem = judged(case, refuse)
+    assert problem == '' if stops else 'no write was acknowledged during the fault' in problem
 
     def nobody_tried(loss: dict, _proof: dict) -> None:
         loss['writes'] = [write for write in loss['writes'] if write['id'] in ('before', 'after')]
@@ -131,6 +132,14 @@ def test_every_planned_effect_of_the_fault_must_be_seen(case):
             for value in ('zone-a' if 'not' in expected else 'something else', None, -1):
                 assert f'does not show that {name}' in judged(
                     case, lambda _, proof: proof['losses'][name]['fault']['effect']['seen'].update({field: value}))
+
+
+def test_a_write_acknowledged_only_after_a_long_fault_was_not_acknowledged_during_it():
+    assert 'no write was acknowledged during the fault' in judged(STORAGE, _write('during', acknowledgedAt=at(610)))
+
+
+def test_an_exit_code_must_be_a_number_and_not_look_like_one():
+    assert 'exitCode False does not show' in judged(WORKER, _set('fault.effect.seen.exitCode', False))
 
 
 def test_a_graceful_stop_does_not_prove_a_kill():
