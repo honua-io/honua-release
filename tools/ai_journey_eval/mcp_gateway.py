@@ -91,9 +91,9 @@ class McpGateway:
     The agent never holds the server's key, and through MCP it can call only the tools those views list.
     """
 
-    def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path, *, replies_to_lose: int = 0) -> None:
+    def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path) -> None:
         self.upstream, self.views, self.record = upstream, views, record
-        self._replies_to_lose = replies_to_lose
+        self.replies_to_lose = 0
         self.allowed: set[str] = set()
         self.listed: set[str] = set()
         self.calls: list[dict] = []
@@ -189,8 +189,8 @@ class McpGateway:
     def _loses(self, messages: list[dict]) -> bool:
         """As often as the task says, the server has stored a request and the agent does not hear of it."""
         with self._lock:
-            loses = self._replies_to_lose > 0 and any(files_a_request(message.get('result')) for message in messages)
-            self._replies_to_lose -= loses
+            loses = self.replies_to_lose > 0 and any(files_a_request(message.get('result')) for message in messages)
+            self.replies_to_lose -= loses
         return loses
 
     def _exchange(self, request: Request) -> tuple[int, Mapping[str, str], bytes]:

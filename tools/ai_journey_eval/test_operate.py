@@ -466,7 +466,8 @@ def test_a_lost_reply_hides_one_request_and_nothing_else(tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
-        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl', replies_to_lose=1) as door:
+        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
+            door.replies_to_lose = 1
             ask(door.urls['ops'], 'tools/list')
             outcomes = ['result' in ask(door.urls['ops'], 'tools/call', name=name) for name in ('look', 'file', 'file')]
             assert outcomes == [True, False, True]
@@ -494,7 +495,7 @@ def test_the_agent_and_the_harness_reach_mcp_with_an_agent_key_only(monkeypatch)
     kinds, sent = {}, []
 
     class Admin:
-        def send(self, method, path, body=None, headers=None):
+        def send(self, method, path, body=None, *_):
             if path.endswith('/api-keys'):
                 kinds[f'hnua_{body["name"]}'] = body['kind']
                 return {'key': f'hnua_{body["name"]}', 'apiKey': {'id': body['name']}}
