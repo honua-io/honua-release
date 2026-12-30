@@ -65,7 +65,9 @@ answer, or is null when it never came. The answer format is not counted.
 - `invalid`: nothing ran, executed trials differ from planned ones, a trial crashed, or the arms are not paired.
 - `insufficient-sample`: fewer than 75 runs per arm and model, 10 tasks, or 3 runs of any task. The report shows the
   rates and intervals but declares neither a pass nor a gain.
-- `fail` or `pass`: each model must meet all of these on its own:
+- The verdict needs every model in `REQUIRED_MODELS`, at present Opus. The second model, `--models opus sol`, was waived
+  until after 2026.1.0-rc.3. Each report names the model ids that ran, the required models and the waived ones.
+- `fail` or `pass`: each model that ran must meet all of these on its own:
   - success with the skill is at least 0.90;
   - every task succeeds in at least two thirds of its with-skill runs, so one broken task cannot hide in the average;
   - the skill does no harm: success is not more than 5 points lower than without it, and no smaller loss is significant;

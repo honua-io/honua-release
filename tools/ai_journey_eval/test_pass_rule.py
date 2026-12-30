@@ -38,6 +38,13 @@ def one_run_of(arm, tasks):
     return failing(arm, tasks, runs=(1,))
 
 
+def test_a_campaign_without_the_required_model_does_not_pass():
+    trials = [trial | {'model': 'sol'} for trial in campaign(failing(WITHOUT_SKILL, TASKS[:4]))]
+    result = judge(trials, trials)
+    assert result['verdict'] == 'insufficient-sample' and result['models']['sol']['verdict'] == 'pass'
+    assert result['problems'] == ['the required model opus did not run']
+
+
 def test_large_success_gain_passes():
     result = judge(*[campaign(failing(WITHOUT_SKILL, TASKS[:4]))] * 2)
     assert result['verdict'] == 'pass'
