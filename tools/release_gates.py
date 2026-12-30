@@ -55,7 +55,8 @@ class Round:
     evidence: Path
     live_aws: bool
     run_url: str
-    earlier: tuple = ()     # {'run', 'verdict'} of every earlier live driver run for the candidate, oldest first
+    earlier: tuple = ()     # {'run', 'verdict'} of every earlier live driver run for the server image, oldest first
+    never_began: tuple = ()     # {'run', 'actor', 'reason'} of the driver runs that count for nothing
 
     @property
     def lock_sha256(self) -> str:
@@ -96,6 +97,7 @@ class CaseEvidence:
     unproven: str | None = None
     fault: str | None = None
     retries: list = field(default_factory=list)
+    never_began: list = field(default_factory=list)
 
 
 def _promise_row(case: str, released: Round) -> dict:
@@ -126,15 +128,16 @@ def _promise_report(question: Question, released: Round) -> CaseEvidence:
     if report.get('candidateId') != sha256(released.platform_lock):
         raise EvidenceError('the release promise report judges another candidate')
     row = _only_entry(report.get('rows'), question.case)
-    runs = row.get('runs')
+    runs, never_began = row.get('runs'), row.get('neverBegan') or []
     if row.get('status') == promise.NOT_RUN:
         raise NotRunError(str(row.get('reason')))
     if row.get('status') != 'PASS':
-        return CaseEvidence(f'{row.get("status")}: {row.get("reason", "no reason given")}')
+        return CaseEvidence(f'{row.get("status")}: {row.get("reason", "no reason given")}', never_began=never_began)
     if not isinstance(runs, list) or not runs or not all(isinstance(run, str) for run in runs):
         return CaseEvidence('the passing row names no run')
     retries = row.get('retries') or []
-    return CaseEvidence(None, runs + [retry['failedRun'] for retry in retries], retries=retries)
+    return CaseEvidence(None, runs + [retry['failedRun'] for retry in retries], retries=retries,
+                        never_began=never_began)
 
 
 def _case_results(question: Question, released: Round) -> CaseEvidence:
@@ -200,7 +203,7 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
     """`receipt` stays null until gates sign receipts; the field is part of the shape so adding one changes nothing."""
     name = question.producer
     judged = {'id': question.case, 'producer': name, 'executed': False, 'status': NOT_PROVEN, 'sources': [],
-              'receipt': None, 'fault': None, 'retries': []}
+              'receipt': None, 'fault': None, 'retries': [], 'neverBegan': []}
     if producer['state'] != BUILT:
         return {**judged, 'reason': f'not implemented: {producer["missing"]}'}
     if producer['liveAws'] and not released.live_aws:
@@ -214,7 +217,8 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
         if isinstance(error, NoEarlierReleaseError) and job == 'success':
             return {**judged, 'status': NO_EARLIER_RELEASE, 'reason': str(error)}
         return {**judged, 'status': RED, 'reason': f'{name} finished {job}: {error}'}
-    judged |= {'executed': True, 'sources': evidence.sources, 'fault': evidence.fault, 'retries': evidence.retries}
+    judged |= {'executed': True, 'sources': evidence.sources, 'fault': evidence.fault, 'retries': evidence.retries,
+               'neverBegan': evidence.never_began}
     if evidence.problem is not None:
         return {**judged, 'status': RED, 'reason': evidence.problem}
     if job != 'success':
@@ -274,7 +278,8 @@ def judge(plan: dict, released: Round) -> dict:
                 if earlier['verdict'] is None]
     return {'schema': VERDICT_SCHEMA, 'verdict': RED if problems else _combined([gate['status'] for gate in gates]),
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
-            'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems, 'gates': gates}
+            'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems, 'neverBegan': list(released.never_began),
+            'gates': gates}
 
 
 def refused(problem: str) -> dict:
@@ -301,6 +306,11 @@ def render_markdown(verdict: dict) -> str:
         lines += ['', '| Gate | Retried case | Failed run | Fault | Retry |', '|---|---|---|---|---|']
         lines += [f'| {gate} | {case} | {retry["failedRun"]}: {_cell(retry["problem"])} | {_cell(retry["fault"])} | '
                   f'{retry["retryRun"]} |' for gate, case, retry in retried]
+    idle = {run['run']: run for run in [*verdict.get('neverBegan', ()), *(
+        run for gate in verdict['gates'] for case in gate['cases'] for run in case['neverBegan'])]}
+    if idle:
+        lines += ['', '| Run that never began and does not count | Started by | Reason |', '|---|---|---|']
+        lines += [f'| {run["run"]} | {_cell(str(run["actor"]))} | {_cell(run["reason"])} |' for run in idle.values()]
     return '\n'.join(lines) + '\n'
 
 
@@ -308,11 +318,9 @@ def _cell(text: str) -> str:
     return ' '.join(text.replace('|', '/').split())[:300]
 
 
-def _earlier_runs(path: Path) -> tuple:
+def _earlier_runs(path: Path) -> tuple[tuple, tuple]:
     found = json.loads(path.read_bytes())
-    if not isinstance(found, list):
-        raise ValueError(f'{path.name} is not a list of earlier runs')
-    return tuple(found)
+    return tuple(found['verdicts']), tuple(found['neverBegan'])
 
 
 def _round(arguments: argparse.Namespace) -> Round:
@@ -328,7 +336,7 @@ def _round(arguments: argparse.Namespace) -> Round:
             raise ValueError(f'{path.name} is not the one the candidate lock names')
     return Round(lock, platform_lock, promise.load_contract(arguments.promise), json.loads(os.environ['JOBS']),
                  arguments.evidence, os.environ.get('LIVE_AWS') == 'true', os.environ['RUN_URL'],
-                 _earlier_runs(arguments.earlier))
+                 *_earlier_runs(arguments.earlier))
 
 
 def _judge_run(arguments: argparse.Namespace) -> dict:

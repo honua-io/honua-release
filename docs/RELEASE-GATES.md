@@ -88,9 +88,11 @@ Do not re-run a driver run, whole or in part. A second attempt is always red.
 
 ### One retry, only for a proven fault
 
-A case that failed once for a candidate stays red, whatever ran after it. Name the cause first. A fault of the product
-needs a new candidate. A fault of the rig or of AWS allows one new full run, and the verdict then lists both runs, the
-fault and its evidence.
+A case that failed once for a candidate stays red, whatever ran after it. The failure follows the server image: a new
+candidate with the same image digest inherits it, whatever commit of this repository it was locked at.
+
+Name the cause first. A fault of the product needs a new server image. A fault of the rig or of AWS allows one new full
+run, and the verdict then lists both runs, the fault and its evidence.
 
 The failed run's own record must prove the fault, and must explain every problem it reported word for word. What anyone
 says about it does not count. Two records do:
@@ -99,10 +101,16 @@ says about it does not count. Two records do:
 - The case result carries its `problems` and the `refusedCalls` that caused them: AWS calls refused to the test's own
   role, each with `called`, `code`, `at`, `refusal` and, if there is one, the `error`.
 
-A second failure, a failed run without such a record, a cancelled run and a run repeated in place are red for good. So is a live
-driver run that left no verdict. `full-ci` and the `commit-evidence` cases allow no retry at all.
+A second failure, a failed run without such a record, a run cancelled after it began and a run repeated in place are red
+for good. So is a live driver run that left no verdict.
 
-The driver finds earlier runs by the candidate ID in their name. The image producers' runs are read back 37 days.
+A run that never began its work is not an attempt. Only GitHub's step record decides that: the run was cancelled before
+any step ran, or its input check failed. The verdict lists each of these runs with who started it and the reason.
+
+`full-ci` and the `commit-evidence` cases allow no retry at all.
+
+The driver finds its earlier runs by the candidate ID and image digest in their name. The image producers'
+runs are read back 37 days.
 
 ## Read the verdict
 

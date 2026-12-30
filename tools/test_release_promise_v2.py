@@ -159,7 +159,7 @@ def test_a_newer_run_for_another_candidate_does_not_supersede():
     workflow = "candidate-round.yml"
     older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")
     other = run("install", workflow, 2, conclusion="failure", receipt=None,
-                display_title="install sha256:" + "f" * 64)
+                display_title="install sha256:" + "f" * 64, server_digest="sha256:" + "9" * 64)
     assert verdict("install", [older, other])["status"] == "PASS"
 
 
@@ -201,6 +201,43 @@ def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
     assert "one full retry is allowed" in verdict("aot-soak", [lost])["reason"]
     again = soak(3, 8, conclusion="failure", receipt=None, fault=FAULT)
     assert verdict("aot-soak", [again, lost, soak(2, 10)])["status"] == "FAIL"
+
+
+OTHER = "sha256:" + "e" * 64
+IDLE = {"run": "https://github.com/idle", "actor": "someone", "reason": "its inputs were refused"}
+
+
+def soak_of_another_candidate(run_id: int, day: int, **changes) -> dict:
+    return soak(run_id, day, **{"display_title": f"AOT soak {OTHER}", "receipt": None, "conclusion": "failure",
+                                "server_digest": CANDIDATE.identities["serverDigest"]} | changes)
+
+
+@pytest.mark.parametrize(("changes", "status"), [
+    ({}, "FAIL"), ({"server_digest": None}, "FAIL"), ({"conclusion": "success", "receipt": {"status": "fail"}}, "FAIL"),
+    ({"conclusion": "success", "earlier_conclusions": ["failure"]}, "FAIL"), ({"fault": FAULT}, "PASS"),
+    ({"server_digest": "sha256:" + "f" * 64}, "PASS"), ({"conclusion": "success"}, "PASS"), ({"never_began": IDLE}, "PASS")],
+    ids=["same image", "unknown image", "failed checks", "failed attempt", "a rig fault", "another image", "it passed",
+         "it never began"])
+def test_a_failure_follows_the_server_image_to_the_next_candidate(changes, status):
+    result = verdict("aot-soak", [soak_of_another_candidate(1, 9, **changes), soak(2, 10)])
+    assert result["status"] == status
+    assert status == "PASS" or "another candidate failed with" in result["reason"]
+
+
+def test_a_later_failure_of_the_server_image_undoes_a_pass_until_it_is_retried():
+    later = soak_of_another_candidate(3, 10, fault=FAULT, run_started_at="2026-12-10T12:00:00Z",
+                                      updated_at="2026-12-10T12:30:00Z")
+    assert "one full retry is allowed" in verdict("aot-soak", [soak(2, 10), later])["reason"]
+
+
+def test_a_run_that_never_began_is_listed_but_is_no_attempt():
+    idle = soak(3, 9, conclusion="failure", receipt=None, never_began=IDLE)
+    result = verdict("aot-soak", [idle, soak(1, 8, conclusion="failure", receipt=None, fault=FAULT), soak(2, 10)])
+    assert result["status"] == "PASS" and result["neverBegan"] == [IDLE]
+    assert "https://github.com/idle by someone, its inputs were refused" in promise.render_markdown(
+        {"candidateId": "x", "admissible": True, "rows": [result], "waivers": [], "refusedWaivers": []})
+    alone = verdict("aot-soak", [idle])
+    assert alone["status"] == "FAIL" and alone["neverBegan"] == [IDLE]
 
 
 def test_a_pass_older_than_the_window_does_not_count():

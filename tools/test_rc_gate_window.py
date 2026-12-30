@@ -457,8 +457,9 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
 
 @pytest.mark.parametrize(("changes", "steps", "receipts", "status"), [
     ({}, [], {2}, "PASS"), ({}, [{"name": "Run the suite"}], {2}, "FAIL"), ({}, [], {1, 2}, "FAIL"),
+    ({}, [{"name": "Use the immutable candidate inputs", "conclusion": "failure"}], {1, 2}, "NEVER BEGAN"),
     ({"run_attempt": 2}, [], {2}, "FAIL"), ({"run_attempt": 2, "conclusion": "success"}, [], {1, 2}, "FAIL")],
-    ids=["no step ran", "a step ran", "it left a receipt", "re-run in place", "re-run in place until it passed"])
+    ids=["no step ran", "a step ran", "it left a receipt", "its inputs were refused", "re-run in place", "re-run in place until it passed"])
 @pytest.mark.parametrize("days", [1, 9], ids=["in the window", "before the window"])
 def test_a_failed_run_of_the_candidate_is_read_with_what_github_recorded_of_it(monkeypatch, changes, steps, receipts, status, days):
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -489,8 +490,53 @@ def test_a_failed_run_of_the_candidate_is_read_with_what_github_recorded_of_it(m
                         receipt | {"observedAt": ended[run_id]} if run_id in receipts else None)
     admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), now, dt.timedelta(days=7))
     result = promise.evaluate_row(row, w._row_runs(row, "token", admission), admission)
-    assert result["status"] == status
+    assert result["status"] == ("PASS" if status == "NEVER BEGAN" else status)
+    assert [run["run"] for run in result["neverBegan"]] == (["https://github.com/run/1"] if status == "NEVER BEGAN" else [])
     assert [retry["failedRun"] for retry in result.get("retries", [])] == (["https://github.com/run/1"] if status == "PASS" else [])
+
+
+def _frozen_lock(digest):
+    return json.dumps({"components": {"honua-server": {"artifacts": [{"kind": "image", "digest": digest}]}}}).encode()
+
+
+@pytest.mark.parametrize(("observed", "frozen", "expected"), [
+    (DIGEST, None, DIGEST), (None, DIGEST, DIGEST), (None, "sha256:" + "9" * 64, "sha256:" + "9" * 64), (None, None, None)],
+    ids=["it observed the image", "its lock has the image", "its lock has another image", "its lock is gone"])
+def test_the_image_of_another_candidates_run_is_read_from_its_receipt_or_its_lock(monkeypatch, observed, frozen, expected):
+    lock = _frozen_lock(frozen)
+    monkeypatch.setattr(w, "_completed_history", lambda listing, token, since: ([{"id": 1}], True))
+    monkeypatch.setattr(w, "_artifact_file", lambda source, run_id, token: lock if frozen else None)
+    w._locked_images.cache_clear()
+    run = {"display_title": f"AOT soak {promise.candidate_id(lock)}",
+           "receipt": {"observed": {"serverDigest": observed}} if observed else None}
+    assert w._server_digest(run, "token", promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA)) == expected
+    w._locked_images.cache_clear()
+
+
+@pytest.mark.parametrize(("image", "status"), [(DIGEST, "FAIL"), ("sha256:" + "9" * 64, "PASS")])
+def test_an_old_failure_of_another_candidate_is_read_with_its_server_image(monkeypatch, image, status):
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "aot-soak")
+    [workflow] = row["producer"]["workflows"]
+
+    def run(run_id, day, candidate, conclusion):
+        ended = (now - dt.timedelta(days=day)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"id": run_id, "created_at": ended, "run_started_at": ended, "updated_at": ended, "status": "completed",
+                "conclusion": conclusion, "event": "workflow_dispatch", "head_branch": "trunk", "run_attempt": 1,
+                "head_repository": {"full_name": "honua-io/honua-release"}, "path": f".github/workflows/{workflow}",
+                "display_title": f"AOT soak {candidate}", "html_url": f"https://github.com/run/{run_id}"}
+
+    passed, failed = run(2, 0.1, LOCK, "success"), run(1, 20, "sha256:" + "e" * 64, "failure")
+    receipts = {
+        1: {"status": "fail", "observed": {"serverDigest": image}},
+        2: {"schema": promise.RECEIPT_SCHEMA, "row": "aot-soak", "candidateId": LOCK, "executed": True, "status": "pass",
+            "checks": {"total": 3, "failed": 0}, "observedAt": passed["updated_at"], "observed": {"serverDigest": DIGEST}}}
+    jobs = {"jobs": [{"name": "verify", "conclusion": "failure", "steps": [{"name": "Run the suite"}]}], "total_count": 1}
+    monkeypatch.setattr(w, "_get", lambda url, token: jobs if "/jobs?" in url
+                        else {"workflow_runs": [passed, failed], "total_count": 2})
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: receipts[run_id])
+    admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), now, dt.timedelta(days=7))
+    assert promise.evaluate_row(row, w._row_runs(row, "token", admission), admission)["status"] == status
 
 
 COMMIT_LISTING = f"/actions/workflows/ci.yml/runs?head_sha={SHA}"

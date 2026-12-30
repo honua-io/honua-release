@@ -80,6 +80,7 @@ class DriverRun:
         self.live_aws = True
         self.lock = LOCK
         self.earlier = []
+        self.never_began = []
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -108,7 +109,8 @@ class DriverRun:
 
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
-            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL, tuple(self.earlier)))
+            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL, tuple(self.earlier),
+            tuple(self.never_began)))
 
 
     def judge_first_release(self) -> None:
@@ -371,6 +373,17 @@ def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
     assert retried['sources'] == [RUN_URL, FAILED_RUN] and FAILED_RUN in gates.render_markdown(verdict)
 
 
+def test_every_run_that_never_began_is_listed_and_costs_nothing(run):
+    waited = {'run': f'{RUN_URL}1', 'actor': 'someone', 'reason': 'cancelled before any step ran'}
+    refused = {'run': f'{RUN_URL}2', 'actor': None, 'reason': 'its inputs were refused'}
+    run.never_began.append(waited)
+    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(neverBegan=[refused]))
+    verdict = run.verdict()
+    listed = gates.render_markdown(verdict)
+    assert verdict['verdict'] == gates.PROVEN and verdict['neverBegan'] == [waited]
+    assert f'| {waited["run"]} | someone | cancelled before any step ran |' in listed and refused['run'] in listed
+
+
 PLAN_SPOILERS = {
     'a gate is gone': lambda plan: plan['gates'].pop(),
     'a gate plans nothing': lambda plan: plan['gates'][0].update(cases=[]),
@@ -409,7 +422,7 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
     earlier = tmp_path / 'earlier-verdicts.json'
-    earlier.write_text('[]', encoding='utf-8')
+    earlier.write_text('{"verdicts": [], "neverBegan": []}', encoding='utf-8')
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
@@ -454,10 +467,16 @@ def test_rules_swapped_after_the_lock_are_red(command, rules, swapped):
     assert command()[1]['verdict'] == gates.RED
 
 
-@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[{"run": "x"}]'])
+@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[]', '{"verdicts": []}'])
 def test_an_unknown_history_of_the_candidate_is_red(command, content):
     command.earlier.unlink() if content is None else command.earlier.write_text(content, encoding='utf-8')
     assert command()[1]['verdict'] == gates.RED
+
+
+def test_the_command_reads_the_runs_that_never_began(command):
+    idle = {'run': FAILED_RUN, 'actor': 'someone', 'reason': 'its inputs were refused'}
+    command.earlier.write_text(json.dumps({'verdicts': [], 'neverBegan': [idle]}), encoding='utf-8')
+    assert command()[1]['neverBegan'] == [idle]
 
 
 def test_unreadable_job_results_are_red(command, monkeypatch):
@@ -503,7 +522,8 @@ def test_the_verdict_cannot_be_masked():
 
 def test_the_driver_names_the_candidate_and_reads_its_earlier_runs_before_it_judges():
     driver = artifacts.load(DRIVER)
-    assert 'platformLockSha256' in driver['run-name'] and driver_history.LIVE_TITLE in driver['run-name']
+    assert 'platformLockSha256' in driver['run-name'] and "components['honua-server'].artifacts.*.digest" in driver['run-name']
+    assert driver_history.LIVE_TITLE in driver['run-name']
     commands = [step.get('run', '') for step in driver['jobs']['verdict']['steps']]
     [reads], [judges] = ([index for index, command in enumerate(commands) if tool in command]
                          for tool in ('driver_history.py', 'release_gates.py'))
