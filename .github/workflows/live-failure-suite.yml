@@ -149,6 +149,8 @@ jobs:
             --cases "$CASES" \
             --stack-variant "$STACK_VARIANT" \
             --server-image "$SERVER_IMAGE" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
             --seed "$SOAK_SEED" \
             --minutes "$SOAK_MINUTES" \
             --parallel "$SOAK_PARALLEL" | tee -a "$GITHUB_OUTPUT"

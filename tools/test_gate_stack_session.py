@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +140,36 @@ def test_operator_comes_from_the_gate_identity_secret_only():
 def test_callback_sync_failure_is_an_error(result):
     with pytest.raises(gate.SessionError):
         gate.sync_callbacks(lambda *command: result)
+
+
+def refused_call(reason):
+    return lambda *_args, **_options: SimpleNamespace(returncode=254, stdout='', stderr=reason)
+
+
+def test_callback_sync_waits_while_the_function_runs_for_another_install():
+    time, calls = Timeline(), []
+
+    def read(*command):
+        calls.append(command)
+        if len(calls) < 3:
+            return gate.aws_json(*command, runner=refused_call('An error occurred (TooManyRequestsException)'))
+        return {'StatusCode': 200}
+
+    gate.sync_callbacks(read, time.clock())
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize('reason, tries', [('TooManyRequestsException', 30), ('AccessDeniedException', 1)])
+def test_callback_sync_gives_up_on_a_function_that_stays_busy_and_at_once_on_another_refusal(reason, tries):
+    time, calls = Timeline(), []
+
+    def read(*command):
+        calls.append(command)
+        return gate.aws_json(*command, runner=refused_call(reason))
+
+    with pytest.raises(gate.SessionError, match='aws lambda invoke failed'):
+        gate.sync_callbacks(read, time.clock())
+    assert len(calls) == tries
 
 
 def gate_stack(**changes):

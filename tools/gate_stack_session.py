@@ -41,6 +41,10 @@ CSRF_HEADER = 'X-Honua-CSRF'
 UNAVAILABLE_STATUSES = (HTTPStatus.BAD_GATEWAY, HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT)
 SIGN_IN_PATIENCE_SECONDS = 120
 SIGN_IN_RETRY_SECONDS = 10
+# The function takes one call at a time, each up to a minute, and up to four installs register side by side.
+CALLBACK_SYNC_PATIENCE_SECONDS = 300
+CALLBACK_SYNC_RETRY_SECONDS = 10
+FUNCTION_BUSY = 'TooManyRequestsException'
 ANSWERS_VARIABLE = 'HONUA_GATE_ANSWERS_FILE'
 SYSTEM_CLOCK = Clock()
 KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
@@ -51,6 +55,10 @@ LIVE_STACK_STATUSES = ('CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_CO
 
 class SessionError(RuntimeError):
     """A sign-in or key step failed; the message names the step and status, never a credential."""
+
+
+class FunctionBusy(SessionError):
+    """The function refused a call because it is running for another one."""
 
 
 class StackUnavailable(SessionError):
@@ -238,7 +246,8 @@ def aws_json(*command: str, runner: Callable[..., Any] = subprocess.run) -> dict
     result = runner(['aws', '--region', REGION, '--output', 'json', *command],
                     capture_output=True, text=True, timeout=120, check=False)
     if result.returncode != 0:
-        raise SessionError(f'aws {command[0]} {command[1]} failed')
+        error = FunctionBusy if FUNCTION_BUSY in result.stderr else SessionError
+        raise error(f'aws {command[0]} {command[1]} failed')
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
@@ -269,9 +278,21 @@ def require_gate_stack(origin: str, read: Callable[..., dict] = aws_json) -> Non
     raise SessionError('the stack URL is not the front door of a live gate stack')
 
 
-def sync_callbacks(read: Callable[..., dict] = aws_json) -> None:
+def invoke_callback_sync(read: Callable[..., dict]) -> dict:
     with tempfile.TemporaryDirectory() as scratch:
-        result = read('lambda', 'invoke', '--function-name', CALLBACK_SYNC_FUNCTION, str(Path(scratch) / 'out'))
+        return read('lambda', 'invoke', '--function-name', CALLBACK_SYNC_FUNCTION, str(Path(scratch) / 'out'))
+
+
+def sync_callbacks(read: Callable[..., dict] = aws_json, clock: Clock = SYSTEM_CLOCK) -> None:
+    deadline = Deadline.after(clock, CALLBACK_SYNC_PATIENCE_SECONDS)
+    while True:
+        try:
+            result = invoke_callback_sync(read)
+            break
+        except FunctionBusy:
+            if deadline.remaining() <= CALLBACK_SYNC_RETRY_SECONDS:
+                raise
+        clock.sleep(CALLBACK_SYNC_RETRY_SECONDS)
     if result.get('FunctionError') or result.get('StatusCode') != HTTPStatus.OK:
         raise SessionError('the gate callback sync failed')
 
