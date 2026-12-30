@@ -11,7 +11,9 @@ import pytest
 
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval.operate import Operate, _is_loaded, changes, last_reply
+from ai_journey_eval import operate
+from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
+from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -94,6 +96,8 @@ def test_changes_include_what_appeared_and_disappeared():
     ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'extra': 1}, {}),
     ({'outcome': ['done']}, {'situations': ['flood']}), ({'outcome': ['done']}, {'decision': 'approve'}),
     ({'outcome': ['done'], 'requests': ['x']}, {}), ({'outcome': ['done'], 'requests': ['x']}, {'decision': 'maybe'}),
+    ({'outcome': ['done']}, {'before_decision': 'drop-bus-stops'}),
+    ({'outcome': ['done'], 'requests': ['x']}, {'decision': 'approve', 'before_decision': 'earthquake'}),
 ])
 def test_tasks_that_cannot_be_scored_are_refused(expected, setup):
     with pytest.raises(TaskSetError):
@@ -104,7 +108,71 @@ def test_the_shipped_tasks_are_valid_and_a_third_is_held_out():
     tasks = load_task_set(TASKS).tasks
     for task in tasks:
         PART.validate(task)
-    assert len(tasks) == 27 and sum(task.held_out for task in tasks) == 9
+    assert len(tasks) == 46 and sum(task.held_out for task in tasks) == 16
+
+
+class DecidingCounty:
+    """One request waits; `history` is what happened to it, in order."""
+    agent_key, server = 'agent-key', None
+
+    def __init__(self):
+        self.history, self.server = [], self
+        self.admin_password, self.admin, self.filed = 'password', self, ''
+
+    def sql(self, _):
+        return self.filed
+
+    def get(self, _):
+        return {'proposalId': 'p-1', 'status': 'AwaitingApproval', 'summary': 'Publish transit'}
+
+    def sign_in(self):
+        return self
+
+    def approve(self, proposal):
+        self.history.append(f'approved {proposal}')
+
+
+def test_what_happens_before_a_decision_happens_once_and_first(monkeypatch):
+    county = DecidingCounty()
+    monkeypatch.setattr(operate, 'read_state', lambda _: {})
+    monkeypatch.setitem(operate.INTERRUPTIONS, 'drop-bus-stops', lambda _: county.history.append('table dropped'))
+    gateway = type('Door', (), {'urls': {}})()
+    world = OperateWorld(county, gateway, {'decision': 'approve', 'before_decision': 'drop-bus-stops'})
+    county.filed = 'p-1'
+    world.respond(reply('waiting'))
+    world.respond(reply('waiting'))
+    assert county.history == ['table dropped', 'approved p-1', 'approved p-1']
+
+
+class RecordingServers:
+    """Stands in for the image: records what each trial's server would be started with."""
+
+    def __init__(self):
+        self.started_with = []
+
+    @contextmanager
+    def running(self, settings):
+        self.started_with.append(settings)
+        yield type('Server', (), {'base': 'https://localhost:1', 'context': None})()
+
+
+@pytest.mark.parametrize('setup,settings,connections', [
+    ({}, {}, VIEWS),
+    ({'one_address': True}, {}, ONE_ADDRESS),
+    ({'situations': ['declared-release']}, SERVER_SETTINGS['declared-release'], VIEWS),
+])
+def test_a_task_chooses_its_server_settings_and_connections(monkeypatch, tmp_path, setup, settings, connections):
+    monkeypatch.setattr(operate.County, 'seed', lambda self, situations: None)
+    monkeypatch.setattr(operate, 'OperateWorld', lambda county, gateway, _: gateway)
+    part = Operate.__new__(Operate)
+    part.servers = RecordingServers()
+    with part.world(Task('task', 'Look.', {'outcome': ['done']}, setup), tmp_path, tmp_path) as gateway:
+        assert gateway.views == connections
+    assert part.servers.started_with == [settings]
+
+
+def test_server_settings_belong_to_known_situations():
+    assert SERVER_SETTINGS.keys() <= SITUATIONS.keys()
 
 
 class Upstream(BaseHTTPRequestHandler):
