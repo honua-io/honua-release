@@ -23,7 +23,8 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.pass_rule import PASS, execution_problems, judge, split_summary, trial_key
+from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, WAIVED_MODELS, execution_problems, judge, split_summary,
+                                       trial_key)
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
 
@@ -192,6 +193,8 @@ def report(arguments: argparse.Namespace) -> int:
     else:
         result = _sealed_report(trials, held_out)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
+    result |= {'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
+               'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS}
     text = json.dumps(result, indent=2) + '\n'
     (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')
     print(text, end='')
@@ -218,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_part_inputs(runner)
     runner.add_argument('--skill', type=Path, required=True)
     runner.add_argument('--output', type=Path, required=True, help='new directory under artifacts/')
-    runner.add_argument('--models', nargs='+', choices=sorted(AGENTS), default=sorted(AGENTS))
+    runner.add_argument('--models', nargs='+', choices=sorted(AGENTS), default=list(REQUIRED_MODELS))
     runner.add_argument('--arms', nargs='+', choices=ARMS, default=list(ARMS))
     runner.add_argument('--runs', type=_positive, default=DEFAULT_RUNS)
     runner.add_argument('--first-run', type=_positive, default=1, help='number of the first run, to extend a campaign')

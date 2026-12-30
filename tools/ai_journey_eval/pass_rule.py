@@ -23,6 +23,9 @@ REQUIRED_SENTENCE_RATIO = Fraction(80, 100)
 # Above this baseline a gain of REQUIRED_SUCCESS_GAIN cannot exist, so its absence says nothing about the skill.
 GAIN_REQUIRED_BELOW = 1 - REQUIRED_SUCCESS_GAIN
 TOLERATED_SUCCESS_LOSS = Fraction(5, 100)
+# The second model stays supported; judging a skill on it was put off until after 2026.1.0-rc.3.
+REQUIRED_MODELS = ('opus',)
+WAIVED_MODELS = {'sol': 'waived for 2026.1.0-rc.3 by a ruling of the release owner on 29 December 2026'}
 SCORED = 'scored'
 PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sample'
 
@@ -169,5 +172,6 @@ def judge(planned: list[dict], trials: list[dict]) -> dict:
         return {'verdict': INVALID, 'problems': problems, 'models': {}}
     models = {model: judge_model(*arms) for model, arms in _arms_by_model(trials).items()}
     verdicts = {model['verdict'] for model in models.values()}
-    verdict = next((name for name in (INSUFFICIENT, FAIL) if name in verdicts), PASS)
-    return {'verdict': verdict, 'problems': [], 'models': models}
+    missing = [f'the required model {name} did not run' for name in REQUIRED_MODELS if name not in models]
+    verdict = INSUFFICIENT if missing else next((name for name in (INSUFFICIENT, FAIL) if name in verdicts), PASS)
+    return {'verdict': verdict, 'problems': missing, 'models': models}
