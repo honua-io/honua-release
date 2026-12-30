@@ -63,6 +63,11 @@ def _installed(script: str) -> str:
     return ' '.join([commands, *(path.read_text(encoding='utf-8') for path in listed if path.is_file())]).lower()
 
 
+def installs(step: dict, *packages: str) -> bool:
+    words = set(re.findall(r'[\w-]+', _installed(str(step.get('run', '')))))
+    return words >= set(packages)
+
+
 def missing_packages(job: dict) -> dict[str, list[str]]:
     script = '\n'.join(str(step.get('run', '')) for step in job.get('steps', []))
     installed = _installed(script)

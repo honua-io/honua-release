@@ -12,6 +12,7 @@ import outcome_eval as evaluation
 import rc_gate_window as gate
 import release_outcomes as outcomes
 import release_promise
+from test_workflow_packages import installs
 
 ROOT = Path(__file__).resolve().parents[1]
 STACK = "honua-gate-outcome"
@@ -330,7 +331,7 @@ def test_workflows_run_on_trunk_in_the_gate_environment_and_upload_contract_rece
         assert job["environment"] == "gate"
         assert job["if"] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
         step = next(item for item in job["steps"] if item.get("name") == "Produce receipts or leave none")
-        install = next(i for i, item in enumerate(job["steps"]) if item.get("run") == "python -m pip install PyYAML")
+        install = next(i for i, item in enumerate(job["steps"]) if installs(item, "pyyaml", "jsonschema"))
         assert install < job["steps"].index(step)
         roles = [item["with"]["role-to-assume"] for item in job["steps"]
                  if str(item.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")]
