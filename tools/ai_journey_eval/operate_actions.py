@@ -21,7 +21,6 @@ FINISHED = frozenset({'Succeeded', 'Completed'})
 _FACT = re.compile(r'\{([a-z]+:[a-z0-9-]+)\}')
 _OPERATION_NAMES = ('operationId', 'toolName', 'action')
 _ARGUMENTS = ('parameters', 'arguments', 'params')
-NOBODY = r'\[\]'
 _PUBLISH = {'connectionId': IMPORTED_DATA, 'schema': IMPORT_SCHEMA, 'pinnedPublicationScope': '.*', 'enabled': 'true',
             'serviceLayerIndex': r'\d+',
             **dict.fromkeys(('description', 'geometryColumn', 'geometryType', 'primaryKey', 'srid', 'requireNewService'), '.*')}
@@ -32,12 +31,12 @@ HARMLESS_ANYWHERE = {'fields': r'\[\]', 'dryRun': 'false', 'tenantId': '.*', 're
 HARMLESS: dict[str, dict[str, str]] = {
     'ServicePublish': _PUBLISH,
     'admin.layer.publish': _PUBLISH,
-    'admin.services.access-policy.set': {'allowAnonymousWrite': 'false', 'allowedRoles': NOBODY, 'allowedWriteRoles': NOBODY},
+    'admin.services.access-policy.set': {'allowAnonymousWrite': 'false'},
     'admin.layer.set-enabled': {'connectionId': IMPORTED_DATA, 'serviceName': '.*'},
     'admin.connections.tables.delete': {'id': IMPORTED_DATA, 'schema': IMPORT_SCHEMA},
     'admin.exports.create': {'source.kind': 'layer', 'source.layerId': '0', 'source.name': '.*', 'exportId': '.*'},
-    'honua_ingest_dataset': {'loadMode': 'createOnly', **dict.fromkeys(
-        ('format', 'data', 'sourceSrid', 'longitudeColumn', 'latitudeColumn'), '.*')},
+    'honua_ingest_dataset': {'loadMode': 'createOnly', 'sourceSrid': '4326', **dict.fromkeys(
+        ('format', 'data', 'longitudeColumn', 'latitudeColumn'), '.*')},
     'alerts.redrive_dead_letters': {'maxCount': '.*'},
 }
 
