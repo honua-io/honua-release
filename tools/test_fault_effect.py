@@ -27,6 +27,17 @@ def test_every_planned_effect_of_the_fault_must_be_seen(case):
                     assert f'does not show that {name}' in found, (field, value)
 
 
+def test_open_connections_below_the_limit_do_not_show_that_it_was_reached():
+    def counted(connections: int) -> str:
+        return judged('database_connections_exhausted', lambda loss, _: loss['fault']['effect']['seen'].update(
+            openConnections=connections, connectionsAllowed=80))
+    assert counted(80) == '' and 'openConnections 79 does not show' in counted(79)
+
+
+def test_a_write_acknowledged_only_after_a_long_fault_was_not_acknowledged_during_it():
+    assert 'no write was acknowledged during the fault' in judged(STORAGE, change_write('during', acknowledgedAt=at(610)))
+
+
 def test_an_exit_code_must_be_a_number_and_not_look_like_one():
     assert 'exitCode False does not show' in judged(WORKER, put('fault.effect.seen.exitCode', False))
 
