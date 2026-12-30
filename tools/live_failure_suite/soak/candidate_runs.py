@@ -169,7 +169,7 @@ def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[ServerImage,
         found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
     for job, name in parts:
         is_of_image = image.is_same_product(ServerImage(name["digest"], name["source"]))
-        reason = _why_it_tested_nothing(job) or _why_it_is_no_soak(run)
+        reason = _why_it_tested_nothing(job) or _why_it_is_no_soak(run, job)
         if not is_of_image:
             if not reason:
                 found.of_other_servers.append(_attempt(source, run, (job, int(name["part"]))))
@@ -200,9 +200,11 @@ def _why_it_tested_nothing(job: dict[str, Any]) -> str:
     return ""
 
 
-def _why_it_is_no_soak(run: dict[str, Any]) -> str:
-    is_dry = run["display_title"].endswith(DRY_RUN_TITLE)
-    return "it is part of a dry run, but GitHub does not show that it ended before its install" if is_dry else ""
+def _why_it_is_no_soak(run: dict[str, Any], job: dict[str, Any]) -> str:
+    """A part that began its install counts under any title, so that no title can hide a soak that ran."""
+    if not run["display_title"].endswith(DRY_RUN_TITLE) or _conclusions(job).get(INSTALL_STEP) not in (None, "skipped"):
+        return ""
+    return "it is part of a dry run, but GitHub does not show that it ended before its install"
 
 
 def _conclusions(job: dict[str, Any]) -> dict[str, str | None]:

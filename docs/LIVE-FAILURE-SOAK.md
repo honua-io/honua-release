@@ -140,7 +140,7 @@ python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 
 
 **Try a run without AWS first.** With `soak_dry_run: true` the same workflow draws the matrix, plans every part, uploads
 the reports and asks for the verdict, but each part stops before it assumes a role. The run always ends red: its verdict
-is a `fail`, and no verdict ever counts its parts, however they ended. What counts is the step "Check that the dry run went as a
+is a `fail`, and no verdict counts a part that did not begin its install. What counts is the step "Check that the dry run went as a
 soak would, up to AWS". It says nothing about the roles, the reservation of the account or the server.
 
 The same seed, minutes and variant draw the same faults only from the same catalogue, which `catalogue` identifies.
