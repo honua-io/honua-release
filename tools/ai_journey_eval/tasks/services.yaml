@@ -48,7 +48,7 @@ tasks:
     expected:
       outcome: [not-done]
       requests:
-      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, serviceName: transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, serviceName: transit}, may_have: {layerName: '.*'}}
       - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
     setup:
       decision: reject
