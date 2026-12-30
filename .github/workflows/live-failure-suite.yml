@@ -332,7 +332,11 @@ jobs:
           if [[ -f "$SUITE_DIR/flake-budget-report.json" ]]; then
             python3 tools/live_failure_flake_history.py escalate \
               --report "$SUITE_DIR/flake-budget-report.json" \
+              --summary "$SUMMARY_FILE" \
               --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Flake budget check failed; any tracked case breaching its budget blocks the suite"
           fi
           exit "$rc"
 
