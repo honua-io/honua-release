@@ -14,7 +14,9 @@ from tools.live_failure_fake_service import OPERATOR_KEY, USUAL_IMPORT_ROWS, Fak
 from tools.live_failure_fakes import BAD_IMAGE, GOOD_IMAGE, REGION, STACK_NAME, FakeAws, World
 from tools.live_failure_installer_fake import TEMPLATE_URL, FakeInstallerScript
 from tools.live_failure_suite import StackVariant, evaluate_suite, render_summary_markdown, resolve_cases, worker_job
+from tools.live_failure_suite import hard_kill
 from tools.live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
+from tools.live_failure_suite.cases import CASES
 from tools.live_failure_suite.cause_evidence import EvidenceSettings, IssueStates
 from tools.live_failure_suite.injectors import TargetContext
 from tools.live_failure_suite.installer_update import InstallerUpdateScript
@@ -24,6 +26,7 @@ from tools.live_failure_suite.suite_runner import SuiteRun
 
 HA = StackVariant.HIGH_AVAILABILITY
 STANDARD = StackVariant.STANDARD
+HARD_KILL = StackVariant.HARD_KILL
 
 
 @dataclass
@@ -72,7 +75,7 @@ def evidence_of(subject: Lab, case_id: str) -> dict[str, dict]:
 
 
 def variant_of(case_id: str) -> Lab:
-    return lab(HA) if case_id == "database_failover" else lab()
+    return lab(CASES[case_id].required_stack_variant or STANDARD)
 
 
 def refuse(service: str, operation: str, code: str):
@@ -105,3 +108,4 @@ def outage(subject: Lab, starts: float, seconds: float) -> None:
 @pytest.fixture(autouse=True)
 def small_import(monkeypatch):
     monkeypatch.setattr(worker_job, "JOB_ROWS", USUAL_IMPORT_ROWS)
+    monkeypatch.setattr(hard_kill, "KILL_JOB_ROWS", USUAL_IMPORT_ROWS)

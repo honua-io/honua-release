@@ -65,7 +65,7 @@ def every_producer_built() -> dict:
         producer.pop('missing', None)
         producer['state'] = gates.BUILT
     for case in (case for gate in plan['gates'] for case in gate['cases'] if case.pop('missing', None)):
-        case['fault'] = built(case['fault'])
+        case.update({'fault': built(case['fault'])} if 'fault' in case else {})
     return plan
 
 

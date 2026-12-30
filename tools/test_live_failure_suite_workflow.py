@@ -60,13 +60,15 @@ def test_workflow_checks_ephemeral_inputs():
     text, doc = _load_workflow()
     triggers = doc.get("on", doc.get(True))
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert inputs["stack_variant"]["options"] == ["standard", "high-availability"]
+    assert inputs["stack_variant"]["options"] == [variant.value for variant in StackVariant]
     default_plan = resolve_cases(inputs["case_set"]["default"])
     for spec in default_plan:
         validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
     for name in ("core", "failure", "bake_probe", "upgrade"):
         for spec in resolve_cases(name):
             validate_case_variant(spec, StackVariant.HIGH_AVAILABILITY)
+    for spec in resolve_cases("hard-kill"):
+        validate_case_variant(spec, StackVariant.HARD_KILL)
     for spec in resolve_cases("load"):
         validate_case_variant(spec, StackVariant.STANDARD)
     assert "bake_probe" in inputs["case_set"]["options"]

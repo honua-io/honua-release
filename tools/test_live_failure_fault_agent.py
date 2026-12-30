@@ -23,8 +23,10 @@ from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME
 
 ROLE_ARN = "arn:aws:iam::000000000000:role/HonuaGateCfn"
 SHARED = {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/HonuaGateWorkloadBoundary"}
+OWN_SECRET = "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate/idp/hard-kill-AbC123"
 SIGN_IN = {"HONUA_GATE_OIDC_AUTHORITY": "https://id.example", "HONUA_GATE_OIDC_CLIENT_ID": "client",
-           "HONUA_GATE_OIDC_CLIENT_SECRET_ARN": "arn:secret"}
+           "HONUA_GATE_OIDC_CLIENT_SECRET_ARN": "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate/idp/client-secret-AbC123",
+           "HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID": "hard-kill-client", "HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN": OWN_SECRET}
 TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/honua-gate-42-Cluster-a/b1"
 
 
@@ -77,6 +79,7 @@ def test_the_agent_image_is_pinned_and_recorded():
     assert len(record["image"].rpartition(":")[2]) == 64 and record["pulledFrom"] == "public.ecr.aws"
     assert len(record["differencesFromCustomer"]) == 6
     assert record["serverSecrets"] == ["HONUA_ADMIN_PASSWORD"]
+    assert record["secretFromOutsideTheStack"] == "the hard-kill sign-in client secret"
 
 
 def test_the_customer_template_reads_clean_and_the_changed_copy_does_not(changed):
@@ -110,7 +113,9 @@ def test_a_role_without_the_shared_boundary_is_refused():
 
 
 @pytest.mark.parametrize("parameters, problem", [
-    ({"OidcClientSecretArn": "arn:x"}, "OidcClientSecretArn"),
+    ({"OidcClientSecretArn": SIGN_IN["HONUA_GATE_OIDC_CLIENT_SECRET_ARN"]}, "OidcClientSecretArn"),
+    ({"OidcClientSecretArn": OWN_SECRET + "-other"}, "OidcClientSecretArn"),
+    ({"FeatureChangeWebhookSecretArn": OWN_SECRET}, "FeatureChangeWebhookSecretArn"),
     ({"FeatureChangeWebhookSecretArn": "arn:x"}, "FeatureChangeWebhookSecretArn"),
     ({"OptionalFeatures": "public-data,batch"}, "feature batch")])
 def test_an_outside_secret_or_the_batch_feature_is_refused(parameters, problem):
@@ -131,10 +136,22 @@ def test_the_install_request_of_each_variant(config):
                       for variant in (StackVariant.HARD_KILL, StackVariant.STANDARD))
     assert hard.parameters["TemplateUrl"].endswith("/hard-kill.yaml")
     assert standard.parameters["TemplateUrl"].endswith("/deploy.yaml")
-    assert not [name for name in hard.parameters if name.startswith("Oidc")]
-    assert standard.parameters["OidcClientSecretArn"] == "arn:secret"
+    assert (hard.parameters["OidcClientId"], hard.parameters["OidcClientSecretArn"]) == ("hard-kill-client", OWN_SECRET)
     assert hard.parameters["StackVariant"] == hard.tags["honua:stack-variant"] == "standard"
     assert hard.tags["honua:gate-variant"] == "hard-kill" and "honua:gate-variant" not in standard.tags
+
+
+@pytest.mark.parametrize("variant", [item for item in StackVariant if item is not StackVariant.HARD_KILL])
+def test_no_other_install_gets_the_hard_kill_client(config, variant):
+    given = live_failure_stack.install_request(config, variant, SIGN_IN).parameters
+    assert given["OidcClientSecretArn"] == SIGN_IN["HONUA_GATE_OIDC_CLIENT_SECRET_ARN"]
+    assert "hard-kill" not in json.dumps(given)
+
+
+@pytest.mark.parametrize("variable", sorted(live_failure_stack.HARD_KILL_OIDC_PARAMETERS.values()))
+def test_the_hard_kill_install_never_starts_without_its_own_sign_in(config, variable):
+    with pytest.raises(ValueError, match=variable):
+        live_failure_stack.install_request(config, StackVariant.HARD_KILL, {**SIGN_IN, variable: ""})
 
 
 @pytest.mark.parametrize("variant", [StackVariant.HARD_KILL, StackVariant.STANDARD])
@@ -153,8 +170,9 @@ def test_only_the_hard_kill_install_is_made_from_the_changed_copy(config, monkey
     for step in ("validate_config", "build_disposable_template", "publish_bound_template"):
         monkeypatch.setattr(live_failure_stack, step, lambda *_: None)
     monkeypatch.setattr(live_failure_stack, "discover_installation", lambda *_: SimpleNamespace(origin="https://x"))
-    for name in ("GITHUB_OUTPUT", *SIGN_IN):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    for name, value in SIGN_IN.items():
+        monkeypatch.setenv(name, value)
     live_failure_stack.create_install(config, as_gate_lane(answer), variant)
     recorded = json.loads((config.journal_dir / "stacks.json").read_text())["install"]
     if variant is StackVariant.STANDARD:

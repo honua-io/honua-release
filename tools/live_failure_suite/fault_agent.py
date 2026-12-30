@@ -26,7 +26,7 @@ VARIANT_TAG = {"honua:gate-variant": "hard-kill"}
 ACTIVATE = "ssm:CreateActivation"
 CLIENT_SECRET_PARAMETER = "OidcClientSecretArn"
 # Secrets Manager ends the ARN of a secret with a dash and six characters.
-HARD_KILL_CLIENT_SECRET = re.compile(r"^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:honua-gate/idp/hard-kill-\w{6}$")
+HARD_KILL_CLIENT_SECRET = re.compile(r":secretsmanager:[a-z0-9-]+:\d{12}:secret:honua-gate/idp/hard-kill-\w{6}$")
 OUTSIDE_SECRET = "the hard-kill sign-in client secret"
 TASK_DEFINITION = "AWS::ECS::TaskDefinition"
 ROLE = "AWS::IAM::Role"

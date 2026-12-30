@@ -174,4 +174,4 @@ Resources:
         honua:stack-role: fis-harness
         honua:stack-variant: standard
         honua:stack-name: {Ref: TargetStackName}
-        honua:chaos-case: worker_killed_mid_job
+        honua:chaos-case: worker_killed_without_warning

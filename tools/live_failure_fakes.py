@@ -495,6 +495,11 @@ class FakeAws:
         self.updates = FakeUpdates(world)
         self.experiment_tokens: dict[str, str] = {}
         self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
+        self.registered: set[str] = set()
+        self.agents_register = True
+        self.agent_cleans_up = True
+        self.kill_stop_code = "EssentialContainerExited"
+        self.killed_server: dict[str, Any] = {"exitCode": 137}
 
     def __call__(self, *command: str) -> dict[str, Any]:
         self.world.calls.append(command)

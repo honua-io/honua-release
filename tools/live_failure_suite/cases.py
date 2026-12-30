@@ -399,7 +399,8 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "load": LOAD_CASES,
     "hard-kill": HARD_KILL_CASES,
     "core": CORE_CASES,
-    "all": tuple(spec.case_id for spec in _CASE_LIST),
+    # Every case that a customer's kind of install can run; the hard-kill case needs an install of its own.
+    "all": tuple(spec.case_id for spec in _CASE_LIST if spec.case_id not in HARD_KILL_CASES),
 }
 
 
