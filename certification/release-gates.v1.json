@@ -49,7 +49,7 @@
       "state": "planned",
       "evidence": "case-results",
       "liveAws": false,
-      "missing": "tools/ai_journey_eval runs on a signed-in host and its report names no candidate"
+      "missing": "tools/ai_journey_eval runs on a signed-in host and no workflow runs it or uploads case-results.json"
     },
     "sdk-eval": {
       "state": "planned",

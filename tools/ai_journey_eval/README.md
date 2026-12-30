@@ -37,6 +37,14 @@ Tasks marked `held_out: true` show in no number of a report until `--reveal-held
 reads only the tuned tasks, and reveals the others once the skill is final. The verdict needs both, so it comes with
 the reveal.
 
+To bind a report to a release candidate, pass `--lock candidate-lock.json`, `--skill-sha256 <sha256:...>` and
+`--evidence-url https://github.com/honua-io/<repo>/actions/runs/<id>` to `report`. It then writes `case-results.json`
+(`honua.gate-case-results/v1`) and fails closed if any model, task set, template, server image, skill digest or run URL
+is missing or does not match the candidate lock and approved plan. Any earlier `case-results.json` in the output
+directory is removed before judging starts. Matching `--server-image` against the lock's manifest digests requires
+Docker's containerd image store, where `docker image inspect --format '{{.Id}}'` returns the manifest digest rather than
+the classic store's config digest.
+
 ## A trial
 
 1. A private directory receives the task's input files, a copy of the subscription login and, in the with-skill arm

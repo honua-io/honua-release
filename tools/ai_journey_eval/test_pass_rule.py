@@ -114,6 +114,16 @@ def test_every_model_must_pass_on_its_own():
     assert verdict_of(good + useless) == 'fail'
 
 
+def test_missing_or_unexpected_required_models_are_invalid():
+    opus_only = campaign(failing(WITHOUT_SKILL, TASKS[:4]))
+    result = judge(opus_only, opus_only, required_models=('opus', 'sol'))
+    assert result['verdict'] == 'invalid'
+    assert 'sol' in ' '.join(result['problems'])
+    both = opus_only + [trial | {'model': 'sol'} for trial in opus_only]
+    assert judge(both, both, required_models=('opus', 'sol'))['verdict'] == 'pass'
+    assert judge(both, both, required_models=('opus',))['verdict'] == 'invalid'
+
+
 @pytest.mark.parametrize('keep', [lambda trial: trial['run'] < 5, lambda trial: trial['task'] != 'task-0'])
 def test_below_the_minimum_sample_nothing_is_declared(keep):
     trials = [trial for trial in campaign(failing(WITHOUT_SKILL, TASKS)) if keep(trial)]
