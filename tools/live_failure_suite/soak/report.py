@@ -123,7 +123,7 @@ class SoakRun:
                    for item in self.every_verdict if item.outcome not in ACCEPTED]
         is_before_a_fault = any(not item.fault_at for item in self.every_verdict)
         if self.ledger is None:
-            reasons.append((UNVERIFIED_WRITES, evidence.ended(self.problems) and not self.load))
+            reasons.append((UNVERIFIED_WRITES, is_before_a_fault and evidence.ended(self.problems) and not self.load))
         return reasons + [(text, is_before_a_fault and evidence.explains(text))
                           for text in (*self.problems, *self.sweep_problems)]
 

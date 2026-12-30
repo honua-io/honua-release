@@ -234,3 +234,9 @@ def test_news_that_was_there_before_the_fault_is_not_news_of_it():
     after(subject, 20, lambda: subject.world.find(
         "cloudwatch-alarm", title=f"Alarm {name} is active", explanation="The database is running out of storage."))
     assert "already has an entry" in reasons(subject, "storage_nearly_full_alarm")
+
+
+def test_a_stop_of_the_whole_service_stops_every_task_of_a_high_availability_install():
+    subject = soak_lab(StackVariant.HIGH_AVAILABILITY)
+    assert subject.soak("whole_service_stop").summary()["outcomes"]["healed"] == 1
+    assert subject.aws.did("ecs", "stop-task") == 2

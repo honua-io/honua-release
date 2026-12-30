@@ -10,12 +10,14 @@ from tools.live_failure_suite.aws_calls import INSTALLER_UPDATE_SCRIPT, RefusedC
 from tools.live_failure_suite.case_session import CaseSession
 from tools.live_failure_suite.gate_stack import GateStack
 from tools.live_failure_suite.models import StackVariant
+from tools.live_failure_suite.procedures import RolledBackRelease, check
 from tools.live_failure_suite.soak import steady_load
 from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.plan import PlannedInjection, SoakPlan, SoakRequest
-from tools.live_failure_suite.soak.procedures import DatabaseStopped
+from tools.live_failure_suite.soak.procedures import DatabaseStopped, TasksStopped
 from tools.live_failure_suite.soak.report import NO_TIME_LEFT, UNVERIFIED_WRITES, SoakRun
 from tools.live_failure_suite.soak.rig_evidence import NO_LASTING_QUIET_KNOWN, RigEvidence
+from tools.live_failure_suite.soak.runner import SoakRunner
 from tools.live_failure_suite.soak.steady_load import SteadyLoad
 from tools.test_live_failure_soak_combined import GOOD, attempt, excusing, verdict_on
 
@@ -31,8 +33,8 @@ def refuse_a_read(subject: SoakLab, *operation: str) -> None:
     subject.aws.overrides[operation] = refuse(*operation, "AccessDenied")
 
 
-def product_reasons(subject: SoakLab) -> str:
-    summary = subject.soak("ecs_task_kill").summary()
+def product_reasons(subject: SoakLab, fault: str = "ecs_task_kill") -> str:
+    summary = subject.soak(fault).summary()
     assert summary["overall"] == "fail" and summary["refusedCalls"]
     return "; ".join(reason for reason in summary["reasons"] if reason not in summary["rigReasons"])
 
@@ -239,6 +241,51 @@ def test_a_start_refused_after_its_first_answer_was_lost_may_have_started_the_fa
 
     subject.aws.overrides["fis", "start-experiment"] = lose_the_answer
     assert "the answer to an earlier start was lost" in product_reasons(subject)
+
+
+def test_a_start_that_ended_in_no_answer_may_have_started_the_fault(monkeypatch):
+    started = []
+    start = CaseSession.start_fault
+
+    def start_then_note(self, change):
+        try:
+            start(self, change)
+        finally:
+            started.append(self.fault)
+
+    monkeypatch.setattr(CaseSession, "start_fault", start_then_note)
+    subject = soak_lab()
+
+    def no_answer(*_):
+        raise TimeoutError("no answer")
+
+    subject.aws.overrides["rds", "stop-db-instance"] = no_answer
+    subject.soak("database_stopped")
+    assert started and started[0] is not None
+
+
+def test_a_telling_time_is_kept_when_a_refused_call_ends_the_case(monkeypatch):
+    subject = soak_lab()
+    refuse_at_the_end(subject, monkeypatch)
+    [injection] = subject.soak("storage_nearly_full_alarm").summary()["injections"]
+    assert injection["case"]["recoveryClock"]["judgedFrom"] == "the fault, until the ops inbox told a person"
+
+
+def test_a_refused_call_of_a_run_whose_every_fault_had_started_explains_nothing(monkeypatch):
+    subject = soak_lab()
+    refuse_a_read(subject, "logs", "refused-read")
+    monkeypatch.setattr(SoakRunner, "_sweep", lambda self: self._harness.aws("logs", "refused-read"))
+    summary = subject.soak("ecs_task_kill").summary()
+    assert summary["refusedCalls"] and ERROR.replace("x y", "logs refused-read") in summary["reasons"]
+    assert not summary["rigReasons"]
+
+
+def test_a_refused_check_of_the_first_fault_leaves_the_one_of_the_second(monkeypatch):
+    subject = soak_lab()
+    refuse_a_read(subject, "rds", "refused-read")
+    monkeypatch.setattr(RolledBackRelease, "checks", lambda self: self.harness.aws("rds", "refused-read"))
+    monkeypatch.setattr(TasksStopped, "checks", lambda _self: {"desired_count_restored": check(False, "one task is missing")})
+    assert "one task is missing" in product_reasons(subject, "bad_config_push+")
 
 
 @pytest.mark.parametrize("policy", ["no resource-based policy allows it", "deny in a VPC endpoint policy"])
