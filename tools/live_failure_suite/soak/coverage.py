@@ -5,10 +5,25 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from ..models import StackVariant
-from .faults import FAULTS
+from .faults import FAULTS, HARD_WORKER_DEATH
 
 LEAST_PROVEN_OVERLAPS = 3
 PROVEN_OUTCOMES = ("healed", "escalated")
+
+
+HARD_DEATH_NOTICE = (
+    "Hard worker death is NOT covered: every worker was asked to stop before it was killed. This soak does not show "
+    "that a job finishes when its worker dies without warning.")
+
+
+def notices() -> list[str]:
+    """What a reader of the verdict could otherwise take for granted."""
+    return [] if HARD_WORKER_DEATH in FAULTS else [HARD_DEATH_NOTICE]
+
+
+def unproven_claims(claims: Iterable[str], injections: Iterable[dict[str, Any]]) -> list[str]:
+    proven = {item["fault"] for item in injections if item["outcome"] in PROVEN_OUTCOMES}
+    return [f"{claim} is claimed, but no part of this soak proved it" for claim in claims if claim not in proven]
 
 
 def faults_for(variant: StackVariant) -> list[str]:

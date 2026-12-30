@@ -46,7 +46,11 @@ One part is therefore at best `incomplete`, and its job is red. The parts of a s
 python3 tools/live_failure_suite/soak/command.py combine part-1/summary.json part-2/summary.json
 ```
 
-They are added up only when seed, minutes, variant, catalogue, commit and server image are the same.
+Whoever relies on the verdict for a certain fault names it with `--claim`; the verdict is then a `fail` when no part
+proved that fault. **Hard worker death is not covered**: ECS asks every worker to stop before it kills it, so no soak
+shows yet that a job finishes when its worker dies without warning. Every verdict says so in its `notices`.
+
+Parts are added up only when seed, minutes, variant, catalogue, commit and server image are the same.
 
 `summary.json` has one verdict for each injection, with the requests that failed and what the inbox said, the mean and
 worst recovery, `missingProof`, and `notCovered`: the faults no soak can inject yet, each with what it needs. While a

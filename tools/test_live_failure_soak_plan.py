@@ -8,10 +8,10 @@ from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES, main
 from tools.live_failure_suite.soak.combined import combine_parts
 from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for, missing_proof
-from tools.live_failure_suite.soak.faults import FAULTS
+from tools.live_failure_suite.soak.faults import FAULTS, HARD_WORKER_DEATH
 from tools.live_failure_suite.soak.ledger import WriteLedger
 from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
-from tools.live_failure_suite.soak.report import SoakRun
+from tools.live_failure_suite.soak.report import SoakRun, render_markdown
 
 HA, STANDARD = StackVariant.HIGH_AVAILABILITY, StackVariant.STANDARD
 SEEDS = range(60)
@@ -93,6 +93,16 @@ def test_the_parts_of_a_soak_are_judged_together():
     alone = combine_parts([first])
     assert (alone["overall"], alone["exitCode"]) == ("incomplete", 2) and "parts not run: 2" in alone["missingProof"]
     assert combine_parts([first, {**second, "reasons": ["a write was lost"]}])["overall"] == "fail"
+
+
+def test_nothing_may_claim_a_hard_worker_death_no_soak_can_inject():
+    injections = healed_everything(HA)
+    parts = [part_summary(1, injections[:5]), part_summary(2, injections[5:])]
+    assert combine_parts(parts, ["worker_killed_mid_job"])["overall"] == "pass"
+    claimed = combine_parts(parts, [HARD_WORKER_DEATH])
+    assert claimed["overall"] == "fail" and "hard_worker_death is claimed" in claimed["reasons"][0]
+    assert "NOT covered" in claimed["notices"][0]
+    assert "Hard worker death is NOT covered" in render_markdown(part_summary(1, []))
 
 
 def test_parts_of_different_soaks_are_not_added_up():

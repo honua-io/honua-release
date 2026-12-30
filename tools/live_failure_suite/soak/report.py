@@ -11,7 +11,7 @@ from typing import Any
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
-from .coverage import faults_for, missing_proof
+from .coverage import faults_for, missing_proof, notices
 from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
@@ -120,7 +120,7 @@ class SoakRun:
             "outcomes": {outcome.value: outcomes[outcome.value] for outcome in InjectionOutcome},
             "recoverySeconds": _spread(verdicts, ExpectedOutcome.HEALED),
             "toldSeconds": _spread(verdicts, ExpectedOutcome.ESCALATED),
-            "reasons": reasons, "missingProof": missing, "alarmsOnBefore": self.alarms_on_before,
+            "notices": notices(), "reasons": reasons, "missingProof": missing, "alarmsOnBefore": self.alarms_on_before,
             "ledger": self.ledger.to_dict() if self.ledger else None, "load": self.load, "injections": injections,
             "needsAnotherVariant": sorted(set(FAULTS) - set(faults_for(variant))), "notCovered": NOT_COVERED}
 
@@ -142,6 +142,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
     recovery, load = summary["recoverySeconds"], summary["load"]
     lines = [
         f"## Live failure soak: **{summary['overall'].upper()}**", "",
+        *[f"**{item}**\n" for item in summary["notices"]],
         f"Seed {summary['seed']}, part {summary['part']} of {summary['parts']}, {summary['stackVariant']}, "
         f"{summary['plannedCount']} injections: {outcomes}. "
         f"Mean recovery {recovery['mean']} s, worst {recovery['worst']} s. "

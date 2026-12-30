@@ -99,7 +99,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_combine(args: argparse.Namespace) -> int:
-    combined = combine_parts([json.loads(path.read_text(encoding="utf-8")) for path in args.summaries])
+    combined = combine_parts([json.loads(path.read_text(encoding="utf-8")) for path in args.summaries], args.claim)
     print(json.dumps(combined, indent=2))
     return combined["exitCode"]
 
@@ -120,6 +120,8 @@ def _build_parser() -> argparse.ArgumentParser:
         command.set_defaults(handler=handler)
     combine = commands.add_parser("combine", help="Judge the parts of one soak together.")
     combine.add_argument("summaries", type=Path, nargs="+")
+    combine.add_argument("--claim", action="append", default=[], metavar="FAULT",
+                         help="A fault the verdict is used to prove; the soak fails when no part proved it.")
     combine.set_defaults(handler=_cmd_combine)
     return parser
 

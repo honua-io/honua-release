@@ -169,9 +169,9 @@ FAULTS: dict[str, Fault] = {fault.fault_id: fault for fault in _FAULT_LIST}
 
 _NEEDS_FIS = "an experiment template and a wider fault role boundary"
 # Reported with every soak, so that a green one is not read as covering them.
+HARD_WORKER_DEATH = "hard_worker_death"
 NOT_COVERED: dict[str, str] = {
-    "a worker that dies without a shutdown, mid-job and mid-import":
-        "a gate-only server fault that ends the process at once while it imports; ECS always asks a task to stop first",
+    HARD_WORKER_DEATH: "a SIGKILL from AWS FIS, whose agent the qualification package has to run beside the server",
     "database reboot without a standby": _NEEDS_FIS,
     "real connection exhaustion": "a gate-only client inside the install's network",
     "real full storage": "a gate-only client that fills the database; today only its alarm is held",
