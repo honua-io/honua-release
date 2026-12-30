@@ -287,7 +287,7 @@ def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list
     """Run one step for a stack and return its problems, so that a failure does not keep the other stack alive."""
     try:
         return step() or []
-    except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead) as error:
+    except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead, RuntimeError) as error:
         return [f"{facts['name']} was not proven deleted: {error}"]
 
 
@@ -337,7 +337,8 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     first, so nothing can start one while the install is deleted.
     """
     recorded = Journal(config.journal_dir / "stacks.json").stacks
-    stacks = [{**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()]
+    by_role = {role: {**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()}
+    stacks = list(by_role.values())
     problems = []
     for facts in stacks:
         unlisted = attempt(facts, lambda facts=facts: find_stack(aws, facts))
@@ -347,7 +348,7 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
         problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
     for facts in (facts for facts in stacks if facts.get("id")):
         problems += attempt(facts, lambda facts=facts: leftovers(aws, facts))
-    return problems + log_group_problems(aws, stack_names(config)["install"])
+    return problems + attempt(by_role["install"], lambda: log_group_problems(aws, by_role["install"]["name"]))
 
 
 def collect_evidence(config: InstallConfig, aws: Any, out: Path) -> None:
