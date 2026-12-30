@@ -378,7 +378,7 @@ class OracleTests(unittest.TestCase):
         self.assertRegex(summary, r"did not answer within 30s of its first call after revocation \(no refusal surfaced")
 
     def test_identity_oracles(self):
-        minted = {"keyId": "k", "status": "active", "permissions": ["admin:write"], "secretWritten": True, "secretPrivate": True}
+        minted = {"keyId": "k", "status": "active", "permissions": ["agent", "admin:write"], "secretWritten": True, "secretPrivate": True}
         self.assertTrue(judge.oracle_key_minted(minted, FIXTURE)[0])
         self.assertFalse(judge.oracle_key_minted(dict(minted, secretPrivate=False), FIXTURE)[0])
         self.assertFalse(judge.oracle_key_minted(dict(minted, permissions=["admin:*"]), FIXTURE)[0])

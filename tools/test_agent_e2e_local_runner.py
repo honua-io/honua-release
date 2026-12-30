@@ -230,6 +230,8 @@ def serve(candidate):
                 if principal is None:
                     return self.reply(401, {'error': 'unauthorized'})
                 if path == '/mcp':
+                    if principal.get('kind') != 'agent':
+                        return self.reply(403, {'error': 'only an agent key opens /mcp'})
                     if 'id' not in body:
                         return self.reply(202)
                     try:
@@ -244,7 +246,7 @@ def serve(candidate):
                     number = len(candidate.keys) + 1
                     secret = f'secret-{number}-' + 'x' * 32
                     candidate.keys[secret] = {'id': f'key-{number}', 'revoked': False,
-                                              'permissions': body['permissions']}
+                                              'kind': body.get('kind'), 'permissions': body['permissions']}
                     return self.reply(201, {'data': {'apiKey': {'id': f'key-{number}'}, 'key': secret}})
                 if path.startswith('/api/v1/admin/api-keys/') and path.endswith('/revoke'):
                     key_id = path.split('/')[-2]
@@ -381,8 +383,8 @@ def test_full_loop_passes_on_correct_state_with_runner_owned_evidence(candidate,
     replay = records['p10-replay-query']
     first = receipt['sessions'][0]['actions'][0]
     assert replay['principal'] == 'controller' and replay['replayOf'] == f"occ:1:1:{first['digest']}"
-    # The model acted with its own agent credential; the controller replay used the admin key.
-    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'admin']
+    # The model acted with its own agent credential; the controller replayed with an agent key of its own.
+    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'key-3']
     # Custody: bootstrap minted the agent key, then was revoked; the probe is a recorded 401.
     assert receipt['custody']['agentMintedBy'] == 'bootstrap'
     assert receipt['custody']['postRevocationProbeStatus'] == 401
@@ -788,7 +790,7 @@ def test_finding3_created_roles_require_owner_and_post_seed_creation():
                       records, agent_principal='agent')
 
 
-def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate, tmp_path):
+def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate, tmp_path, monkeypatch):
     import os
     from agent_e2e_local_recorder import LoggedAction, action_bytes
     from agent_e2e_local_recorder import EvidenceVault
@@ -796,6 +798,9 @@ def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate,
     vault = EvidenceVault('corpus-test')
     recorder = ControllerRecorder(base_url=candidate.base_url, workdir=tmp_path, candidate_digest=DIGEST, vault=vault,
                                   attempt_id='corpus-test', principals={'controller': ('HONUA_ADMIN_PASSWORD', 'admin')})
+    candidate.keys['replay-agent-key'] = {'id': 'key-1', 'revoked': False, 'kind': 'agent', 'permissions': []}
+    monkeypatch.setenv('UNIT_REPLAY_AGENT_KEY', 'replay-agent-key')
+    recorder.mcp_credentials['controller'] = ('UNIT_REPLAY_AGENT_KEY', 'key-1')
     action = {'kind': 'tool_call', 'tool': 'honua_query_features',
               'arguments': {'serviceId': 'p10-shelters', 'layerId': 0, 'where': CORRECT_WHERE}}
     path = tmp_path / 'action-0001.json'
@@ -891,7 +896,7 @@ def test_pluggable_session_actions_are_recorded_by_the_runner_proxy(candidate, t
     assert [(a['kind'], a.get('tool'), a['status']) for a in actions] == [
         ('tool_call', 'honua_query_features', 'pass'), ('resource_read', None, 'fail')]
     # The proxy forwarded with the agent credential; the session never held it.
-    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'admin']
+    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'key-3']
     assert [a['status'] for a in receipt['assertions']] == ['pass', 'pass']
     runner.validate_receipt(receipt)
     with pytest.raises(ValueError, match='mix agent arms'):

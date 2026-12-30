@@ -125,14 +125,17 @@ def test_every_fixture_placeholder_has_a_seeded_value(monkeypatch):
     monkeypatch.setattr(seed, 'agent_preview', lambda admin, agent: dict.fromkeys(
         ('intentId', 'gpJobId', 'gpProposalId', 'gpJobVersion', 'artifactSha256', 'previewFingerprint'), '1'))
 
-    class Admin:
-        routes = []
+    class Caller:
+        def __init__(self):
+            self.routes = []
 
         def call(self, method, path, body=None, headers=None):
             self.routes.append(f'{method} {path}')
             return 200, b'{"id": "i1", "ownerId": "o1"}', {'Mcp-Session-Id': 'm1'}
-    world = seed.seed(Admin(), None)
+    admin, other_agent = Caller(), Caller()
+    world = seed.seed(admin, None, other_agent)
     named = set(re.findall(r'\$\{(\w+)\}', FIXTURES.read_text())) - {'uuid'}
     assert named <= set(world)
     assert 'gpProposalId' in world
-    assert Admin.routes == ['POST /ogc/styles', 'POST /api/v1/console/content', 'POST /mcp']
+    assert admin.routes == ['POST /ogc/styles', 'POST /api/v1/console/content']
+    assert other_agent.routes == ['POST /mcp']

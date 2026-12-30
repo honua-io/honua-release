@@ -63,13 +63,13 @@ DRIVER_CLIENTS = {
 }
 # The workflow principals the harness mints for the proposal steps: the proposer may publish, the
 # approver key may only approve and read proposals, and the agent key is the one the read-only MCP
-# sessions carry. The server treats a credential that was used on /mcp as an agent on every other
-# route too, so the operator key, which a person's REST writes use, never opens an MCP session.
+# sessions carry. /mcp accepts only a key with the agent grant, so the proposer and the agent hold it
+# and the operator key, which a person's REST writes use, never opens an MCP session.
 # The server refuses every API key approval, so the
 # approver key proves that refusal and reads the outcome; the approval itself is a person's Console
 # password session (e2e/harness/lib/human_approval.py). Keys travel in the driver's environment, never
 # in the plan.
-PRINCIPAL_GRANTS = {"proposer": ["admin:write"], "approver": ["admin:approve"],
+PRINCIPAL_GRANTS = {"proposer": ["agent", "admin:write"], "approver": ["admin:approve"],
                     "agent": ["agent", "admin:read", "admin:write", "read:*"]}
 BEARER_ISSUER = "https://sdk-regression.invalid"
 BEARER_AUDIENCE = "sdk-regression"

@@ -56,7 +56,7 @@ class CloudTargetDocumentTests(unittest.TestCase):
             self.assertEqual(target["replicaBaseUrl"], "https://cell.demo.honua.io")
             self.assertEqual(target["replicaTopology"]["id"], topology)
             self.assertEqual(target["principalSource"], "cell-admin-api")
-            self.assertEqual(set(target["principals"]), {"operator", "proposer", "approver", "viewer"})
+            self.assertEqual(set(target["principals"]), {"operator", "agent", "proposer", "approver", "viewer"})
             self.assertNotIn("compose", target)
             self.assertEqual(local_fixture.replica_topology(target)["id"], topology)
         # honua-release#203: aws-eks is a cloud kind; a stub or unknown cell still has none.
@@ -241,9 +241,9 @@ class CloudPrincipalTests(unittest.TestCase):
             self.assertIn(("PUT", "/api/v1/admin/roles/role-1/permissions", SECRETS["HONUA_CLOUD_JOURNEY_ADMIN"]),
                           peer.seen)
             self.assertTrue(all(key == SECRETS["HONUA_CLOUD_JOURNEY_ADMIN"] for _, _, key in peer.seen))
-            self.assertEqual(set(keys), {"operator", "proposer", "approver", "viewer"})
+            self.assertEqual(set(keys), {"operator", "agent", "proposer", "approver", "viewer"})
             self.assertNotIn("other-tenant", keys)
-            self.assertEqual(len(set(keys.values())), 4)
+            self.assertEqual(len(set(keys.values())), len(local_fixture.GRANTS))
             private = self.workdir / "private-principals.json"
             if os.name == "posix":
                 self.assertEqual(private.stat().st_mode & 0o777, 0o600)

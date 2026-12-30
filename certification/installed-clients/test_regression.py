@@ -1067,10 +1067,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("sdkreg_edits_clijs", sql)
         self.assertIn("(1, 'proposed-east', ST_SetSRID(ST_MakePoint(-104.0, 39.5), 4326))", sql)
         api = mock.Mock()
-        api.request.side_effect = lambda method, path, body: {"apiKey": {"id": f"id-{body['permissions'][0]}"}, "key": f"key-{body['name']}"}
+        api.request.side_effect = lambda method, path, body: {"apiKey": {"id": f"id-{body['permissions'][-1]}"}, "key": f"key-{body['name']}"}
         principals = regression.mint_principals(api, "t1")
         self.assertEqual({name: value["id"] for name, value in principals.items()},
-                         {"proposer": "id-admin:write", "approver": "id-admin:approve", "agent": "id-agent"})
+                         {"proposer": "id-admin:write", "approver": "id-admin:approve", "agent": "id-read:*"})
+        mcp_keys = [call.args[2]["permissions"] for call in api.request.call_args_list
+                    if call.args[2]["name"].endswith(("-proposer", "-agent"))]
+        self.assertEqual([("agent" in grants) for grants in mcp_keys], [True, True])
         api.request.side_effect = lambda method, path, body: {"apiKey": {"id": "x"}}
         with self.assertRaisesRegex(regression.RegressionError, "could not mint the proposer"):
             regression.mint_principals(api, "t2")
@@ -1081,6 +1084,10 @@ class WorkflowTests(unittest.TestCase):
         env = regression.driver_env({}, api_key="k", bearer="b", db_password="p", plan_path=Path("/tmp/plan.json"),
                                     principals=PRINCIPALS)
         self.assertEqual((env["SDKREG_PROPOSER_KEY"], env["SDKREG_APPROVER_KEY"]), ("secret-proposer", "secret-approver"))
+
+    def test_the_interop_identity_that_opens_an_mcp_session_is_an_agent_key(self):
+        interop = json.loads((HERE / "interop/fixture.v1.json").read_text())
+        self.assertIn("agent", interop["identity"]["permissions"])
 
     def test_no_mcp_session_carries_the_operator_key(self):
         for driver in ("drivers/mcp/driver.py", "drivers/cli/driver.py", "interop/orchestrator.py"):

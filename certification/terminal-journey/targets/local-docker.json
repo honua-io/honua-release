@@ -41,6 +41,7 @@
   },
   "principals": {
     "operator": "HONUA_JOURNEY_OPERATOR_KEY",
+    "agent": "HONUA_JOURNEY_AGENT_KEY",
     "proposer": "HONUA_JOURNEY_PROPOSER_KEY",
     "approver": "HONUA_JOURNEY_APPROVER_KEY",
     "viewer": "HONUA_JOURNEY_VIEWER_KEY",

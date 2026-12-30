@@ -9,6 +9,8 @@ import requests
 
 TIMEOUT_SECONDS = 120
 EDITING = ["Query", "Create", "Update", "Delete", "Editing"]
+# /mcp accepts only a key with the agent grant.
+AGENT_GRANTS = ["agent", "admin:read", "admin:write", "read:*"]
 OGC_CRS = "http://www.opengis.net/def/crs/EPSG/0/{}"
 
 

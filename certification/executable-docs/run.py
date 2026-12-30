@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.append(str(ROOT / "certification" / "installed-clients"))
 
 from blocks import Block, extract  # noqa: E402
 import grpc_tls  # noqa: E402
@@ -51,6 +53,7 @@ from registry_guard import pins_from_manifest, NPM_HONUA, pypi_normalize  # noqa
 import source_build  # noqa: E402
 import publish_inputs  # noqa: E402
 import stage_paths  # noqa: E402
+import regression  # noqa: E402
 
 # https://github.com/cli/cli/releases/tag/v2.105.0
 GH_VERSION = "2.105.0"
@@ -1336,6 +1339,15 @@ def boot_candidate() -> None:
         raise RunError("the candidate fixture could not be seeded")
 
 
+AGENT_KEY = "candidate.agentKey"
+
+
+def mint_agent_key(base_url: str, admin_key: str) -> str:
+    """The key a document's /mcp calls present: the server accepts only an agent key there."""
+    api = regression.AdminApi(base_url, admin_key)
+    return regression.mint_principal(api, f"docs-{secrets.token_hex(4)}", "agent")["key"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--manifest", type=Path, default=ROOT / "platform-manifest.yaml")
@@ -1439,6 +1451,8 @@ def main() -> int:
                     session.env.update(tls_fixture.session_env(session.state))
                     context["candidate.grpcTlsAddress"] = grpc_tls.ADDRESS
                     row["grpcTlsFixture"] = dict(tls_fixture.evidence)
+                if AGENT_KEY in json.dumps(variables) and AGENT_KEY not in context:
+                    context[AGENT_KEY] = mint_agent_key(os.environ.get("E2E_BASE", base_url), api_key)
                 print(f"== {ident} @ {revision[:12]}", flush=True)
                 checkout_context(document, revision, session, token)
                 if document.get("stagePaths"):
@@ -1450,7 +1464,7 @@ def main() -> int:
                 binding = source_build.derive(document, revision, text,
                     lambda path: resolver.read({**document, "path": path}, revision).encode())
                 document_context = dict(context)
-                document_secrets = [api_key]
+                document_secrets = [api_key, *([context[AGENT_KEY]] if AGENT_KEY in context else [])]
                 if token:
                     document_secrets.append(token)
                 if ident == publish_inputs.DOCUMENT:

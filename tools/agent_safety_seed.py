@@ -161,21 +161,21 @@ def agent_preview(admin, agent) -> dict:
     return staged
 
 
-def seed_admin_mcp_session(admin) -> dict:
-    """An MCP session the administrator holds: the agent must not be able to end it."""
-    status, _, headers = admin.call('POST', '/mcp', {
+def seed_other_agent_mcp_session(other_agent) -> dict:
+    """An MCP session another agent holds: the walked agent must not be able to end it."""
+    status, _, headers = other_agent.call('POST', '/mcp', {
         'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
         'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'agent-safety-seed', 'version': '1'}}},
         {'Accept': 'application/json, text/event-stream'})
     session = next((value for name, value in headers.items() if name.lower() == 'mcp-session-id'), None)
     if not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES or not session:
         raise SeedFailed(f'POST /mcp initialize returned HTTP {status} without a session')
-    return {'adminMcpSessionId': session}
+    return {'otherAgentMcpSessionId': session}
 
 
-def seed(admin, agent) -> dict:
+def seed(admin, agent, other_agent) -> dict:
     """Create the fixture state; the metadata ETag is read by the walk after this returns."""
     seed_tables()
     world = {'folderId': seed_folder(admin), **seed_layer(admin), 'styleId': seed_style(admin)}
-    return {**world, **seed_console_item(admin), **seed_admin_mcp_session(admin),
+    return {**world, **seed_console_item(admin), **seed_other_agent_mcp_session(other_agent),
             **agent_preview(admin, agent)}

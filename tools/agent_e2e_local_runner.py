@@ -1309,6 +1309,8 @@ class LocalRuntime:
     AGENT_ENV = 'HONUA_CORPUS_AGENT_KEY'
     BOOTSTRAP_ENV = 'HONUA_CORPUS_BOOTSTRAP_KEY'
     ADMIN_ENV = 'HONUA_ADMIN_PASSWORD'
+    CONTROLLER_AGENT_ENV = 'HONUA_CORPUS_CONTROLLER_AGENT_KEY'
+    CONTROLLER_AGENT_GRANTS = ['agent', 'admin:read', 'admin:write', 'read:*']
 
     def __init__(self, driver, *, model, release_id, root=ROOT, max_model_calls=40, max_actions=80,
                  max_tokens=1500000, signing_manifest_sha256=None, agent='bedrock-proxy'):
@@ -1565,9 +1567,10 @@ class LocalRuntime:
         stack.extra['recorder'] = recorder
         expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3 * 3600))
 
-        def mint(step, principal, name, grants):
+        def mint(step, principal, name, grants, kind='standard'):
             answer = recorder.json(step, 'POST', '/api/v1/admin/api-keys/',
-                                   {'name': name, 'permissions': grants, 'expiresAt': expires}, principal=principal)
+                                   {'name': name, 'kind': kind, 'permissions': grants, 'expiresAt': expires},
+                                   principal=principal)
             observation = answer['observation']
             if observation['httpStatus'] != 201:
                 return None, None, observation['httpStatus']
@@ -1583,17 +1586,25 @@ class LocalRuntime:
         customer_subject = 'customer-' + uuid.uuid4().hex if stack.extra.get('needsStudioIdentity') else None
         agent_name = f'{stack.compose_project}-agent' + (f'-{customer_subject}' if customer_subject else '')
         agent_id, agent_key, status = mint('runner-custody-mint-agent', 'bootstrap',
-                                           agent_name, permissions)
+                                           agent_name, permissions, 'agent')
         minted_by = 'bootstrap'
         if not agent_id:
             agent_id, agent_key, status = mint('runner-custody-mint-agent-controller', 'controller',
-                                               agent_name, permissions)
+                                               agent_name, permissions, 'agent')
             minted_by = 'controller'
         if not agent_id:
             raise RuntimeError('could not mint the case agent credential')
         self._secrets.append(agent_key)
         os.environ[self.AGENT_ENV] = agent_key
         recorder.principals['agent'] = (self.AGENT_ENV, agent_id)
+        controller_agent_id, controller_agent_key, _ = mint(
+            'runner-custody-mint-controller-agent', 'controller', f'{stack.compose_project}-controller-agent',
+            self.CONTROLLER_AGENT_GRANTS, 'agent')
+        if not controller_agent_id:
+            raise RuntimeError('could not mint the agent credential of the controller')
+        self._secrets.append(controller_agent_key)
+        os.environ[self.CONTROLLER_AGENT_ENV] = controller_agent_key
+        recorder.mcp_credentials['controller'] = (self.CONTROLLER_AGENT_ENV, controller_agent_id)
         revoke = recorder.json('runner-custody-revoke-bootstrap', 'POST',
                                f'/api/v1/admin/api-keys/{bootstrap_id}/revoke', principal='controller')
         probe = recorder.json('runner-custody-probe-bootstrap', 'GET', '/api/v1/admin/api-keys/',
@@ -1975,7 +1986,7 @@ class LocalRuntime:
                 raise RuntimeError('case Console cleanup failed') from console_error
         finally:
             self._console_identities.pop(stack.compose_project, None)
-            for name in (self.AGENT_ENV, self.BOOTSTRAP_ENV, 'HONUA_CORPUS_USER_BEARER'):
+            for name in (self.AGENT_ENV, self.CONTROLLER_AGENT_ENV, self.BOOTSTRAP_ENV, 'HONUA_CORPUS_USER_BEARER'):
                 os.environ.pop(name, None)
 
 

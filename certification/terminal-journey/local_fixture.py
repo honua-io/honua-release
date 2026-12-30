@@ -2,7 +2,7 @@
 
 Local Docker mints them against the isolated compose stack, which also injects an ephemeral
 JWT signing key for the second-tenant bearer. A cloud cell (`aws-ecs`, `aws-serverless`, `aws-eks`) mints
-the same four API keys through the cell's admin REST API with the cell's bootstrap credential and
+the same API keys through the cell's admin REST API with the cell's bootstrap credential and
 revokes them when the run ends. The opt-in cloud tenant profile instead signs the author and
 second-tenant bearers with the run-owned issuer delivered by the encrypted handoff; defaults
 continue to document the second tenant as unavailable.
@@ -10,6 +10,7 @@ continue to document the second tenant as unavailable.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -22,6 +23,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import discovery
 import probes
 from transport import ExecutionError, Transport
 
@@ -41,14 +43,15 @@ CANARY_AWS_CREDENTIALS = tuple("HONUA_CANARY_AWS_" + name for name in (
 
 ISSUER = "https://terminal-journey.invalid"
 AUDIENCE = "terminal-journey"
-# The operator publishes, styles and runs GP as a full admin. The proposer is the
-# Studio author and must NOT resolve to the `admin` role: an admin caller publishes
+# The operator is the person who connects, uploads and reads back as a full admin. The agent makes
+# the operator's tool calls: /mcp accepts only an agent's credential. The proposer is the
+# Studio author, also an agent, and must NOT resolve to the `admin` role: an admin caller publishes
 # immediately (StudioProposePublicationTool PublishImmediately) and stage 7 would never
 # observe a durable AwaitingApproval proposal. The approver is a separate principal
 # holding only `admin:approve`. The viewer is minted before the journey service exists, and the
 # candidate refuses a resource grant naming an absent service, so it reads every service.
-GRANTS = {"operator": ["admin:write"], "proposer": ["write:journey"], "approver": ["admin:approve"],
-          "viewer": ["read:*"]}
+GRANTS = {"operator": ["admin:write"], "agent": ["agent", "admin:write"],
+          "proposer": ["agent", "write:journey"], "approver": ["admin:approve"], "viewer": ["read:*"]}
 # API keys carry only server-stamped roles (ApiKeyAuthenticationHandler), and the server refuses
 # a stored role under any name it stamps (honua-server ReservedRoleNames), so an API key cannot
 # hold StudioDraft grants on a server that reserves them. Where the run signs its own author
@@ -277,7 +280,7 @@ def _tenant_token(signing_key, *, subject, tenant, role):
     now = int(time.time())
     body = encode({"alg": "HS256", "typ": "JWT"}) + b"." + encode({
         "iss": ISSUER, "aud": AUDIENCE, "sub": subject, "tenant_id": tenant,
-        "role": role, "scope": TENANT_TOKEN_SCOPE,
+        "role": role, "scope": TENANT_TOKEN_SCOPE, "client_type": "agent",
         "iat": now, "nbf": now, "exp": now + 300, "jti": secrets.token_hex(16)})
     signature = base64.urlsafe_b64encode(hmac.new(signing_key.encode(), body, hashlib.sha256).digest()).rstrip(b"=")
     return "Bearer " + (body + b"." + signature).decode()
@@ -285,6 +288,33 @@ def _tenant_token(signing_key, *, subject, tenant, role):
 
 def _other_tenant_token(signing_key):
     return _tenant_token(signing_key, subject="journey-other-tenant", tenant="journey-other", role="user")
+
+
+def _mint_key(transport, name, grants):
+    raw, _ = transport.http("POST", "/api/v1/admin/api-keys/", principal="bootstrap", expected=(201,), body={
+        "name": name, "permissions": grants,
+        "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
+    created = json.loads(raw)["data"]
+    key_id, key = created["apiKey"]["id"], created["key"]
+    if not isinstance(key_id, str) or not KEY_ID.match(key_id) or not isinstance(key, str) or not key:
+        raise ExecutionError("mint journey principals", "candidate returned no bounded key identity")
+    return key_id, key
+
+
+@contextlib.contextmanager
+def discovery_agent_key(target, base_url):
+    """An agent key for the setup discovery, which runs before the journey principals exist."""
+    transport = Transport(base_url, None, None, ".", {"bootstrap": _bootstrap(target)})
+    key_id, key = _mint_key(transport, "journey-setup-discovery-" + secrets.token_hex(4), GRANTS["agent"])
+    try:
+        yield key
+    finally:
+        # Best effort: the key expires within the hour, and its revocation must not replace the
+        # trace of the discovery it served.
+        trace = dict(discovery.TRACE)
+        with contextlib.suppress(ExecutionError):
+            transport.http("POST", f"/api/v1/admin/api-keys/{key_id}/revoke", principal="bootstrap", expected=(200,))
+        discovery.TRACE.update(trace)
 
 
 def credentials(target, workdir, base_url, *, mint=False, tenant_signing_key=None):
@@ -310,13 +340,7 @@ def credentials(target, workdir, base_url, *, mint=False, tenant_signing_key=Non
         for name, grants in GRANTS.items():
             if signed_author and name == "proposer":
                 continue
-            raw, _ = transport.http("POST", "/api/v1/admin/api-keys/", principal="bootstrap", expected=(201,), body={
-                "name": f"journey-{Path(workdir).name}-{name}", "permissions": grants,
-                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
-            created = json.loads(raw)["data"]
-            key_id, key = created["apiKey"]["id"], created["key"]
-            if not isinstance(key_id, str) or not KEY_ID.match(key_id) or not isinstance(key, str) or not key:
-                raise ExecutionError("mint journey principals", "candidate returned no bounded key identity")
+            key_id, key = _mint_key(transport, f"journey-{Path(workdir).name}-{name}", grants)
             private["keys"][name] = key
             # Retained so the run can revoke what it minted; an id is not key material.
             private.setdefault("keyIds", {})[name] = key_id

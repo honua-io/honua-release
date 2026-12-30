@@ -452,9 +452,14 @@ def session_affinity_note(instances: list[dict[str, Any]]) -> str:
               f"statelessly with the default view ({SESSION_AFFINITY_ISSUE})")
 
 
+def undiscovered_setup_view(error: str | None = None) -> dict[str, Any]:
+    return {"scope": "setup-discovery-only", "status": "fail", "qualification": False,
+            "http": {"status": "blocked"}, "proxy": {"status": "blocked"}, "tools": [],
+            **({"error": error} if error else {})}
+
+
 def capture_setup_view(proxy: Path | None, url: str, credential: str) -> dict[str, Any]:
-    receipt: dict[str, Any] = {"scope": "setup-discovery-only", "status": "fail", "qualification": False,
-        "http": {"status": "blocked"}, "proxy": {"status": "blocked"}, "tools": []}
+    receipt = undiscovered_setup_view()
     session = None
     try:
         session = HttpSession(url, credential)

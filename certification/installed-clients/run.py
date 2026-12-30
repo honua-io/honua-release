@@ -439,7 +439,7 @@ def _operator_api_key() -> str:
 
 @functools.cache
 def _agent_api_key(server: str) -> str:
-    """The key the MCP probes present. The operator key stays off /mcp, or the server treats it as an agent's."""
+    """The key the MCP probes present. /mcp accepts only an agent key, never the operator's."""
     regression = _regression()
     api = regression.AdminApi(server, _operator_api_key())
     return regression.mint_principal(api, f"probe-{secrets.token_hex(4)}", "agent")["key"]

@@ -1361,3 +1361,18 @@ def test_another_tools_html_comment_does_not_hide_the_file_cue():
     assert (block.intent, block.file) == ("file", "compose.yaml")
     plain = extract("Some prose.\n\n<!-- a comment -->\n```yaml\nservices: {}\n```\n", "markdown")[0]
     assert plain.intent != "file"
+
+
+def test_a_document_that_calls_mcp_presents_a_minted_agent_key(monkeypatch):
+    import run
+    minted = []
+
+    def request(self, method, path, body):
+        minted.append((self.api_key, body["permissions"]))
+        return {"key": "agent-key", "apiKey": {"id": "key-1"}}
+    monkeypatch.setattr(run.regression.AdminApi, "request", request)
+    assert run.mint_agent_key("http://localhost:8080", "admin-password") == "agent-key"
+    (admin_key, permissions), = minted
+    assert admin_key == "admin-password" and "agent" in permissions
+    variables = load_vars(HERE / "vars", "honua-server-docs-guides-connect-ai-agents-mcp")
+    assert variables["env"]["HONUA_API_KEY"]["value"] == "{" + run.AGENT_KEY + "}"

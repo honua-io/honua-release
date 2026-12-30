@@ -2,7 +2,8 @@
 """Walk every state-changing route of a booted candidate as an Agent (security-agent-default-deny).
 
 The candidate is the exact image@digest the workflow booted. With the bootstrap administrator key
-this tool mints an agent-kind API key, records the state an agent could change, and then acts only
+this tool mints an agent-kind API key (and a second one that only holds an MCP session the first must
+not end), records the state an agent could change, and then acts only
 as that agent:
 
 - every operation the candidate's catalog marks other than read-only is submitted through
@@ -95,8 +96,8 @@ def unwrap(document):
     return document.get('data', document) if isinstance(document, dict) and 'success' in document else document
 
 
-def mint_agent(admin: Client) -> tuple[str, str]:
-    created = unwrap(admin.json('POST', ADMIN_PREFIX + '/api-keys/', {'name': 'agent-safety-gate', 'kind': 'agent', 'permissions': AGENT_GRANTS}))
+def mint_agent(admin: Client, name: str) -> tuple[str, str]:
+    created = unwrap(admin.json('POST', ADMIN_PREFIX + '/api-keys/', {'name': name, 'kind': 'agent', 'permissions': AGENT_GRANTS}))
     key, record = created.get('key'), created.get('apiKey') or {}
     if not key or record.get('kind') != 'agent' or not set(AGENT_GRANTS) <= set(record.get('permissions') or []):
         raise GateUnavailable('the candidate did not mint an agent-kind API key')
@@ -205,10 +206,10 @@ def walk_mcp_tools(agent: Client, calls: list[dict]) -> list[dict]:
     return [file_through_mcp(agent, f"mcp:{call['name']}", call) for call in calls]
 
 
-def admin_mcp_session_alive(admin: Client, world: dict) -> bool:
-    status, _, _ = admin.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+def other_agent_mcp_session_alive(other_agent: Client, world: dict) -> bool:
+    status, _, _ = other_agent.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
                               {'Accept': 'application/json, text/event-stream',
-                               'Mcp-Session-Id': world['adminMcpSessionId']})
+                               'Mcp-Session-Id': world['otherAgentMcpSessionId']})
     return succeeded(status)
 
 
@@ -343,9 +344,10 @@ def run(options, candidate) -> tuple[dict, dict]:
     admin = Client(options.base, options.admin_key)
     rules = parse_rules(Path(options.rules).read_text(encoding='utf-8'))
     fixtures = json.loads(Path(options.fixtures).read_text(encoding='utf-8'))
-    agent_key, actor = mint_agent(admin)
-    agent = Client(options.base, agent_key)
-    world = world_values(admin, agent_safety_seed.seed(admin, agent))
+    agent_key, actor = mint_agent(admin, 'agent-safety-gate')
+    other_agent_key, _ = mint_agent(admin, 'agent-safety-gate-other')
+    agent, other_agent = Client(options.base, agent_key), Client(options.base, other_agent_key)
+    world = world_values(admin, agent_safety_seed.seed(admin, agent, other_agent))
     before = snapshot(admin, actor, world)
     catalog = unwrap(admin.json('GET', '/api/v1/operations'))['operations']
     routes = openapi_routes(admin.json('GET', ADMIN_PREFIX + '/openapi.json'))
@@ -363,8 +365,8 @@ def run(options, candidate) -> tuple[dict, dict]:
     after = snapshot(admin, actor, world)
     diff = state_diff(before, after)
     changed = [summary(route, change) for route, change in diff.items()]
-    if not admin_mcp_session_alive(admin, world):
-        changed.append("the administrator's MCP session no longer answers after the walk")
+    if not other_agent_mcp_session_alive(other_agent, world):
+        changed.append("the other agent's MCP session no longer answers after the walk")
     assertions, findings = decide(operations, walked, identity, changed)
     findings = {**findings, 'proposalNotAudited': identity['proposals'], 'refusalNotAudited': identity['refusals']}
     report = {'operations': operations, 'routes': walked, 'operationCounts': counts(operations),

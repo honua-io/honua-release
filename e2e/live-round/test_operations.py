@@ -65,22 +65,22 @@ def test_an_admin_csv_export_carries_every_row(stack, source_layer):
     assert len(list(csv.DictReader(io.StringIO(response.text)))) == POINT_COUNT
 
 
-def mcp_call(stack, tool: str, arguments: dict) -> dict:
+def mcp_call(stack, key: str, tool: str, arguments: dict) -> dict:
     headers = {"Accept": MCP_ACCEPT}
-    init = stack.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    init = stack.post("/mcp", key=key, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live-round", "version": "1"}}})
     session = init.headers.get("Mcp-Session-Id")
     if session:
         headers["Mcp-Session-Id"] = session
-    response = stack.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                                         "params": {"name": tool, "arguments": arguments}})
+    response = stack.post("/mcp", key=key, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                                                  "params": {"name": tool, "arguments": arguments}})
     text = response.text
     payload = text[text.index("{"):] if text.startswith(("event:", "data:")) else text
     return json.loads(payload.split("\n")[0])["result"]
 
 
-def test_mcp_counts_match_the_feature_service(stack, source_layer):
-    result = mcp_call(stack, "honua_query_features", {
+def test_mcp_counts_match_the_feature_service(stack, source_layer, agent_key):
+    result = mcp_call(stack, agent_key, "honua_query_features", {
         "serviceId": f"svc-publish-{source_layer.service}", "serviceLayerIndex": source_layer.index,
         "returnCountOnly": True})
     assert result.get("isError") is False

@@ -24,12 +24,17 @@ IMAGE = re.compile(r"ghcr\.io/honua-io/honua-server@sha256:[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+from agent_key import active_agent_key  # noqa: E402
 from digests import ascii_canonical_bytes, sha256_digest  # noqa: E402
 from release_rollback import atomic_write  # noqa: E402
 from image_platforms import registry_image_platform_digests, verify_image_platform_digests  # noqa: E402
 from mcp_result_view import FrameError, unframe_tool_result  # noqa: E402
 
-CREDENTIAL_ENVS = ("HONUA_ECS_QUAL_PROPOSER_KEY", "HONUA_ECS_QUAL_DATA_KEY")
+# /mcp accepts only an agent key and the deploy plan route refuses one, so the proposer and the
+# control reader are separate credentials.
+PROPOSER_ENV, CONTROL_ENV, DATA_ENV = ("HONUA_ECS_QUAL_PROPOSER_KEY", "HONUA_ECS_QUAL_CONTROL_KEY",
+                                       "HONUA_ECS_QUAL_DATA_KEY")
+CREDENTIAL_ENVS = (PROPOSER_ENV, CONTROL_ENV, DATA_ENV)
 
 
 class QualificationError(ValueError):
@@ -198,13 +203,11 @@ def aws(scope, *arguments):
     return json.loads(result.stdout)
 
 
-def proposer_binding(scope, control):
+def proposer_binding(scope, control, proposer_key):
     key_id = scope["proposerPrincipalId"].split(":")[-1]
-    envelope = control.request("/api/v1/admin/api-keys")
-    records = envelope.get("data", [])
-    matches = [record for record in records if record.get("id") == key_id and record.get("status") == "active" and
-               record.get("keyPrefix") and control.key.startswith(record["keyPrefix"])]
-    require(len(matches) == 1, "control credential does not match the reviewed stored proposer identity")
+    record = active_agent_key(control.request("/api/v1/admin/api-keys"), proposer_key)
+    require(record is not None and record.get("id") == key_id,
+            "proposer credential is not the reviewed stored agent key")
     effective = control.request(f"/api/v1/admin/api-keys/{key_id}/effective-permissions").get("data", {})
     require(effective.get("id") == key_id and effective.get("status") == "active" and effective.get("canAuthenticate") is True,
             "proposer credential is not currently active")
@@ -465,10 +468,12 @@ def main(argv=None):
     else:
         require(args.reviewed_scope_digest == binding, "exact root-reviewed scope digest required")
         require(all(os.getenv(name) for name in CREDENTIAL_ENVS), "required scoped transport credentials absent")
-        require(os.environ[CREDENTIAL_ENVS[0]] != os.environ[CREDENTIAL_ENVS[1]], "separate control and data credentials required")
-        control = Http(scope["controlOrigin"], os.environ[CREDENTIAL_ENVS[0]])
-        data = Http(scope["servingOrigin"], os.environ[CREDENTIAL_ENVS[1]])
-        proposer_binding(scope, control)
+        require(len({os.environ[name] for name in CREDENTIAL_ENVS}) == len(CREDENTIAL_ENVS),
+                "separate proposer, control and data credentials required")
+        proposer = Http(scope["controlOrigin"], os.environ[PROPOSER_ENV])
+        control = Http(scope["controlOrigin"], os.environ[CONTROL_ENV])
+        data = Http(scope["servingOrigin"], os.environ[DATA_ENV])
+        proposer_binding(scope, control, proposer.key)
         def evidence(name):
             value = json.loads((args.evidence / f"{name}.json").read_text())
             require(value.get("scopeDigest") == binding, "prior evidence belongs to another scope")
@@ -496,7 +501,7 @@ def main(argv=None):
             arguments = {"targetId": scope["deployTargetId"], "reason": f"Isolated version recovery qualification {scope['runId']}",
                          "idempotencyKey": f"{scope['runId']}:{args.command}:{binding[-24:]}"}
             arguments["toRevision" if recovery else "desiredRevision"] = scope[role]["taskDefinition"]
-            output = control.tool(tool, arguments)
+            output = proposer.tool(tool, arguments)
             require(output.get("requiresApproval") is True and output.get("proposalId") and not output.get("executionOperationId"), "canonical proposal bypassed human approval")
             require(re.fullmatch(r"[A-Za-z0-9_-]{1,200}", output["proposalId"]), "invalid canonical proposal reference")
             result = {**base, "status": "awaiting-human-inbox", "proposalId": output["proposalId"], "tool": tool, "provenance": provenance_receipts}

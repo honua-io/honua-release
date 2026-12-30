@@ -21,6 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "e2e"))
+from agent_key import active_agent_key  # noqa: E402
 from runner.update_rollback import Api, ProofError, checked, require
 
 SCHEMA = "honua.aws-native-gp-cancellation/v1"
@@ -426,6 +427,11 @@ class InstalledMcp:
         return value
 
 
+def require_agent_credential(api, credential):
+    require(active_agent_key(api.get("/api/v1/admin/api-keys"), credential) is not None,
+            "HONUA_GP_MCP_API_KEY is not an active agent key, the only kind /mcp accepts")
+
+
 def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.time, polls=60, late_seconds=15):
     require(config.get("cell") in ("aws-ecs/postgresql", "aws-serverless/postgresql") and 15 <= late_seconds <= 30,
             "required cell/late-window contract")
@@ -543,6 +549,7 @@ def main():
                 and plan["plan"]["steps"][0].get("processId") == "gdal.ogr2ogr", "reviewed filesystem-only native conversion required")
         key = os.environ.get("HONUA_GP_MCP_API_KEY", "")
         api = Api(config["endpoint"], key)
+        require_agent_credential(api, key)
         mcp = InstalledMcp(config["endpoint"], key)
         receipt = run_cell(config, AwsObserver(config), api, mcp, plan)
         receipt["configurationSha256"] = sha(config_bytes)
