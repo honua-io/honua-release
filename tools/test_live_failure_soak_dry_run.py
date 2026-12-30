@@ -16,7 +16,7 @@ from tools.live_failure_suite.soak.candidate_runs import DRY_RUN_TITLE, INSTALL_
 from tools.live_failure_suite.soak.combined import ImageVerdict, Question
 from tools.live_failure_suite.soak.dry_run import PLAN_FILE, STOP_STEP, plan_reader, problems_of_dry_run
 from tools.live_failure_suite.soak.plan import SoakRequest, draw_plan
-from tools.test_live_failure_soak_candidate_runs import DIGEST, IMAGE, RAN, FakeGitHub
+from tools.test_live_failure_soak_candidate_runs import DIGEST, IMAGE, FakeGitHub
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
 STOPPED = [(STOP_STEP, "failure"), (INSTALL_STEP, "skipped"), (SOAK_STEP, "skipped")]
@@ -82,10 +82,10 @@ def test_a_report_that_a_soak_could_not_use_is_named(dry_run, plans, problem):
 
 
 @pytest.mark.parametrize("facts", [
-    {"steps": []}, {"steps": [("Set up job", "success")]}, {"steps": STOPPED[:2]}, {"steps": RAN},
+    {"steps": []}, {"steps": [("Set up job", "success")]}, {"steps": STOPPED[:2]},
     {"steps": [], "status": "in_progress", "conclusion": None}, {"steps": STOPPED, "status": "in_progress"}])
 @pytest.mark.parametrize("image", [IMAGE, ServerImage(DIGEST, "2" * 40)])
-def test_no_dry_run_is_ever_an_attempt_of_any_server_however_it_ended(facts, image):
+def test_a_dry_run_is_no_attempt_of_any_server_however_it_ended(facts, image):
     subject = DryRun()
     subject.add_part(RUN, 1, image=image, **facts)
     found = subject.found()
@@ -93,12 +93,18 @@ def test_no_dry_run_is_ever_an_attempt_of_any_server_however_it_ended(facts, ima
     assert [item.part for item in found.not_counted] == ([1] if image == IMAGE else [])
 
 
-def test_a_part_that_did_not_stop_or_was_counted_is_named(dry_run):
+def test_a_part_whose_runner_was_lost_is_named(dry_run):
     dry_run.jobs[RUN].pop()
-    dry_run.add_part(RUN, 2, steps=RAN)
+    dry_run.add_part(RUN, 2, steps=[])
     assert "part 2 did not end where a dry run stops: it is part of a dry run, but" in dry_run.problems()
-    counted = {**dry_run.verdict(), "attempts": [{"runId": RUN, "attempt": "202-1"}]}
-    assert "the verdict counts the dry run as a soak: 202-1" in problems_of_dry_run(counted, dry_run.plans.get)
+
+
+@pytest.mark.parametrize("ended", ["success", "failure", "cancelled"])
+def test_the_title_of_a_dry_run_hides_no_part_that_began_its_install(dry_run, ended):
+    dry_run.jobs[RUN].pop()
+    dry_run.add_part(RUN, 2, steps=[(INSTALL_STEP, ended), (SOAK_STEP, "skipped")])
+    assert [item.token for item in dry_run.found().attempts] == ["202-1"]
+    assert "the verdict counts the dry run as a soak: 202-1" in dry_run.problems()
 
 
 def test_a_part_that_ended_elsewhere_and_a_run_without_parts_are_named(dry_run):
