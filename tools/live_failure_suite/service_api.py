@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
+import threading
 from typing import Any, Callable
 
 NO_ANSWER = 0
@@ -117,4 +118,13 @@ def _unread_sources(answer: dict[str, Any]) -> list[str]:
 
 def http_sender() -> Callable[..., Any]:
     import requests
-    return requests.Session().request
+    local = threading.local()
+
+    def send(method: str, url: str, **options: Any) -> Any:
+        session = getattr(local, "session", None)
+        if session is None:
+            session = requests.Session()
+            local.session = session
+        return session.request(method, url, **options)
+
+    return send

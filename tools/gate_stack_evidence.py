@@ -7,6 +7,7 @@ from http import HTTPStatus
 import json
 from pathlib import Path
 import re
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -141,6 +142,7 @@ class AnswerLog:
     path: Path | None = None
     answers: list[dict[str, Any]] = field(default_factory=list)
     total: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._write()
@@ -155,9 +157,10 @@ class AnswerLog:
         self._add({'step': step, 'status': 0, 'error': type(error).__name__})
 
     def _add(self, answer: dict[str, Any]) -> None:
-        self.total += 1
-        self.answers = [*self.answers, answer][-ANSWER_LIMIT:]
-        self._write()
+        with self._lock:
+            self.total += 1
+            self.answers = [*self.answers, answer][-ANSWER_LIMIT:]
+            self._write()
 
     def _write(self) -> None:
         if self.path is not None:

@@ -284,6 +284,32 @@
       "startedAt": "2026-12-22T00:55:10Z",
       "stackName": "honua-gate-7",
       "endedAt": "2026-12-22T01:02:16Z"
+    },
+    {
+      "caseId": "mixed_load_rolling_update",
+      "causeEvidence": [{"shows": "no entry", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no alarm", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
+      "executed": true,
+      "recoverySeconds": 180.0,
+      "dataProbe": {
+        "probeId": "probe-load-001",
+        "expectedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "observedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "writtenAt": "2026-12-22T01:05:00Z",
+        "verifiedAt": "2026-12-22T01:08:26Z",
+        "lastAcknowledgedAt": "2026-12-22T01:06:40Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": [],
+      "extraChecks": {
+        "scaled_out_under_load": {"executed": true, "passed": true, "detail": "desired tasks scaled from 1 to 2"},
+        "rolling_update_under_load": {"executed": true, "passed": true, "detail": "rolling update completed under 240 mixed requests"},
+        "scaled_in_after_load": {"executed": true, "passed": true, "detail": "service scaled in to 1 of 1 tasks (baseline 1)"},
+        "load_error_rate_bounded": {"executed": true, "passed": true, "detail": "0 of 4000 mixed requests failed (0.000% <= 0.100%); update window: 0 of 1800 failed (0.000% <= 0.100%); scale-in window: 0 of 1500 failed (0.000% <= 0.100%); 50 sampled load writes verified, 0 lost; 0 of 40 probe writes failed"},
+        "database_connections_healthy": {"executed": true, "passed": true, "detail": "database connections stayed within threshold and database stayed available"}
+      },
+      "startedAt": "2026-12-22T01:05:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T01:08:26Z"
     }
   ]
 }

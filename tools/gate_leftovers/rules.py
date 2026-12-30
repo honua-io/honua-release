@@ -116,21 +116,58 @@ class Judge:
 
     def _owner_refusal(self, owner: Recorded, kind: str) -> str:
         summary = owner.stack
+        reason = self._stack_identity_refusal(summary)
+        if reason:
+            return reason
+        expected = DELETED if kind in KINDS_OF_DELETED_SOURCES else KEPT
+        if owner.logical_id == TEMPLATE_BUCKET or owner.status != expected:
+            return 'the record of its stack does not show a leftover'
+        lineage = self._owner_lineage(summary)
+        if lineage is None:
+            return 'the parent of its stack is not deleted'
+        for stack in lineage:
+            reason = self._stack_summary_refusal(stack)
+            if reason:
+                return reason
+        for stack in lineage:
+            reason = self._described_owner_refusal(stack['StackId'])
+            if reason:
+                return reason
+        return ''
+
+    def _owner_lineage(self, summary: dict) -> list[dict] | None:
+        lineage = [summary]
+        seen = {summary['StackId']}
+        pending = [summary[key] for key in ('ParentId', 'RootId') if key in summary]
+        while pending:
+            ancestor_id = pending.pop(0)
+            if ancestor_id in seen:
+                continue
+            seen.add(ancestor_id)
+            ancestor = self._account.deleted_stacks.get(ancestor_id)
+            if ancestor is None:
+                return None
+            lineage.append(ancestor)
+            pending.extend(ancestor[key] for key in ('ParentId', 'RootId') if key in ancestor)
+        return lineage
+
+    def _stack_identity_refusal(self, summary: dict) -> str:
         name = summary['StackName']
         if not name.startswith(GATE_PREFIX):
             return 'a stack without the gate prefix made it'
         if name in self._protected.entries or summary['StackId'] in self._protected.entries:
             return 'its stack is protected'
-        expected = DELETED if kind in KINDS_OF_DELETED_SOURCES else KEPT
-        if owner.logical_id == TEMPLATE_BUCKET or owner.status != expected:
-            return 'the record of its stack does not show a leftover'
-        if summary.get('RootId', summary['StackId']) not in self._account.deleted_stacks:
-            return 'the parent of its stack is not deleted'
-        if any(stack['StackName'] == name for stack in self._account.live_stacks):
+        return ''
+
+    def _stack_summary_refusal(self, summary: dict) -> str:
+        reason = self._stack_identity_refusal(summary)
+        if reason:
+            return reason
+        if any(stack['StackName'] == summary['StackName'] for stack in self._account.live_stacks):
             return 'a live stack has the name of its stack'
         if self._account.now - dt.datetime.fromisoformat(summary['DeletionTime']) < MINIMUM_AGE:
             return 'its stack was deleted less than 7 days ago'
-        return self._described_owner_refusal(summary['StackId'])
+        return ''
 
     def _described_owner_refusal(self, stack_id: str) -> str:
         stack = self._account.deleted_stack(stack_id)

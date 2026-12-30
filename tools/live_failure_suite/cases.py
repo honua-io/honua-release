@@ -13,6 +13,7 @@ from .models import (
     GATE_TAG_VALUE,
     HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
     STACK_VARIANT_TAG_KEY,
+    STANDARD_VARIANT_TAG_VALUE,
     SELF_CHECK_RULE,
     WATCHDOG_RECOVERED_TITLE,
     WATCHDOG_RULE,
@@ -25,15 +26,9 @@ from .models import (
     StackVariant,
 )
 
-TAG_SCOPE = {
-    GATE_TAG_KEY: GATE_TAG_VALUE,
-    CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
-}
-
-HA_TAG_SCOPE = {
-    **TAG_SCOPE,
-    STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
-}
+TAG_SCOPE = {GATE_TAG_KEY: GATE_TAG_VALUE, CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE}
+HA_TAG_SCOPE = {**TAG_SCOPE, STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE}
+STANDARD_TAG_SCOPE = {**TAG_SCOPE, STACK_VARIANT_TAG_KEY: STANDARD_VARIANT_TAG_VALUE}
 
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
@@ -322,7 +317,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             extra_assertions=("rollback_completed", "prior_version_restored"),
         ),
     ),
-    # Last, because it leaves the watchdog notifying only.
+    # After the failure cases, because it leaves the watchdog notifying only.
     CaseSpec(
         case_id="upgrade_good_config",
         title="Non-schema good config update completes cleanly",
@@ -344,13 +339,47 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             extra_assertions=("stayed_available", "target_config_active"),
         ),
     ),
+    CaseSpec(
+        case_id="mixed_load_rolling_update",
+        title="Mixed traffic scales out, completes a rolling update under load, and scales back in",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.PASS,
+        required_stack_variant=StackVariant.STANDARD,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=STANDARD_TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "rolling_load_config",
+                        "requiredStackVariant": StackVariant.STANDARD.value, "concurrency": 8,
+                        "readsPerWrite": 9, "requestsPerTargetPerMinute": 1200,
+                        "scaleInRequestsPerTargetPerMinute": 300, "maxErrorRate": 0.001},
+            description=(
+                "Drive bounded concurrent read/write traffic to trigger scale-out, execute a rolling update under "
+                "load, and wait for scale-in under reduced traffic while verifying error-rate, database-connection, "
+                "and recovery bounds."
+            ),
+        ),
+        pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["mixed_load_rolling_update"],
+            max_recovery_seconds=720.0,
+            limit_is_provisional=True,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind=None,
+            extra_assertions=("scaled_out_under_load", "rolling_update_under_load", "scaled_in_after_load",
+                              "load_error_rate_bounded", "database_connections_healthy"),
+        ),
+    ),
 )
 
 CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 
 FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
 BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
-UPGRADE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.UPGRADE)
+LOAD_CASES = ("mixed_load_rolling_update",)
+UPGRADE_CASES = tuple(
+    spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.UPGRADE and spec.case_id not in LOAD_CASES
+)
 CORE_CASES = (
     "ecs_task_kill",
     "database_failover",
@@ -366,6 +395,7 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "failure": FAILURE_CASES,
     "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
+    "load": LOAD_CASES,
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
 }

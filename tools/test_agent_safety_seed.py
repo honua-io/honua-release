@@ -59,7 +59,7 @@ def test_an_agent_gp_plan_parked_for_approval_runs_after_one_human_approval(monk
     monkeypatch.setattr(seed.human_approval, 'approve_in_child',
                         lambda base, pid, password, options: approvals.append((base, pid, password, options.cafile))
                         or {'result': 'approved'})
-    assert seed.agent_gp_job(admin, agent) == 'gp-1'
+    assert seed.agent_gp_job(admin, agent) == {'gpJobId': 'gp-1', 'gpProposalId': proposal}
     assert approvals == [('https://localhost:8444', proposal, 'admin-key', '/tls/tls.crt')]
     assert agent.calls[1][1].endswith('/jobs/gp-1?f=json')
 
@@ -72,13 +72,58 @@ def test_an_agent_gp_plan_cannot_be_approved_without_https(monkeypatch):
         seed.agent_gp_job(Fake(), agent)
 
 
+def test_an_agent_gp_job_started_without_a_proposal_fails_seed():
+    agent = Fake((200, {'jobId': 'gp-1'}), (200, {'jobStatus': 'esriJobSucceeded'}))
+    with pytest.raises(seed.SeedFailed, match='without approval'):
+        seed.agent_gp_job(Fake(), agent)
+    assert len(agent.calls) == 1
+
+
+def test_an_agent_gp_job_with_both_job_id_and_proposal_fails_seed(monkeypatch):
+    proposal = 'proposal-' + 'd' * 32
+    agent = Fake((200, {'jobId': 'gp-1', 'error': {'details': [f'proposalId: {proposal}']}}))
+    monkeypatch.setattr(seed, 'approve_agent_plan', lambda admin, pid: pytest.fail('must not approve already-started job'))
+    with pytest.raises(seed.SeedFailed, match='without approval'):
+        seed.agent_gp_job(Fake(), agent)
+    assert len(agent.calls) == 1
+
+
+def test_an_agent_gp_submission_without_job_or_proposal_fails_seed():
+    agent = Fake((403, {'error': {'code': 403, 'message': 'Forbidden'}}))
+    with pytest.raises(seed.SeedFailed, match='no proposal'):
+        seed.agent_gp_job(Fake(), agent)
+
+
+def test_agent_preview_records_the_approved_gp_proposal_id(monkeypatch):
+    proposal = 'proposal-' + 'e' * 32
+    refusal = {'jobId': None, 'error': {'code': 403, 'details': [f'proposalId: {proposal}']}}
+    agent = Fake(
+        (200, refusal),
+        (200, {'jobStatus': 'esriJobSucceeded'}),
+        (200, {'result': {'details': {'previewFingerprint': 'fp-1'}}}),
+    )
+    admin = Fake((200, {'proposalId': proposal, 'status': 'Submitted', 'executionOperationId': 'gp-2'}))
+    admin.key = 'admin-key'
+    monkeypatch.setenv('E2E_HTTPS_BASE', 'https://localhost:8444')
+    monkeypatch.setenv('E2E_TLS_DIR', '/tls')
+    monkeypatch.setattr(seed.human_approval, 'approve_in_child', lambda *args: {'result': 'approved'})
+    monkeypatch.setattr(seed, 'sql', lambda statement: '3|deadbeef')
+
+    staged = seed.agent_preview(admin, agent)
+    assert staged['gpJobId'] == 'gp-2'
+    assert staged['gpProposalId'] == proposal
+    assert staged['gpJobVersion'] == '3'
+    assert staged['artifactSha256'] == 'deadbeef'
+    assert staged['previewFingerprint'] == 'fp-1'
+
+
 def test_every_fixture_placeholder_has_a_seeded_value(monkeypatch):
     monkeypatch.setattr(seed, 'sql', lambda statement: 'svc')
     monkeypatch.setattr(seed, 'seed_folder', lambda admin: 'f1')
     monkeypatch.setattr(seed, 'seed_layer', lambda admin: dict.fromkeys(
         ('connectionId', 'serviceName', 'serviceLayerIndex', 'storageLayerId', 'serviceId', 'table', 'publishTable'), '1'))
     monkeypatch.setattr(seed, 'agent_preview', lambda admin, agent: dict.fromkeys(
-        ('intentId', 'gpJobId', 'gpJobVersion', 'artifactSha256', 'previewFingerprint'), '1'))
+        ('intentId', 'gpJobId', 'gpProposalId', 'gpJobVersion', 'artifactSha256', 'previewFingerprint'), '1'))
 
     class Admin:
         routes = []
@@ -89,4 +134,5 @@ def test_every_fixture_placeholder_has_a_seeded_value(monkeypatch):
     world = seed.seed(Admin(), None)
     named = set(re.findall(r'\$\{(\w+)\}', FIXTURES.read_text())) - {'uuid'}
     assert named <= set(world)
+    assert 'gpProposalId' in world
     assert Admin.routes == ['POST /ogc/styles', 'POST /api/v1/console/content', 'POST /mcp']

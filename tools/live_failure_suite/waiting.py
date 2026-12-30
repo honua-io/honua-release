@@ -27,6 +27,7 @@ class Clock:
     monotonic: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     utc_now: Callable[[], dt.datetime] = field(default=lambda: dt.datetime.now(dt.timezone.utc))
+    subscribe: Callable[[Callable[[], None]], Callable[[], None]] | None = None
 
     def moment(self) -> Moment:
         return Moment(self.utc_now().isoformat(timespec="microseconds"), self.monotonic())
