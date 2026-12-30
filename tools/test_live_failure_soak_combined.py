@@ -35,13 +35,12 @@ RED = {"overall": "fail", "exitCode": 1, "reasons": [REFUSED], "rigReasons": [RE
 
 
 def attempt(part: int, run_id: int = 20, number: int = 1, **facts) -> PartAttempt:
-    commit = "c2" if run_id == 20 else "c1"
-    empty = SoakRun(SoakPlan(SoakRequest(1, 120, HA, part), (), 2, commit, "code")).summary()
+    empty = SoakRun(SoakPlan(SoakRequest(1, 120, HA, part), (), 2, "c1", "code")).summary()
     token = f"{install_id(run_id, part)}-{number}"
     summary = {**empty, "reasons": [], "injections": OF_PART.get(part, []), "overall": "incomplete",
                "exitCode": 2, "ledger": {"acknowledgedWrites": 9}, "runToken": token, "serverDigest": DIGEST,
                "stackName": f"honua-gate-{install_id(run_id, part)}", "teardown": DELETED, **facts}
-    return PartAttempt(run_id, commit, part, number, IMAGE, True, (), summary)
+    return PartAttempt(run_id, "c1", part, number, IMAGE, True, (), summary)
 
 
 GOOD = [attempt(1), attempt(2)]
@@ -129,6 +128,11 @@ def test_only_the_same_part_of_the_same_soak_repeats_a_red_attempt(name):
     assert "run 20 has no good part 1 with the same" in why_not(verdict_on(other_kind, *GOOD, **excusing("1001-1")))
     assert "run 20 has no good part 1 with the same" in why_not(
         verdict_on(attempt(1, 10, **RED), GOOD[1], **excusing("1001-1")))
+
+
+def test_a_repeat_with_other_code_of_the_suite_is_no_repeat():
+    other_code = replace(attempt(1, 10, **{**RED, "commit": "c0"}), commit="c0")
+    assert "run 20 has no good part 1 with the same" in why_not(verdict_on(other_code, *GOOD, **excusing("1001-1")))
 
 
 def test_a_red_attempt_is_not_its_own_repetition():

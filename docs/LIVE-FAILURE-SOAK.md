@@ -70,18 +70,21 @@ own count, or when a part of the run ran again although an attempt of it was goo
 A run or a part that, by GitHub's record of its steps, never began to create its install tested nothing. It does not
 count, but the verdict lists each one with its reason and who started it.
 
-**The only excuse.** A red attempt is excused only when AWS refused a call that the suite made itself, while it created the
-install or during the soak. The verdict accepts it when all of these hold:
+**The only excuse.** A red attempt is excused only when AWS refused a call that the suite made itself, while nothing was
+under test: as it created the install, or before a fault had started. The verdict accepts it when all of these hold:
 
 - the attempt's record names the call, its code and its time, and its `rigReasons` explain word for word all that went
-  wrong; a finding about the server, before the refused call or after it, keeps the attempt red;
+  wrong; a finding about the server at any time keeps the attempt red;
 - its install was proven to be deleted;
-- the proving run has a good attempt of the same part with the same seed, minutes, variant and catalogue;
+- the proving run has a good attempt of the same part with the same seed, minutes, variant, catalogue and suite commit;
 - no other attempt of that part is excused, in all runs together.
 
-A refused call of anyone else excuses nothing: neither one of the server nor one of the installer's update script. A case
-that a refused call broke off after its limit was over is late, and an inbox entry that such a case had not judged yet
-counts as a finding, also when it was the expected one.
+A refused call of anyone else excuses nothing: neither one of the server nor one of the installer's update script, nor one
+by a resource or endpoint policy, which the install brings itself.
+
+**After its fault has started, nothing excuses a case.** Whatever breaks it off, it keeps every measurement made so far,
+judges the inbox entries it has seen, makes each check that can still be made, and counts as not recovered if no recovery
+was measured. Times count from the fault. A start that AWS refused put nothing under test.
 
 **Everything else stays with the server commit**: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry
 or a wording the catalogue does not expect, load that stood still, time that ran out, an install that could not be

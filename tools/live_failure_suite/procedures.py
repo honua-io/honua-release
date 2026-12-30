@@ -78,6 +78,10 @@ class Procedure:
     def checks(self) -> dict[str, dict[str, Any]]:
         return {}
 
+    def check_groups(self) -> list[Callable[[], dict[str, dict[str, Any]]]]:
+        """Checks that are made on their own, so that one that cannot be made takes no other with it."""
+        return [self.checks]
+
     def inconclusive(self) -> str:
         """Why the fault proved nothing, although it happened; empty when it did what the case needs."""
         return ""
@@ -118,8 +122,8 @@ class ExperimentProcedure(Procedure):
             raise ExperimentFailed("the experiment was not prepared")
         self.experiments.require_quiet_alarms(self.prepared)
         self.note_state_before_fault()
-        self.session.mark_fault()
-        self.experiments.start(self.prepared, self.spec, self.context)
+        prepared = self.prepared
+        self.session.start_fault(lambda: self.experiments.start(prepared, self.spec, self.context))
 
     def note_state_before_fault(self) -> None:
         """Read whatever the case later compares with, as late as possible."""
@@ -273,8 +277,7 @@ class ChangeSetProcedure(Procedure):
         return notes
 
     def inject(self) -> None:
-        self.session.mark_fault()
-        self.changes.execute(self.update)
+        self.session.start_fault(lambda: self.changes.execute(self.update))
 
     def released_task(self) -> str:
         """The task definition this update released, or an empty string when none reached ECS."""

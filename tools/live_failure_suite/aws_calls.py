@@ -13,10 +13,16 @@ from .waiting import Clock
 READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
 REFUSAL_FILE = "refused-call.json"
+# The install brings its own key and resource policies, so a refusal by one of them is not the suite's fault.
+POLICIES_OF_AN_INSTALL = ("resource-based policy", "VPC endpoint policy")
 INSTALLER_UPDATE_SCRIPT = "the installer's update script"
 
 AwsCall = Callable[..., dict[str, Any]]
 Result = TypeVar("Result")
+
+
+def is_refusal(error: Exception) -> bool:
+    return isinstance(error, AwsCommandError) and error.error_code in REFUSAL_CODES
 
 
 @dataclass(frozen=True)
@@ -30,8 +36,9 @@ class RefusedCall:
 
     @property
     def is_own(self) -> bool:
-        """Whether the suite made the call itself, with its own role. A script of the installer makes its own calls."""
-        return self.called != INSTALLER_UPDATE_SCRIPT
+        """Whether the suite made the call itself and its own role was refused, by nothing the product brought."""
+        return self.called != INSTALLER_UPDATE_SCRIPT and not any(
+            policy in self.error for policy in POLICIES_OF_AN_INSTALL)
 
     @property
     def record(self) -> dict[str, str]:
@@ -65,7 +72,7 @@ class RecordedAws:
         try:
             return call()
         except AwsCommandError as error:
-            if error.error_code in REFUSAL_CODES:
+            if is_refusal(error):
                 refusal = error.refusal or Refusal(called)
                 self.refusals.append((called, refusal))
                 said = f"{type(error).__name__}: {error}"

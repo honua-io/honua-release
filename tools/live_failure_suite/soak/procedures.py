@@ -37,8 +37,10 @@ class TasksStopped(Procedure):
 
     def inject(self) -> None:
         self.select_tasks()
-        self.session.mark_fault()
-        self.stop_tasks()
+        first, *others = sorted(self.stopped)
+        self.session.start_fault(lambda: self._stop(first))
+        for task in others:
+            self._stop(task)
 
     def select_tasks(self) -> None:
         self.prior = frozenset(self.harness.stack.running_task_arns())
@@ -48,8 +50,11 @@ class TasksStopped(Procedure):
 
     def stop_tasks(self) -> None:
         for task in sorted(self.stopped):
-            self.harness.aws("ecs", "stop-task", "--cluster", self.harness.stack.installation.resources["Cluster"],
-                             "--task", task, "--reason", STOP_REASON)
+            self._stop(task)
+
+    def _stop(self, task: str) -> None:
+        self.harness.aws("ecs", "stop-task", "--cluster", self.harness.stack.installation.resources["Cluster"],
+                         "--task", task, "--reason", STOP_REASON)
 
     def confirm_fault(self) -> None:
         self.session.watch_until(self._are_gone, (TASKS_STOPPED_LIMIT_SECONDS, "the stopped tasks to be gone"))
@@ -80,8 +85,8 @@ class DatabaseStopped(Procedure):
     minimum_seconds: ClassVar[float] = 3600.0
 
     def inject(self) -> None:
-        self.session.mark_fault()
-        self.harness.aws("rds", "stop-db-instance", "--db-instance-identifier", self._database)
+        self.session.start_fault(lambda: self.harness.aws(
+            "rds", "stop-db-instance", "--db-instance-identifier", self._database))
 
     def confirm_fault(self) -> None:
         self.session.watch_until(lambda: self._status() not in ("available", "stopping"),
@@ -176,8 +181,8 @@ class OverlappingFaults(Procedure):
     def gather_evidence(self) -> None:
         self.primary.gather_evidence()
 
-    def checks(self) -> dict[str, dict[str, Any]]:
-        return {**self.primary.checks(), **self.second.checks()}
+    def check_groups(self) -> list[Callable[[], dict[str, dict[str, Any]]]]:
+        return [self.primary.checks, self.second.checks]
 
     def inconclusive(self) -> str:
         return self.primary.inconclusive()

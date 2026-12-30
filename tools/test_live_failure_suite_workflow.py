@@ -252,7 +252,7 @@ def test_the_deletion_is_part_of_the_record_that_the_soak_is_judged_by():
     assert steps[names.index(CHECK_STEP)]["if"] == "always() && inputs.case_set == 'soak'"
 
 
-def test_a_verdict_only_reads_all_of_history_and_never_displaces_a_waiting_soak():
+def test_a_verdict_only_reads_and_never_displaces_a_waiting_soak():
     _, doc = _load_workflow()
     verdict, suite = doc["jobs"]["soak-verdict"], doc["jobs"]["live-failure-suite"]
     assert verdict["permissions"] == {"actions": "read", "contents": "read"} and "environment" not in verdict
@@ -264,7 +264,7 @@ def test_a_verdict_only_reads_all_of_history_and_never_displaces_a_waiting_soak(
     assert "inputs.case_set == 'soak-verdict' && 'soak-verdict'" in doc["concurrency"]["group"]
     [judge] = [step for step in verdict["steps"] if "soak/command.py combine" in str(step.get("run", ""))]
     assert "pipefail" in judge["run"] and "${{" not in judge["run"]
-    assert verdict["steps"][0]["with"]["fetch-depth"] == 0
+    assert "fetch-depth" not in verdict["steps"][0]["with"]
     for name in ("claims", "rig_faults", "explanations"):
         assert judge["env"][f"SOAK_{name.upper()}"] == f"${{{{ inputs.soak_{name} }}}}"
         assert f'--{name.replace("_", "-")} "$SOAK_{name.upper()}"' in judge["run"]

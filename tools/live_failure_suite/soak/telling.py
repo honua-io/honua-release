@@ -91,8 +91,7 @@ class AlarmHeld(ToldFault):
     It proves the telling, not the condition."""
 
     def inject(self) -> None:
-        self.session.mark_fault()
-        self._set_state("ALARM")
+        self.session.start_fault(lambda: self._set_state("ALARM"))
 
     def confirm_fault(self) -> None:
         """The alarm's next evaluation would clear it, so it is raised again until the entry is there."""

@@ -48,6 +48,8 @@ class InjectionVerdict:
     # From the case's own end until requests and alarms were as quiet as before the soak.
     settled_seconds: float | None = None
     problems: tuple[str, ...] = ()
+    # When the fault started. Empty when none did, so that nothing was under test.
+    fault_at: str = ""
     # What the load met during the case, as evidence that the fault was felt.
     failed_requests: int = 0
 
@@ -115,13 +117,20 @@ class SoakRun:
         return [text for text, is_explained in self._judged_reasons() if is_explained]
 
     def _judged_reasons(self) -> list[tuple[str, bool]]:
+        """A refused call explains nothing about an injection once its fault has started."""
         evidence = RigEvidence(self.refused_calls)
-        is_broken_off = evidence.ended(self.problems)
-        reasons = [(self._reason(item), evidence.explains_case(item.result, item.problems) if item.result
-                    else is_broken_off) for item in self.every_verdict if item.outcome not in ACCEPTED]
+        reasons = [(self._reason(item), self._is_explained(item, evidence))
+                   for item in self.every_verdict if item.outcome not in ACCEPTED]
+        is_before_a_fault = any(not item.fault_at for item in self.every_verdict)
         if self.ledger is None:
-            reasons.append((UNVERIFIED_WRITES, is_broken_off and not self.load))
-        return reasons + [(text, evidence.explains(text)) for text in (*self.problems, *self.sweep_problems)]
+            reasons.append((UNVERIFIED_WRITES, evidence.ended(self.problems) and not self.load))
+        return reasons + [(text, is_before_a_fault and evidence.explains(text))
+                          for text in (*self.problems, *self.sweep_problems)]
+
+    def _is_explained(self, item: InjectionVerdict, evidence: RigEvidence) -> bool:
+        if item.result is None:
+            return evidence.ended(self.problems)
+        return not item.fault_at and all(map(evidence.explains, [item.result.error, *item.problems]))
 
     @staticmethod
     def _reason(item: InjectionVerdict) -> str:

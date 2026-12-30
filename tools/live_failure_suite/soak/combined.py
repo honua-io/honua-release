@@ -14,8 +14,8 @@ from .report import EXIT_CODES, NOT_DELETED, SUMMARY_SCHEMA, UNVERIFIED_WRITES, 
 COMBINED_SCHEMA = "honua.live-failure-soak-combined/v4"
 # Parts that differ in one of these did not test the same thing.
 SHARED_FACTS = ("schema", "seed", "minutes", "stackVariant", "parts", "catalogue", "codeDigest", "serverDigest")
-# A part repeats another only when it injects the same faults into the same kind of install.
-REPEATED_FACTS = ("seed", "minutes", "stackVariant", "catalogue")
+# A part repeats another only when the same code injects the same faults into the same kind of install.
+REPEATED_FACTS = ("seed", "minutes", "stackVariant", "catalogue", "commit")
 OWN_VERDICT = "its own verdict is fail"
 FAILED_STEPS = "failed steps: "
 NAMED_IN_A_REFUSAL = ("called", "code", "at")

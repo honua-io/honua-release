@@ -61,6 +61,7 @@ class SoakRunner(SuiteRunner):
     def __init__(self, harness: Harness, context: TargetContext, report: Callable[[str], None]) -> None:
         super().__init__(harness, context, report)
         self._usual_alarms: frozenset[str] = frozenset()
+        self._seen_while_settling: list[str] = []
 
     def soak(self, plan: SoakPlan, save: Callable[[SoakRun], None] = lambda _run: None) -> SoakRun:
         """Saves after every injection, so that a run that is cut off still leaves what it proved."""
@@ -108,12 +109,13 @@ class SoakRunner(SuiteRunner):
             seconds, problems = self._settle()
         except Exception as error:  # noqa: BLE001
             # The case has its result, which must not be lost with the wait after it.
-            seconds, problems = None, [NO_LASTING_QUIET_KNOWN + describe(error)]
+            seconds, problems = None, [NO_LASTING_QUIET_KNOWN + describe(error), *self._seen_while_settling]
         explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
             f"an alarm this fault does not explain: {title}"
             for title in unexplained_alarms(explained, observation.ops_inbox_records)]
-        verdict = InjectionVerdict(item, result, seconds, tuple(problems), failed_requests)
+        verdict = InjectionVerdict(
+            item, result, seconds, tuple(problems), observation.started_at, failed_requests)
         self._report(f"{name}: {verdict.outcome.value} {verdict.detail}")
         return verdict
 
@@ -127,19 +129,19 @@ class SoakRunner(SuiteRunner):
         not there before the soak."""
         clock = self._harness.clock
         started = clock.monotonic()
-        lasting: frozenset[str] = frozenset()
+        self._seen_while_settling = []
 
         def is_quiet() -> bool:
-            nonlocal lasting
             self._read_inbox_if_answered()
             lasting = self._harness.stack.active_alarms() - self._usual_alarms
-            return clock.monotonic() - QUIET_SECONDS >= started and not lasting and not self._load.shortfalls()
+            self._seen_while_settling = self._load.shortfalls() + (
+                [f"alarms stayed on: {', '.join(sorted(lasting))}"] if lasting else [])
+            return clock.monotonic() - QUIET_SECONDS >= started and not self._seen_while_settling
 
         try:
             self._harness.deadline.wait_until(is_quiet, (SETTLE_LIMIT_SECONDS + POLL_SECONDS, "a quiet install"))
         except StepTimeout:
-            problems = self._load.shortfalls()
-            problems += [f"alarms stayed on: {', '.join(sorted(lasting))}"] if lasting else []
+            problems = self._seen_while_settling
             return clock.monotonic() - started, [
                 f"not back to normal, in the last {QUIET_SECONDS:.0f} s: {'; '.join(problems) or 'no lasting quiet'}"]
         return clock.monotonic() - started, []
