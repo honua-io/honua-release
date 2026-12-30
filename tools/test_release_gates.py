@@ -500,6 +500,7 @@ def test_a_plan_that_could_hide_a_gate_is_refused(spoil):
 @pytest.fixture
 def command(run, tmp_path, monkeypatch):
     """Judge the all-passing run through the command line, against a plan whose producers are all built."""
+    monkeypatch.setattr(gates.live_suite_rules, 'NEEDS_FAULT_RULE', frozenset())
     plan, contract = tmp_path / 'plan.json', tmp_path / 'promise.json'
     locks, out = tmp_path / 'locks', tmp_path / 'verdict.json'
     plan.write_text(json.dumps(run.plan), encoding='utf-8')

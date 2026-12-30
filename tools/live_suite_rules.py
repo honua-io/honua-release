@@ -16,7 +16,8 @@ def suite_rule(case: str) -> dict:
             'availability': AVAILABILITY[spec.required_stack_variant], 'notice': passes.expected_ops_inbox_kind,
             'tolerated': list(passes.tolerated_ops_inbox_kinds), 'expectation': spec.expectation.value,
             'dataProbe': passes.require_data_probe, 'noOperatorAction': passes.require_zero_operator_action,
-            'assertions': list(passes.extra_assertions)}
+            'assertions': list(passes.extra_assertions),
+            'expectedFailures': list(passes.expected_failure_assertions), 'requiredFailures': list(passes.required_failure_assertions)}
 
 
 def _contradictions(case: dict) -> list[str]:
@@ -36,6 +37,8 @@ def case_problems(case: dict) -> list[str]:
     name = case['id']
     if name in NEEDS_FAULT_RULE and 'fault' not in case:
         return ['this case needs a fault rule']
+    if name in NEEDS_FAULT_RULE and name not in CASES and 'missing' not in case:
+        return ['the live suite has no such case, so something is still missing']
     if name not in CASES:
         return ['the live suite has no such case'] if 'suite' in case else []
     if case.get('suite') != suite_rule(name):

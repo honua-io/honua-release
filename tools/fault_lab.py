@@ -19,19 +19,38 @@ def built(rule: dict) -> dict:
     """The rule once a live run has measured its limits."""
     rule = copy.deepcopy(rule)
     rule.pop('provisional', None)
-    rule['recovery'].setdefault('maxSeconds', 900)
+    rule['recovery'].setdefault('maxSeconds', 950)
+    if 'repair' in rule:
+        rule['repair'].setdefault('maxSeconds', 900)
     return rule
 
 
-def installed(rule: dict) -> dict:
+def installed(rule: dict, stack: str = STACK, created: str = '2026-12-10T00:10:00Z') -> dict:
     parameters = {'Availability': 'Standard', 'Size': 'Small'} | rule['install']
-    return {'stackId': STACK, 'createdAt': '2026-12-10T00:10:00Z', 'parameters': parameters,
-            'databaseMultiAz': parameters['Availability'] == 'High'}
+    return {'stackId': stack, 'createdAt': created, 'parameters': parameters, 'databaseMultiAz': parameters['Availability'] == 'High'}
 
 
-def _check(check: dict, at: str) -> dict:
-    observed = ['a', 'a'] if 'same' in check else check.get('min', 0)
-    return {'at': at, 'of': 100, 'observed': observed}
+def sampled(start: dt.datetime, times: range, bad: range = range(0)) -> list[dict]:
+    return [{'at': moment(start, at), 'requests': 5, 'failures': 5 if at in bad else 0} for at in times]
+
+
+def _seen(effect: dict) -> dict:
+    """The planned effect: the first allowed value, one zone for `same` and another one for `not`."""
+    return {field: expected[0] if isinstance(expected, list) else expected.get('min', 'zone-a' if 'same' in expected else 'zone-b')
+            for field, expected in effect.items()}
+
+
+def _writes(start: dt.datetime, over: float) -> dict:
+    """One write before, during and after the loss, one stored without an answer and one that was refused."""
+    times = {'before': (-30, -29), 'during': (4, 5), 'after': (over + 5, over + 6), 'unanswered': (2, None), 'refused': (3, None)}
+    return {'writes': [{'id': name, 'sentAt': moment(start, sent), 'acknowledgedAt': answered and moment(start, answered)}
+                       for name, (sent, answered) in times.items()],
+            'stored': {'at': moment(start, over + 310), 'ids': ['before', 'during', 'after', 'unanswered']}}
+
+
+def _check(check: dict, start: dt.datetime, length: float, over: float) -> dict:
+    when = {'from': moment(start, 0), 'until': moment(start, length)} if 'during' in check else {'at': moment(start, over)}
+    return when | {'of': 100, 'observed': ['a', 'a'] if 'same' in check else check.get('min', 0)}
 
 
 def _repair(repair: dict, start: dt.datetime) -> dict:
@@ -43,32 +62,34 @@ def _job(rule: dict, start: dt.datetime, number: int) -> dict:
     ended = rule['recovery']['maxSeconds']
     event = {'id': f'event-{number}', 'what': rule.get('event'), 'at': moment(start, 5), 'jobId': f'job-{number}', 'jobFinished': True,
              'tookSeconds': ended - 1}
-    return {'job': {'id': f'job-{number}', 'startedAt': moment(start, -60), 'endedAt': moment(start, ended), 'status': 'completed'}} \
-        | ({'event': {'route': event, 'tool': dict(event)}} if 'event' in rule else {})
+    return {'job': {'id': f'job-{number}', 'task': f'effect-{number}', 'startedAt': moment(start, -60), 'endedAt': moment(start, ended),
+                    'status': 'completed'}} | ({'event': {'route': event, 'tool': dict(event)}} if 'event' in rule else {})
 
 
-def _loss(rule: dict, start: dt.datetime, number: int) -> dict:
-    """The service is down from 10 s after the start until it recovers, and reads miss only one sample."""
-    length = rule['minFaultSeconds'] or 5
-    recovered = RECOVERED_AFTER + (length if rule['recovery']['from'] == 'end' else 0)
-    end = max(length, recovered, rule['recovery']['maxSeconds'] if 'jobMustFinish' in rule else 0) + 120
-    samples = range(-20, end, 10)
+def _service(rule: dict, start: dt.datetime, back: int, over: int) -> dict:
+    """Requests fail from 10 s after the fault until everything is back. A new install answers from its first moment."""
+    if 'onNewInstall' in rule['recovery']:
+        return {'service': sampled(start, range(35, over + 320, 10)),
+                'newInstall': installed(rule, STACK.replace('lab', 'lab-restored'), moment(start, 25))}
+    return {'service': sampled(start, range(-20, over + 310, 10), range(0) if 'neverFails' in rule['recovery'] else range(10, back, 10))}
+
+
+def _loss(rule: dict, name: str, number: int) -> dict:
+    start, length, planned = FIRST_FAULT + number * BETWEEN_FAULTS, rule['minFaultSeconds'] or 5, rule['losses'][name]
+    back = rule['recovery']['maxSeconds'] if 'jobMustFinish' in rule else RECOVERED_AFTER + (length if rule['recovery']['from'] == 'end' else 0)
+    over = max(length, back)
     messages = [{'id': f'message-{number}', 'cause': rule['notice'], 'at': moment(start, 15)}] if 'notice' in rule else []
-    loss = {'fault': {'startedAt': moment(start, 0), 'endedAt': moment(start, length), 'confirmedBy': 'experiment EXP1', 'confirmedAt': moment(start, 2)},
-            'writes': {'attempted': 12, 'acknowledged': 10, 'found': 11, 'firstAt': moment(start, -30), 'lastAt': moment(start, end - 20),
-                       'readBackAt': moment(start, end)},
-            'inbox': {'from': moment(start, -10), 'until': moment(start, end), 'count': len(messages), 'messages': messages},
-            'manualSteps': [], 'checks': {check['what']: _check(check, moment(start, 3)) for check in rule['checks']}}
-    if 'jobMustFinish' in rule:
-        loss |= _job(rule, start, number)
-    else:
-        loss['service'] = [{'at': moment(start, at), 'ok': not 10 <= at < recovered} for at in samples]
+    loss = {'fault': {'startedAt': moment(start, 0), 'endedAt': moment(start, length), 'effect': {
+                'source': planned['source'], 'id': f'effect-{number}', 'at': moment(start, 2), 'seen': _seen(planned['effect'])}},
+            'inbox': {'from': moment(start, -10), 'until': moment(start, over + 300), 'count': len(messages), 'messages': messages},
+            'manualSteps': [], 'checks': {check['what']: _check(check, start, length, over) for check in rule['checks']}} | _writes(start, over)
+    loss |= _job(rule, start, number) if 'jobMustFinish' in rule else _service(rule, start, back, over)
     if 'maxReadOutageSeconds' in rule:
-        loss['reads'] = [{'at': moment(start, at), 'ok': at != 10} for at in samples]
+        loss['reads'] = sampled(start, range(-20, over + 310, 10), range(10, 20, 10))
     return loss | (_repair(rule['repair'], start) if 'repair' in rule else {})
 
 
 def passing_proof(rule: dict) -> dict:
     rule = built(rule)
     return {'install': installed(rule), 'losses': {
-        name: _loss(rule, FIRST_FAULT + number * BETWEEN_FAULTS, number) for number, name in enumerate(rule['losses'])}}
+        name: _loss(rule, name, number) for number, name in enumerate(rule['losses'])}}
