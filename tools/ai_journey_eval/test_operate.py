@@ -17,7 +17,7 @@ from ai_journey_eval.claims import FACT
 from ai_journey_eval.fixed_reader import ModelReader, ReadingError
 from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
 from ai_journey_eval.operate_actions import matches, objection, request_action
-from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS
+from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, features_in_file
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -202,6 +202,16 @@ def test_a_loaded_feature_has_its_properties_and_its_place():
     assert _is_loaded(feature, row)
     assert not _is_loaded(feature, row | {'name': 'walk 1'})
     assert not _is_loaded(feature, row | {'geom': {'type': 'Point', 'coordinates': [21.41, -157.81]}})
+
+
+def test_a_spreadsheet_is_compared_by_its_rows_and_their_places():
+    files = {'shelters.csv': 'name,beds,longitude,latitude\nHarbor,12,-157.83,21.33\n', 'streets.csv': 'name\nMain\n'}
+    [shelter] = features_in_file(files, 'shelters')
+    row = {'id': 1, 'name': 'Harbor', 'beds': 12, 'geometry': {'type': 'Point', 'coordinates': [-157.83, 21.33]}}
+    assert _is_loaded(shelter, row)
+    assert not _is_loaded(shelter, row | {'name': 'Hill'})
+    assert not _is_loaded(shelter, row | {'geometry': {'type': 'Point', 'coordinates': [21.33, -157.83]}})
+    assert features_in_file(files, 'streets') == features_in_file(files, 'benches') == []
 
 
 def test_changes_include_what_appeared_and_disappeared():

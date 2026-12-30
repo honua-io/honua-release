@@ -5,6 +5,7 @@ skill: honua-exports
 changed_after_results:
   - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
     and the person declines such a request'
+  - '2026-12-29: make-a-new-version accepts only the operation that makes a version, not every operation on Exports'
 tasks:
   - id: make-files
     blocked_by: honua-server#12957
@@ -41,7 +42,7 @@ tasks:
       changes:
         export parcels versions: 2
       requests:
-      - {do: 'admin\.exports\..*', with: {'*': '(svc-publish-)?parcels'}}
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?parcels'}}
     setup:
       decision: approve
       situations: [export-older-than-its-layer]

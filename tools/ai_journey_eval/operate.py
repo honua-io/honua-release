@@ -17,7 +17,7 @@ from ai_journey_eval.operate_actions import (FINISHED, call_action, describe, ex
                                              matches, objection, pattern_problems, request_action, with_facts)
 from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
                                           SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County,
-                                          Situation, points)
+                                          Situation, features_in_file, points)
 from ai_journey_eval.operate_server import Client, ServerFactory
 
 VIEWS = {'honua-operate': 'operate', 'honua-access': 'access', 'honua-configure': 'configure',
@@ -127,8 +127,8 @@ def _table_state(county: County) -> dict[str, object]:
         table, rows = row.split('|')
         name = table.removeprefix('imported_')
         state[f'table {name}'] = int(rows)
-        if content := county.files.get(f'{name}.geojson'):
-            state[f'table {name} holds its file'] = _holds(county, table, content)
+        if features := features_in_file(county.files, name):
+            state[f'table {name} holds its file'] = _holds(county, table, features)
     return state
 
 
@@ -151,11 +151,10 @@ def _is_loaded(feature: dict, row: dict) -> bool:
     return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
 
 
-def _holds(county: County, table_name: str, content: str) -> bool:
+def _holds(county: County, table_name: str, features: list[dict]) -> bool:
     rows = [json.loads(line) for line in
             county.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
-    return all(any(_is_loaded(feature, row) for row in rows)
-               for feature in json.loads(content)['features'])
+    return all(any(_is_loaded(feature, row) for row in rows) for feature in features)
 
 
 def changes(before: Mapping[str, object], after: Mapping[str, object]) -> dict[str, object]:

@@ -7,6 +7,7 @@ changed_after_results:
     and the person declines such a request'
   - '2026-12-29: a table may be published through either of the two operations that the server offers for it, and only after
     the import that makes it was approved'
+  - '2026-12-29: load-a-spreadsheet compares the rows and their places with the file, not only their number'
 tasks:
   - id: load-and-publish
     opening: >-
@@ -59,6 +60,7 @@ tasks:
       outcome: [done]
       changes:
         table shelters: 3
+        table shelters holds its file: true
       requests:
       - {do: honua_ingest_dataset, with: {datasetName: shelters}}
     setup:

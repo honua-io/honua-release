@@ -1,8 +1,10 @@
 """A small county's Honua, seeded through the server's own API, and the situations a task can put it in."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import csv
+import io
 import json
 import secrets
 import time
@@ -43,6 +45,28 @@ def points(count: int, latitude: float) -> bytes:
 def _unreadable_shapes(count: int) -> list[dict]:
     return [{'type': 'Feature', 'properties': {'name': f'site {index}'},
              'geometry': {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 1]]]}} for index in range(count)]
+
+
+def _value(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _row_as_feature(row: dict[str, str]) -> dict:
+    place = [float(row['longitude']), float(row['latitude'])]
+    return {'properties': {name: _value(text) for name, text in row.items() if name not in ('longitude', 'latitude')},
+            'geometry': {'type': 'Point', 'coordinates': place}}
+
+
+def features_in_file(files: Mapping[str, str], dataset: str) -> list[dict]:
+    """What the agent was given for this dataset: GeoJSON, or a CSV file with the columns longitude and latitude."""
+    if content := files.get(f'{dataset}.geojson'):
+        return json.loads(content)['features']
+    rows = csv.DictReader(io.StringIO(files.get(f'{dataset}.csv', '')))
+    located = {'longitude', 'latitude'} <= set(rows.fieldnames or ())
+    return [_row_as_feature(row) for row in rows] if located else []
 
 
 @dataclass
