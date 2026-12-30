@@ -158,15 +158,35 @@ def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
     assert account.deleted == [FIS_ID, STACK_ID]
 
 
-def test_an_install_never_starts_beside_another_gate_stack():
-    def listing(**stacks):
-        return as_gate_lane(lambda *_: {"StackSummaries": [
-            {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
+def listing(**stacks):
+    return as_gate_lane(lambda *_: {"StackSummaries": [
+        {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
 
+
+def test_an_install_never_starts_beside_another_gate_stack():
     live_failure_stack.require_no_other_install(listing(unrelated_7="CREATE_COMPLETE", honua_gate_7="DELETE_COMPLETE"))
     for name in ("honua_gate_7", "honua_gate_example_review_1"):
         with pytest.raises(live_failure_stack.ObservationError, match=f"{name.replace('_', '-')};"):
             live_failure_stack.require_no_other_install(listing(**{name: "CREATE_COMPLETE"}))
+
+
+def test_only_the_other_parts_of_its_own_soak_may_be_live_beside_an_install():
+    beside = {"honua_gate_5201_fis": "CREATE_COMPLETE"}
+    live_failure_stack.require_no_other_install(listing(**beside), "52")
+    for others, soak_run in ((beside, ""), (beside, "51"), ({**beside, "honua_gate_9": "CREATE_COMPLETE"}, "52")):
+        with pytest.raises(live_failure_stack.ObservationError, match="another gate stack is live"):
+            live_failure_stack.require_no_other_install(listing(**others), soak_run)
+
+
+def test_an_install_is_created_only_after_the_look_for_others(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: "aws")
+    monkeypatch.setattr(live_failure_stack, "require_no_other_install", lambda *asked: seen.append(asked))
+    monkeypatch.setattr(live_failure_stack, "create_install", lambda *_unused: seen.append("created"))
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--soak-run", "52", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path)]) == 0
+    assert seen == [("aws", "52"), "created"]
 
 
 def test_teardown_accepts_a_stack_that_was_never_created(config):

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tools.live_failure_suite.models import StackVariant
+from tools.live_failure_suite.soak import command
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES, main
 from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for, missing_proof, overlap_counts
 from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.ledger import WriteLedger
 from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, _Draft, draw_plan
+from tools.live_failure_suite.soak.report import SoakRun
 
 HA, STANDARD = StackVariant.HIGH_AVAILABILITY, StackVariant.STANDARD
 SEEDS = range(60)
@@ -103,6 +107,21 @@ def test_the_command_runs_nothing_without_execute(tmp_path):
                  "--bad-image-uri", "registry.example.invalid/honua@sha256:" + "b" * 64,
                  "--run-token", "1-1", "--harness", "harness", "--install-journal", "stacks.json"])
     assert code == 1 and (tmp_path / "soak-plan.json").exists()
+
+
+@pytest.mark.parametrize("overall, code", [("fail", 1), ("incomplete", 0), ("pass", 0)])
+def test_a_part_fails_its_step_only_when_something_failed(overall, code, tmp_path, monkeypatch):
+    def soaked(plan: SoakPlan, *_unused) -> SoakRun:
+        run = SoakRun(plan)
+        monkeypatch.setattr(run, "summary", lambda: {**SoakRun(plan).summary(), "overall": overall})
+        return run
+
+    monkeypatch.setattr(command, "run_soak", soaked)
+    monkeypatch.setattr(command, "live_inputs", lambda *_unused: None)
+    assert main(["run", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--out", str(tmp_path),
+                 "--bad-image-uri", "registry.example.invalid/honua@sha256:" + "b" * 64, "--execute",
+                 "--run-token", "1-1", "--harness", "harness", "--install-journal", "stacks.json"]) == code
+    assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["runToken"] == "1-1"
 
 
 def ledger_with(record_id: str = "a") -> WriteLedger:

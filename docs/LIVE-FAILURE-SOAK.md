@@ -122,6 +122,8 @@ limits. `tools/gate_reservation.py` keeps the two sides apart:
 - Runs of this workflow wait for each other.
 
 GitHub shows a run from its dispatch on, so when both start at once at least one of them sees the other.
+An install that someone starts by hand, outside GitHub, does not ask and is not stopped. The check before each part is
+the guard against it: the next part finds the live stack and refuses.
 
 The account allows five NAT gateways in a zone. An install in high availability uses one in each of its zones, and other
 installs hold some, so three parts side by side are the most that fit today. More than four never fit: a region allows five trails, one is

@@ -54,7 +54,7 @@ def test_a_second_fault_joins_one_that_has_not_healed(fault_id):
 
 def test_the_summary_counts_and_spreads_the_recoveries():
     summary = verdict(soak_lab(), "ecs_task_kill", "whole_service_stop", "storage_nearly_full_alarm")
-    assert not summary["reasons"]
+    assert not summary["reasons"] and summary["serverDigest"].startswith("sha256:")
     assert (summary["outcomes"]["healed"], summary["outcomes"]["escalated"]) == (2, 1)
     assert 0 < summary["recoverySeconds"]["mean"] <= summary["recoverySeconds"]["worst"]
     assert summary["toldSeconds"]["worst"] is not None

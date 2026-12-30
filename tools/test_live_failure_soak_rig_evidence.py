@@ -11,8 +11,9 @@ from tools.live_failure_suite.gate_stack import GateStack
 from tools.live_failure_suite.models import CaseKind, CaseResult, Expectation, OutcomeStatus, StackVariant
 from tools.live_failure_suite.phase_times import RECOVERING
 from tools.live_failure_suite.soak import steady_load
-from tools.live_failure_suite.soak.attribution import Origin
-from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest
+from tools.live_failure_suite.soak.attribution import NO_TIME_LEFT, Origin
+from tools.live_failure_suite.soak.faults import FAULTS
+from tools.live_failure_suite.soak.plan import PlannedInjection, SoakPlan, SoakRequest
 from tools.live_failure_suite.soak.report import UNVERIFIED_WRITES, SoakRun
 from tools.live_failure_suite.soak.rig_evidence import RigEvidence
 from tools.live_failure_suite.soak.runner import SoakRunner
@@ -126,6 +127,16 @@ def test_writes_that_a_load_sent_and_nobody_verified_stay_the_products():
     assert broken_off.reasons_of(Origin.RIG) == [UNVERIFIED_WRITES, ERROR]
     broken_off.load = {"attempts": 9}
     assert broken_off.reasons_of(Origin.RIG) == [ERROR]
+
+
+def test_what_the_time_ran_out_for_is_not_put_down_to_a_refused_call():
+    injection = PlannedInjection(1, FAULTS["ecs_task_kill"], 0, False)
+    plan = SoakPlan(SoakRequest(1, 120, StackVariant.STANDARD), (injection,))
+    refused = list(EVIDENCE.calls)
+    broken_off = SoakRun(plan, problems=[ERROR], refused_calls=refused)
+    assert "injection 1 (ecs_task_kill) not_reached" in broken_off.reasons_of(Origin.RIG)
+    out_of_time = SoakRun(plan, problems=[ERROR, f"{NO_TIME_LEFT} to start injection 1"], refused_calls=refused)
+    assert out_of_time.reasons_of(Origin.RIG) == [ERROR]
 
 
 def test_a_case_is_not_lost_when_the_wait_after_it_is_refused(monkeypatch):
