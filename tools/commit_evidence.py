@@ -114,13 +114,19 @@ def _judged(case: str, tested: CommitRun, problem: str | None) -> dict:
     return {'id': case, 'status': FAILED if problem else PASSED, 'detail': problem or '', 'evidence': tested.run['html_url']}
 
 
+def _passed(case: str, tested: CommitRun, patterns: tuple[str, ...]) -> dict:
+    """A pass, dated by the first of its jobs. A re-run lists the jobs it kept again with their first start time."""
+    started = min(job['started_at'] for job in tested.jobs for pattern in patterns if re.fullmatch(pattern, job['name']))
+    return _judged(case, tested, None) | {'observedAt': started}
+
+
 def ci_case(case: str, full_runs: list[CommitRun]) -> dict:
     if not full_runs:
         return _not_run(case, 'no full CI run on the candidate commit')
     for tested in full_runs:
         if problem := jobs_problem(tested, CI_CASES[case]):
             return _judged(case, tested, problem)
-    return _judged(case, full_runs[0], None)
+    return _passed(case, full_runs[0], CI_CASES[case])
 
 
 def compatibility_problem(receipt: object, lock: dict) -> str | None:
@@ -157,7 +163,7 @@ def previous_image_case(gate_runs: list[CommitRun], lock: dict, read_receipt: Ca
             for attempt in executed_attempts(tested, PREVIOUS_IMAGE_JOB))), None)
         if problem:
             return _judged(PREVIOUS_IMAGE_CASE, tested, problem)
-    return _judged(PREVIOUS_IMAGE_CASE, tested_here[0], None)
+    return _passed(PREVIOUS_IMAGE_CASE, tested_here[0], (PREVIOUS_IMAGE_JOB,))
 
 
 def _compatibility_receipt(run: dict, attempt: int, token: str) -> object:

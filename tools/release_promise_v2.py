@@ -242,6 +242,8 @@ def receipt_problem(doc: object, row: dict, candidate: Candidate) -> str | None:
         return "receipt names another candidate"
     if doc.get("executed") is not True:
         return "receipt does not record executed: true"
+    if doc.get("problems"):
+        return f"the passing receipt reports {doc['problems']}"
     problem = _checks_problem(doc.get("checks"))
     if problem:
         return problem
@@ -447,7 +449,8 @@ def _commit_row(row: dict, produced: WorkflowRuns, admission: Admission) -> dict
             else "no full run on the candidate commit"
         return {"status": NOT_RUN, "reason": f"{produced.workflow}: {seen}"}
     problem, run = _commit_bound_problem(row, WorkflowRuns(produced.repo, produced.workflow, naming), admission)
-    return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")]}
+    return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")],
+                                                "observedAt": run["receipt"]["observedAt"]}
 
 
 def _receipt_sha256(receipt: dict) -> str:
@@ -509,6 +512,7 @@ def _producer_row(row: dict, record: dict, admission: Admission) -> dict:
     return {"status": "PASS", "reason": "pass", "runs": [run["html_url"] for _, run, _ in decided],
             "receipts": [{"workflow": workflow, "runId": run.get("id"), "observedAt": run["receipt"]["observedAt"],
                           "receiptSha256": f"sha256:{_receipt_sha256(run['receipt'])}"} for workflow, run, _ in decided],
+            "observedAt": min((run["receipt"]["observedAt"] for _, run, _ in decided), key=instant),
             "retries": [{"workflow": workflow, **retry} for workflow, _, retry in decided if retry], **ignored}
 
 

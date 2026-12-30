@@ -338,6 +338,18 @@ def test_a_contract_with_a_field_nobody_defined_is_refused(spoil, tmp_path):
         promise.load_contract(path)
 
 
+def test_a_passing_receipt_that_reports_a_problem_is_refused():
+    assert "reports ['a write was lost']" in verdict("aot-soak", problems=["a write was lost"])["reason"]
+
+
+def test_a_passing_row_is_dated_by_its_oldest_receipt():
+    row = built_row("supply")
+    observed = dict(zip(row["producer"]["workflows"], ("2026-12-10T10:20:00Z", "2026-12-10T10:10:00Z"), strict=True))
+    record = {workflow: history("supply", [run("supply", workflow, receipt=receipt("supply", observedAt=at))]) for workflow, at in observed.items()}
+    result = promise.evaluate_row(row, record, ADMISSION)
+    assert (result["status"], result["observedAt"]) == ("PASS", "2026-12-10T10:10:00Z")
+
+
 def test_an_admission_is_blocked_unless_somebody_showed_that_the_testers_were_checked():
     assert promise.Admission(CANDIDATE, NOW, ADMISSION.window).blocking_limits == (promise.UNCHECKED_TESTERS,)
 

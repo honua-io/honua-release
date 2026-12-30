@@ -60,6 +60,8 @@ commits are never looked at.
 - No full run on that commit is not proven.
 - `full-ci` also needs the run to have been dispatched with this candidate's ID, because only then does it write a
   receipt. `ci.yml` writes one only for a run on the head of trunk.
+- `commit-evidence` cases follow the same date rule as all others, by the start of their first job. If the full run is
+  more than seven days old, dispatch one again on the same commit. An earlier failure still counts.
 - Dispatch it with `full_ci=true`. A dispatch without it can call itself full and still skip jobs that the cases need.
 
 `commit-evidence` reads the jobs of those runs. The lock is what ties the commit to the candidate image.
@@ -133,6 +135,9 @@ test a server is not named. It judges whole workflows, so check every job when y
 composite actions or workflows of other repositories. After a rename, keep both file names listed for 30 days. Add such a workflow to `alsoTestedBy`, or to `notTesters` with the reason why its failure says
 nothing about a candidate. **No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
 days and on the same release promise. The verdict shows this as a blocking limit.
+
+The same holds while `.trivyignore.yaml` hides an accepted finding from the security scan of the `supply` row
+(`tools/accepted_exceptions.py`). The verdict says how many exceptions are in use.
 
 Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
 re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.
@@ -234,8 +239,8 @@ produces it. A `planned` producer says what is missing and is never counted, wha
    ```
 
    Report exactly the planned cases, each with the link of the workflow run that measured it. `observedAt` says when.
-   A live result that is older than seven days, dated in the future or not dated is red, and so is a field not shown
-   here or under the retry rule. A producer that only
+   This holds for every producer: a result that is not dated, in the future, older than seven days, or from before the
+   candidate's server source commit was made is red. So is a field not shown here or under the retry rule. A producer that only
    reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only
    passing status: a live failure case that ends in `expected_fail` has not kept the promise. The verdict does not open
    the link, so the producer answers for it. It must also check that the installed stack runs the locked server image
