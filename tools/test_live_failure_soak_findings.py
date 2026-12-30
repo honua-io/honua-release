@@ -10,6 +10,7 @@ from tools.live_failure_suite.gate_stack import GateStack
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak import steady_load
 from tools.live_failure_suite.soak.procedures import DatabaseStopped
+from tools.live_failure_suite.soak.report import UNVERIFIED_WRITES
 from tools.live_failure_suite.soak.runner import SoakRunner
 
 FIRST_CASE_ENDS = 316.0
@@ -87,7 +88,8 @@ def test_a_soak_broken_off_by_a_refused_call_lists_what_it_did_not_reach(monkeyp
     subject = soak_lab()
     refuse_a_read(subject, "cloudformation", "refused-read")
     monkeypatch.setattr(GateStack, "parameters", lambda self: self._aws("cloudformation", "refused-read"))
-    assert "injection 1 (ecs_task_kill) not_reached" in red(subject.soak("ecs_task_kill").summary())
+    found = red(subject.soak("ecs_task_kill").summary())
+    assert "injection 1 (ecs_task_kill) not_reached" in found and UNVERIFIED_WRITES in found
 
 
 def test_a_case_is_not_lost_when_the_wait_after_it_is_refused(monkeypatch):
