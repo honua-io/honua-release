@@ -175,3 +175,19 @@ def test_every_producer_here_checks_its_inputs_before_it_works():
 def test_a_dispatch_refused_because_another_run_was_active_never_began():
     refused = job(('Set up job', 'success'), ('Refuse a dispatch while another run is active', 'failure'), ('Refuse a lock', 'skipped'))
     assert never_began('failure', [refused, WAITED | {'conclusion': 'skipped'}]) == 'another run was active'
+
+
+def test_a_long_history_is_read_back_to_the_asked_time_and_still_shows_its_gaps():
+    numbers = [number for number in range(900, 0, -1) if number != 850]
+    runs = [{'id': number, 'run_number': number, 'created_at': f'2026-12-10T{number // 60:02}:{number % 60:02}:00Z'}
+            for number in numbers]
+    pages = []
+
+    def read(url):
+        page = int(url.split('&page=')[1].split('&')[0])
+        pages.append(page)
+        return {'workflow_runs': runs[(page - 1) * 100:page * 100], 'total_count': len(runs)}
+    listed = every_run('workflow', read, runs[150]['created_at'])
+    assert pages == [1, 2] and [run['id'] for run in listed[0]] == numbers[:200]
+    assert gaps(listed, [820]) == ['runs are missing on GitHub, so their results are unknown: numbers 850']
+    assert gaps(listed, [860]) == [] and len(every_run('workflow', read)[0]) == len(runs)

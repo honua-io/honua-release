@@ -435,6 +435,10 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     def github(url, token):
         if "/jobs?" in url:
             return {"jobs": [], "total_count": 0}
+        if "/commits/" in url:
+            return {"commit": {"committer": {"date": stamp(48)}}}
+        if "/cite-evidence-report.yml/" not in url:
+            return {"workflow_runs": [], "total_count": 0}
         wanted = "completed" if "status=completed" in url else None
         found = [run for run in history if wanted in (None, run["status"])]
         return {"workflow_runs": found, "total_count": len(found)}
@@ -561,4 +565,4 @@ def test_a_read_that_github_refuses_is_a_red_row_that_names_the_address(monkeypa
     report = promise.evaluate(contract, w.fetch_promise_records(contract, "t", admission), admission)
     reasons = {row["id"]: row["reason"] for row in report["rows"]}
     assert not report["admissible"] and f"HTTP Error {code}: refused https://api.github.com/" in reasons["supply"]
-    assert promise.HISTORY_LIMIT in promise.render_markdown(report)
+    assert all(limit in promise.render_markdown(report) for limit in promise.HISTORY_LIMITS)

@@ -50,6 +50,15 @@ def test_committed_release_promise_and_rulings_are_valid_offline():
     assert _promise_findings(None) == []
 
 
+def test_a_workflow_that_runs_a_gate_unlisted_fails_validate(monkeypatch):
+    contract = checks.promise.load_contract()
+    for row in contract["rows"]:
+        row["producer"].pop("alsoTestedBy", None)
+    monkeypatch.setattr(checks.promise, "load_contract", lambda: contract)
+    errors = _promise_findings(None)
+    assert any("release-train.yml runs gate-security.yml as job 'gate_security'" in error for error in errors)
+
+
 def test_a_row_naming_a_missing_workflow_fails_validate():
     def history(repo, workflow):
         if workflow == "gate-rc2-aot-soak.yml":

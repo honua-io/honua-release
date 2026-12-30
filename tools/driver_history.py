@@ -31,6 +31,9 @@ def require_alone(run_id: int, token: str) -> None:
     own = next((run for run in listed if run['id'] == run_id), None)
     if own is None:
         raise ValueError('GitHub does not list this run yet, so other active runs may be missing too')
+    before = own['run_number'] - 1
+    if before and all(run['run_number'] != before for run in listed):
+        raise ValueError(f'GitHub does not list run number {before}, so nobody can tell whether it is active')
     active = [run['html_url'] for run in listed if run['id'] != run_id and run['status'] != 'completed'
               and (run['run_number'] < own['run_number'] or own['run_attempt'] > 1)]
     if active:

@@ -108,8 +108,17 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     ids=['another run ended', 'one runs', 'one is queued', 'one waits for approval', 'a later one yields itself', 'a re-run yields'])
 def test_a_dispatch_while_another_driver_run_is_active_is_refused(github, monkeypatch, others, attempt, code):
     monkeypatch.setenv('GH_TOKEN', 'token')
-    github['runs'] = [driver_run(OWN_RUN, status='in_progress', run_attempt=attempt), *others]
+    listed = {run['id']: run for run in [driver_run(8), driver_run(OWN_RUN, status='in_progress', run_attempt=attempt), *others]}
+    github['runs'] = list(listed.values())
     assert history.main(['alone', '--run-id', str(OWN_RUN)]) == code
+
+
+def test_a_dispatch_is_refused_when_the_run_before_it_is_not_listed(github, monkeypatch):
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    github['runs'] = [driver_run(7), driver_run(OWN_RUN, status='in_progress')]
+    assert history.main(['alone', '--run-id', str(OWN_RUN)]) == 1
+    github['runs'] = [driver_run(1, status='in_progress')]
+    assert history.main(['alone', '--run-id', '1']) == 0
 
 
 def test_a_run_that_github_does_not_list_yet_is_refused(github, monkeypatch):

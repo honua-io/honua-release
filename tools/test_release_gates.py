@@ -127,11 +127,6 @@ class DriverRun:
         self.edit('commit-evidence', 'case-results.json', report)
 
 
-@pytest.fixture(autouse=True)
-def every_failure_is_read(monkeypatch):
-    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ())
-
-
 @pytest.fixture
 def run(tmp_path) -> DriverRun:
     return DriverRun(tmp_path)
@@ -395,16 +390,6 @@ def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, 
     assert refused['verdict'] == gates.RED and run.verdict()['verdict'] == gates.RED
 
 
-def test_a_verdict_is_not_green_while_a_failure_can_stay_unread(run, monkeypatch):
-    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ('soak: nobody reads its proofs',))
-    verdict = run.verdict()
-    assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == ['soak: nobody reads its proofs']
-    assert {item['status'] for item in verdict['gates']} == {gates.NOT_PROVEN}
-    assert 'no verdict can be green: soak: nobody reads its proofs' in gates.render_markdown(verdict)
-    fail_first_case(run)
-    assert run.verdict()['verdict'] == gates.RED
-
-
 def test_a_second_driver_dispatch_does_not_wait():
     driver = artifacts.load(DRIVER)
     names = [step.get('name') for step in driver['jobs']['lock']['steps']]
@@ -416,7 +401,7 @@ def test_a_gap_in_the_drivers_history_is_red(run):
     run.history['gaps'].append('runs are missing on GitHub')
     verdict = run.verdict()
     assert verdict['verdict'] == gates.RED and 'runs are missing on GitHub' in gates.render_markdown(verdict)
-    assert gates.HISTORY_LIMIT in gates.render_markdown(verdict)
+    assert all(limit in gates.render_markdown(verdict) for limit in gates.HISTORY_LIMITS)
 
 
 def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):

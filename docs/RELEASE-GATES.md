@@ -113,9 +113,14 @@ A fault in our own gate code has no such record yet, so it needs a new server so
 Do not delete a run. A missing run number is red, because its result is unknown. One case cannot be seen: if someone
 deletes the newest run of a workflow, nothing shows it until that workflow runs again. The verdict repeats this limit.
 
-Some workflows test the server image without a gate run that records their failure: honua-server's
-`rc2-rigor-producers.yml` and `release-bundle.yml`, and the release train inside `nightly-certification.yml`. Until the
-verdict reads them it prints each as a blocking limit and cannot be `proven`. Start no nightly for a candidate until then.
+Other workflows test the server too, without a receipt of their own: honua-server's `rc2-rigor-producers.yml` and
+`release-bundle.yml`, its separate CITE suites, the release train, and the train inside `nightly-certification.yml`. `alsoTestedBy` in
+[the release promise](../certification/release-promise.v2.json) lists them for each producer workflow, with the jobs that
+answer for the row (all of them if none is named). A failed job there fails the row (`tools/other_testers.py`). Each of these workflows must state
+the server as `source <commit>`, with the image digest if it is known, in its run name or in a job name. A failed run that
+names no server counts, unless it started before the candidate's source commit existed. A scheduled run in
+honua-server tested the commit it ran at. A check fails when a workflow of this repository runs a gate and is not listed;
+nothing checks the list for honua-server's workflows, so add a new one there by hand.
 
 Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
 re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.

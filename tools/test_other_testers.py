@@ -1,0 +1,215 @@
+"""A failure of the server that no gate run recorded still reaches the verdict of the row it belongs to."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+
+import pytest
+
+from candidate_lock_file import ReleaseRepository
+import other_testers as others
+from producer_history import server_of
+import rc_gate_window as window
+import release_promise_v2 as promise
+from release_promise_checks import unlisted_testers
+import workflow_artifacts as artifacts
+from attempt_rule import OTHER, SAME, UNKNOWN, Server, compared
+from test_release_promise_v2 import CANDIDATE, CONTRACT, ROWS, SERVER_DIGEST, receipt
+
+SOURCE, OTHER_SOURCE, OTHER_DIGEST = CANDIDATE.server_sha, 'b' * 40, 'sha256:' + 'e' * 64
+NOW = dt.datetime(2026, 12, 10, 12, tzinfo=dt.timezone.utc)
+SOAK, PARITY = 'Memory-capped Native AOT soak (arm64, 1 GiB, swap disabled)', 'AOT runtime parity (amd64)'
+PROOF = 'rc2-rigor-producers.yml'
+NAMED = f'RC2 rigor proof image {SERVER_DIGEST} source {SOURCE} candidate {CANDIDATE.id}'
+
+
+def job(name: str, conclusion: str) -> dict:
+    return {'name': name, 'conclusion': conclusion, 'steps': [{'name': 'Run', 'conclusion': conclusion}]}
+
+
+def run(run_id: int, title: str, **changes) -> dict:
+    return {'id': run_id, 'run_number': run_id, 'run_attempt': 1, 'html_url': f'https://github.com/run/{run_id}',
+            'display_title': title, 'conclusion': 'failure', 'status': 'completed', 'event': 'workflow_dispatch',
+            'head_branch': 'trunk', 'head_sha': 'f' * 40, 'created_at': f'2026-12-10T0{run_id}:00:00Z',
+            'run_started_at': f'2026-12-10T0{run_id}:00:00Z', 'updated_at': f'2026-12-10T0{run_id}:59:00Z'} | changes
+
+
+class GitHub:
+    """Serves runs by workflow file and jobs by run, and a source commit of 10 December, 00:30."""
+
+    def __init__(self):
+        self.runs, self.jobs = {}, {}
+
+    def read(self, url: str, token: str = '') -> dict:
+        if '/commits/' in url:
+            return {'commit': {'committer': {'date': '2026-12-10T00:30:00Z'}}}
+        if '/jobs?' in url:
+            jobs = self.jobs[int(url.split('/runs/')[1].split('/')[0])]
+            return {'jobs': jobs, 'total_count': len(jobs)}
+        runs = self.runs.get(url.split('/workflows/')[1].split('/')[0], [])
+        return {'workflow_runs': runs, 'total_count': len(runs)}
+
+
+@pytest.fixture
+def github(monkeypatch) -> GitHub:
+    found = GitHub()
+    monkeypatch.setattr(window, '_get', found.read)
+    monkeypatch.setattr(others, '_pinned_server', lambda repository, commit: Server(SERVER_DIGEST, SOURCE))
+    return found
+
+
+def verdict(github: GitHub, monkeypatch, row_id: str) -> dict:
+    """The row, when every one of its producer workflows passed after everything else."""
+    row = copy.deepcopy(ROWS[row_id])
+    for workflow in row['producer']['workflows']:
+        github.runs[workflow] = [run(9, f'gate {CANDIDATE.id}', conclusion='success', run_number=1, path=f'.github/workflows/{workflow}',
+                                     head_repository={'full_name': row['producer']['repo']})]
+    monkeypatch.setattr(window, '_promise_receipt', lambda source, run_id, token: receipt(row_id, observedAt='2026-12-10T09:30:00Z'))
+    admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+    return promise.evaluate_row(row, window._row_runs(row, 'token', admission), admission)
+
+
+def is_red_for(result: dict, run_id: int) -> bool:
+    return result['status'] == 'FAIL' and f'https://github.com/run/{run_id}' in result['reason']
+
+
+def test_every_row_passes_when_no_other_workflow_failed(github, monkeypatch):
+    rows = [row for row in CONTRACT['rows'] if row['producer'].get('alsoTestedBy')]
+    assert {row['id'] for row in rows} == {'cite', 'aot-regression', 'aot-soak', 'sdk-contract', 'supply'}
+    assert {verdict(github, monkeypatch, row['id'])['status'] for row in rows} == {'PASS'}
+
+
+def test_a_failed_proof_is_named_before_any_gate_run_exists(github, monkeypatch):
+    monkeypatch.setattr(window, '_promise_receipt', lambda source, run_id, token: None)
+    github.runs[PROOF], github.jobs[1] = [run(1, 'RC2 Rigor Proof Producers')], [job(SOAK, 'failure')]
+    admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+    row = ROWS['aot-soak']
+    result = promise.evaluate_row(row, window._row_runs(row, 'token', admission), admission)
+    assert is_red_for(result, 1) and 'no run names this candidate' in result['reason']
+
+
+def test_a_failed_proof_that_started_no_gate_run_fails_both_rows(github, monkeypatch):
+    skipped = {'name': 'Emit RC2 multi-arch AOT proof', 'conclusion': 'skipped', 'steps': []}
+    github.runs[PROOF] = [run(1, NAMED), run(2, NAMED, conclusion='success')]
+    github.jobs[1] = [job(SOAK, 'failure'), job(PARITY, 'failure'), job('AOT runtime parity (arm64)', 'failure'), skipped]
+    for row_id in ('aot-soak', 'aot-regression'):
+        assert is_red_for(verdict(github, monkeypatch, row_id), 1)
+
+
+@pytest.mark.parametrize(('failed', 'passed', 'red'), [(SOAK, PARITY, 'aot-soak'), (PARITY, SOAK, 'aot-regression')])
+def test_a_failed_proof_fails_only_the_row_it_answers_for(github, monkeypatch, failed, passed, red):
+    github.runs[PROOF] = [run(1, NAMED)]
+    github.jobs[1] = [job(failed, 'failure'), job(passed, 'success')]
+    rows = {row_id: verdict(github, monkeypatch, row_id) for row_id in ('aot-soak', 'aot-regression')}
+    assert is_red_for(rows.pop(red), 1) and [row['status'] for row in rows.values()] == ['PASS']
+
+
+@pytest.mark.parametrize(('title', 'started', 'status'), [
+    (f'proof image {OTHER_DIGEST} source {SOURCE}', '2026-12-10T01:00:00Z', 'FAIL'),
+    (f'proof image {OTHER_DIGEST} source {OTHER_SOURCE}', '2026-12-10T01:00:00Z', 'PASS'),
+    ('RC2 Rigor Proof Producers', '2026-12-10T01:00:00Z', 'FAIL'), ('RC2 Rigor Proof Producers', '2026-12-10T00:29:00Z', 'PASS'),
+    (NAMED, '2026-12-10T00:29:00Z', 'FAIL')],
+    ids=['a rebuild', 'another server', 'no name', 'no name, older than the source', 'named, whatever the clocks say'])
+def test_a_failed_proof_follows_the_server_it_tested(github, monkeypatch, title, started, status):
+    github.runs[PROOF] = [run(1, title, created_at=started)]
+    github.jobs[1] = [job(SOAK, 'failure')]
+    result = verdict(github, monkeypatch, 'aot-soak')
+    assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+def test_a_failed_attempt_that_was_repeated_in_place_stays(github, monkeypatch):
+    github.runs[PROOF] = [run(1, NAMED, run_attempt=2, conclusion='success')]
+    read = github.read
+    ended = {'1': 'failure', '2': 'success'}
+
+    def by_attempt(url, token=''):
+        if '/attempts/' not in url:
+            return read(url)
+        attempt = url.split('/attempts/')[1][0]
+        return {'jobs': [job(SOAK, ended[attempt])], 'total_count': 1} if '/jobs?' in url else run(1, NAMED)
+    monkeypatch.setattr(window, '_get', by_attempt)
+    assert is_red_for(verdict(github, monkeypatch, 'aot-soak'), 1)
+    ended['1'] = 'success'
+    assert verdict(github, monkeypatch, 'aot-soak')['status'] == 'PASS'
+
+
+def test_a_deleted_proof_is_red(github, monkeypatch):
+    github.runs[PROOF] = [run(1, NAMED, conclusion='success'), run(3, NAMED, conclusion='success')]
+    assert f'{PROOF}: runs are missing on GitHub' in verdict(github, monkeypatch, 'aot-soak')['reason']
+
+
+@pytest.mark.parametrize(('source', 'status'), [(SOURCE, 'FAIL'), (OTHER_SOURCE, 'PASS'), ('', 'FAIL')],
+                         ids=['this server', 'another server', 'no server named'])
+def test_a_gate_that_failed_inside_a_nightly_fails_its_row(github, monkeypatch, source, status):
+    github.runs['nightly-certification.yml'] = [run(1, 'nightly-certification')]
+    github.jobs[1] = [job(f'Candidate server ghcr.io/x@{OTHER_DIGEST} source {source}', 'success'),
+                      job('train / gate_security / report', 'failure')]
+    result = verdict(github, monkeypatch, 'supply')
+    assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+def test_a_nightly_that_never_reached_the_gate_says_nothing(github, monkeypatch):
+    github.runs['nightly-certification.yml'] = [run(1, 'nightly-certification')]
+    github.jobs[1] = [job('resolve', 'failure'), {'name': 'train', 'conclusion': 'skipped', 'steps': []}]
+    assert verdict(github, monkeypatch, 'supply')['status'] == 'PASS'
+
+
+@pytest.mark.parametrize(('report', 'scan', 'status'), [('failure', 'success', 'FAIL'), ('success', 'success', 'PASS')])
+def test_a_gate_that_failed_in_a_release_train_fails_its_row_even_without_a_report(github, monkeypatch, report, scan, status):
+    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1')]
+    unstarted = {'name': 'gate_security / report', 'conclusion': report, 'steps': []}
+    github.jobs[1] = [job('gate_security / scan', scan), unstarted, job('gate_securityish / report', 'failure')]
+    result = verdict(github, monkeypatch, 'supply')
+    assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+def test_a_cite_suite_that_failed_in_the_release_bundle_fails_the_row(github, monkeypatch):
+    github.runs['release-bundle.yml'] = [run(1, f'Release bundle source {SOURCE}'), run(2, 'a pull request', head_branch='feature')]
+    github.jobs[1] = [job('Qualify OGC release candidate / cite-wfs20-conformance / run', 'failure')]
+    assert is_red_for(verdict(github, monkeypatch, 'cite'), 1)
+
+
+@pytest.mark.parametrize(('event', 'commit', 'status'), [
+    ('schedule', SOURCE, 'FAIL'), ('schedule', OTHER_SOURCE, 'PASS'), ('workflow_dispatch', OTHER_SOURCE, 'FAIL')])
+def test_a_cite_suite_that_failed_on_its_own_fails_the_row(github, monkeypatch, event, commit, status):
+    github.runs['edr10-cite-nightly.yml'] = [run(1, 'EDR 1.0 CITE', event=event, head_sha=commit,
+                                                 repository={'full_name': 'honua-io/honua-server'})]
+    github.jobs[1] = [job('cite / run', 'failure')]
+    result = verdict(github, monkeypatch, 'cite')
+    assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+def test_the_server_of_a_train_is_what_its_commit_pins():
+    repository = ReleaseRepository()
+    pinned = others._pinned_server(repository, repository.commit('HEAD'))
+    assert pinned.digest and pinned.source and others._pinned_server(repository, '0' * 40) == Server()
+
+
+def test_a_name_states_its_server_by_digest_candidate_or_source():
+    texts = (SERVER_DIGEST, CANDIDATE.id, f'source {SOURCE}', f'source {OTHER_SOURCE}', OTHER_DIGEST, SOURCE, '')
+    assert [compared(server_of(CANDIDATE), others.server_in(text, CANDIDATE)) for text in texts] == [SAME, SAME, SAME, OTHER, UNKNOWN, UNKNOWN, UNKNOWN]
+
+
+def test_every_workflow_that_runs_a_gate_is_listed():
+    assert unlisted_testers(CONTRACT) == []
+    contract = copy.deepcopy(CONTRACT)
+    supply = next(row for row in contract['rows'] if row['id'] == 'supply')
+    supply['producer']['alsoTestedBy']['gate-security.yml'].pop()
+    [problem] = unlisted_testers(contract)
+    assert "nightly-certification.yml runs gate-security.yml as job 'train / gate_security'" in problem
+
+
+@pytest.mark.parametrize('listed', [
+    [], {'other.yml': []}, {'gate-rc2-aot-soak.yml': []}, {'gate-rc2-aot-soak.yml': [{'repo': 'honua-io/x'}]},
+    {'gate-rc2-aot-soak.yml': [{'repo': 'honua-io/x', 'workflow': 'x.yml', 'jobs': []}]},
+    {'gate-rc2-aot-soak.yml': [{'repo': 'honua-io/x', 'workflow': 'x.yml', 'jobs': ['soak'], 'optional': True}]}])
+def test_a_malformed_list_of_testers_is_refused(listed):
+    contract = copy.deepcopy(CONTRACT)
+    next(row for row in contract['rows'] if row['id'] == 'aot-soak')['producer']['alsoTestedBy'] = listed
+    assert any('alsoTestedBy' in problem for problem in promise.contract_problems(contract))
+
+
+def test_the_nightly_names_the_server_it_tests():
+    nightly = artifacts.load(artifacts.WORKFLOWS / others.NIGHTLY)['jobs']['candidate_server']
+    assert nightly['needs'] == 'resolve'
+    assert nightly['name'] == ('Candidate server ${{ needs.resolve.outputs.server_image }} source ${{ needs.resolve.outputs.server_sha }}')

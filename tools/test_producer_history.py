@@ -23,7 +23,7 @@ class GitHub:
     """Serves runs by workflow file, and the same jobs for every attempt."""
 
     def __init__(self):
-        self.runs = {'gate-security.yml': [], 'release-train.yml': []}
+        self.runs = {'gate-security.yml': []}
         self.jobs = [WORKED]
         self.receipts = {}
 
@@ -38,7 +38,6 @@ class GitHub:
 def github(monkeypatch) -> GitHub:
     servers = {'commit-1': Server(IMAGE, SOURCE), 'commit-2': Server(OTHER_IMAGE, OTHER_SOURCE), 'commit-3': Server(OTHER_IMAGE, SOURCE)}
     monkeypatch.setattr(history, '_locked_at', lambda repository, commit: (OTHER, servers[commit]) if commit in servers else None)
-    monkeypatch.setattr(history, '_pinned_server', lambda repository, commit: servers[commit])
     return GitHub()
 
 
@@ -64,6 +63,16 @@ def test_the_image_a_receipt_observed_replaces_the_named_one(github):
     assert read(github)['runs'][0]['server'] == SAME
 
 
+@pytest.mark.parametrize(('event', 'commit', 'server'), [
+    ('schedule', SOURCE, SAME), ('push', SOURCE, SAME), ('schedule', OTHER_SOURCE, ELSE), ('workflow_dispatch', SOURCE, None)])
+def test_a_scheduled_run_of_the_servers_repository_tested_its_own_commit(github, event, commit, server):
+    github.runs['gate-security.yml'] = [run(1, 'CITE Evidence Report', event=event, head_sha=commit,
+                                            repository={'full_name': 'honua-io/honua-server'})]
+    assert read(github)['runs'][0]['server'] == server
+    github.runs['gate-security.yml'][0]['repository'] = {'full_name': 'honua-io/honua-release'}
+    assert read(github)['runs'][0]['server'] is None
+
+
 def test_a_run_that_passed_on_a_second_attempt_shows_its_first(github):
     github.runs['gate-security.yml'] = [run(1, f'gate {CANDIDATE.id}', conclusion='success')]
     assert [attempt['conclusion'] for attempt in read(github)['runs'][0]['attempts']] == ['success']
@@ -78,42 +87,9 @@ def test_a_deleted_run_after_the_first_of_the_image_is_a_gap(github):
     assert read(github)['gaps'] == ['runs are missing on GitHub, so their results are unknown: numbers 2']
 
 
-def test_a_train_that_failed_this_gate_on_the_image_is_read(github):
-    github.runs['release-train.yml'] = [run(number, 'release-train 2026.1') for number in (1, 2, 3)]
-    github.jobs = [WORKED | {'name': 'gate_security / report'}]
-    assert [found['html_url'] for found in read(github)['runs']] == ['run-1', 'run-3']
-    github.jobs = [WORKED | {'name': 'gate_contract / report'}]
-    assert read(github)['runs'] == []
-
-
-def test_a_failed_train_whose_pins_nobody_can_read_counts(github, monkeypatch):
-    monkeypatch.setattr(history, '_pinned_server', lambda repository, commit: Server())
-    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1')]
-    github.jobs = [WORKED | {'name': 'gate_security / report'}]
-    assert [found['server'] for found in read(github)['runs']] == [UNKNOWN]
-
-
-def test_a_train_whose_gate_did_not_start_its_report_failed_it(github):
-    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1')]
-    report = {'name': 'gate_security / report', 'conclusion': 'failure', 'steps': []}
-    scan = WORKED | {'name': 'gate_security / scan', 'conclusion': 'success'}
-    github.jobs = [scan, report, WORKED | {'name': 'publish'}]
-    [found] = read(github)['runs']
-    assert found['attempts'][0]['fault'] is None and found['attempts'][0]['neverBegan'] is None
-    github.jobs = [report, WORKED | {'name': 'publish'}]
-    assert read(github)['runs'][0]['attempts'][0]['fault'] == 'GitHub ran no step of any job and failed gate_security / report'
-
-
-def test_every_gate_the_train_calls_is_known_by_its_job():
-    called = {row['id']: [history._called_as(name) for name in row['producer'].get('workflows', [])]
-              for row in promise.load_contract()['rows'] if row['id'] in ('supply', 'sdk-contract', 'aot-soak')}
-    assert called == {'sdk-contract': ['gate_contract', 'gate_contract_live'], 'supply': ['gate_sbom', 'gate_security'],
-                      'aot-soak': [None]}
-
-
 def test_the_pins_of_a_commit_derive_the_candidate_its_producers_name():
     repository = history.ReleaseRepository()
     head = repository.commit('HEAD')
     derived = history._locked_at(repository, head)
-    assert derived and derived[1] == history._pinned_server(repository, head) and all(vars(derived[1]).values())
-    assert history._locked_at(repository, '0' * 40) is None and history._pinned_server(repository, '0' * 40) == Server()
+    assert derived and all(vars(derived[1]).values())
+    assert history._locked_at(repository, '0' * 40) is None

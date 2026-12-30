@@ -41,6 +41,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+import other_testers
 import producer_history  # noqa: E402
 import run_history  # noqa: E402
 
@@ -858,8 +859,17 @@ def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     reader = producer_history.Reader(
         lambda url: _get(url, token),
         lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token))
-    return {workflow: producer_history.history(producer_history.Producer(row["id"], producer["repo"], workflow), reader,
-                                               admission.candidate) for workflow in producer["workflows"]}
+    return {workflow: _history(producer_history.Producer(row["id"], producer["repo"], workflow), row, (reader, admission.candidate))
+            for workflow in producer["workflows"]}
+
+
+def _history(producer: producer_history.Producer, row: dict, asked: tuple) -> dict:
+    """The producer's runs with the failures that other workflows found, and why any of them may be missing."""
+    reader, candidate = asked
+    found = [producer_history.history(producer, reader, candidate)]
+    found += [other_testers.failures(tester, reader, candidate)
+              for tester in other_testers.testers_of(producer, row["producer"].get("alsoTestedBy", {}))]
+    return {part: [item for history in found for item in history[part]] for part in ("runs", "gaps")}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
@@ -935,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
     if args.enforce and not report["admissible"]:
-        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'a blocking limit or a refused waiver'}", file=sys.stderr)
+        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
         return 1
     return 0
 

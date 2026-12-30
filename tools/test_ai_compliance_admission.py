@@ -21,11 +21,6 @@ INPUTS = gate.GateInputs(RC_CANDIDATE, "rc", "2026.1-rc.3", NOW)
 WHITE_HAT_CONTROL = "HONUA-AI-014"
 
 
-@pytest.fixture(autouse=True)
-def every_failure_is_read(monkeypatch):
-    monkeypatch.setattr(promise, "UNREAD_FAILURES", ())
-
-
 def _record(row: dict) -> dict:
     if row["id"] == promise.SECURITY_SUMMARY_ROW:
         return {promise.MANIFEST_INPUT: {"actor": "mikemcdougall", "receipt": receipt(row["id"])}}

@@ -23,8 +23,11 @@ INPUT_CHECKS = {'Use the immutable candidate inputs': 'its inputs were refused',
                 'Refuse a dispatch while another run is active': 'another run was active'}
 REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
-HISTORY_LIMIT = ('If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. '
-                 'Runs deleted before that are found and are red.')
+HISTORY_LIMITS = (
+    'If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. Runs deleted before '
+    'that are found and are red.',
+    'A failed run that names no server counts against every candidate, unless it started before the source commit of the '
+    'candidate existed.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
 
@@ -85,8 +88,11 @@ def counts_against(comparison: str | None) -> bool:
     return comparison in (SAME, UNKNOWN)
 
 
-def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
-    """Every run of a workflow on every branch, and how many GitHub counts."""
+def every_run(workflow_url: str, read: ReadJson, since: str = '') -> tuple[list[dict], int]:
+    """Every run of a workflow on every branch, and how many GitHub counts.
+
+    With `since`, reading ends with the first page that reaches a run from before that time, and only the runs that were
+    read are counted."""
     runs: dict[int, dict] = {}
     total, older = 0, ''
     while True:
@@ -97,6 +103,8 @@ def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
             total = max(total, answer['total_count'])
             if len(answer['workflow_runs']) < _PAGE_RUNS:
                 return list(runs.values()), total
+            if min(run['created_at'] for run in answer['workflow_runs']) < since:
+                return list(runs.values()), len(runs)
         if len(runs) == before:
             return list(runs.values()), total
         older = '&created=' + urllib.parse.quote(f'<={min(run["created_at"] for run in runs.values())}')
@@ -118,7 +126,8 @@ def gaps(listed: tuple[list[dict], int], own: Iterable[int], asking: int = 0) ->
     return found
 
 
-def _jobs(attempt_url: str, read: ReadJson) -> list[dict]:
+def jobs_of(attempt_url: str, read: ReadJson) -> list[dict]:
+    """Every job of one attempt."""
     jobs: list[dict] = []
     page = 1
     while True:
@@ -170,7 +179,7 @@ def read_attempts(run: dict, run_url: str, read: ReadJson, is_judged: Callable[[
 
 
 def _read_attempt(attempt: dict, attempt_url: str, read: ReadJson, is_judged: Callable[[str], bool]) -> dict:
-    jobs = [job for job in _jobs(attempt_url, read) if is_judged(str(job.get('name')))]
+    jobs = [job for job in jobs_of(attempt_url, read) if is_judged(str(job.get('name')))]
     finished = attempt.get('status', 'completed') == 'completed'
     actor = (attempt.get('triggering_actor') or attempt.get('actor') or {}).get('login')
     return {'run': attempt['html_url'], 'actor': actor, 'conclusion': attempt.get('conclusion'),

@@ -84,7 +84,6 @@ class Promotion:
 
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
-    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ())
     return Promotion(tmp_path, monkeypatch)
 
 
