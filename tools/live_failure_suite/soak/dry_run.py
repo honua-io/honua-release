@@ -1,4 +1,4 @@
-"""Judges a dry run: every part planned its soak on GitHub, none reached AWS, and the verdict does not take it for a soak."""
+"""Judges a dry run: each part planned its soak on GitHub, none reached AWS, and the verdict takes it for no soak."""
 
 from __future__ import annotations
 
