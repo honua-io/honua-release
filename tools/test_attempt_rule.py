@@ -158,15 +158,20 @@ def test_a_candidate_without_an_image_matches_no_run_by_that():
     assert compared(Server(None, None), Server(None, None)) == UNKNOWN
 
 
-SHARED_QUEUES = {'gate-contract.yml', 'gate-contract-live.yml', 'gate-sbom.yml', 'gate-security.yml', 'release-gates.yml'}
+SHARED_QUEUES = {'gate-contract.yml', 'gate-contract-live.yml', 'gate-sbom.yml', 'gate-security.yml'}
 
 
 def test_every_producer_here_checks_its_inputs_before_it_works():
     workflows = promise.ROOT / '.github' / 'workflows'
     built = [row['producer'] for row in promise.load_contract()['rows'] if row['producer']['state'] == 'built']
     names = {name for producer in built if producer.get('repo') == 'honua-io/honua-release' for name in producer['workflows']}
-    for name in {*names, 'release-gates.yml'}:
+    for name in names:
         workflow = yaml.safe_load((workflows / name).read_text(encoding='utf-8'))
-        assert INPUT_CHECKS & {step.get('name') for job in workflow['jobs'].values() for step in job.get('steps', [])}, name
+        assert set(INPUT_CHECKS) & {step.get('name') for job in workflow['jobs'].values() for step in job.get('steps', [])}, name
         assert workflow['concurrency']['cancel-in-progress'] is False, f'{name}: a second dispatch would cancel a running one'
         assert name not in SHARED_QUEUES or workflow['concurrency']['queue'] == 'max', f'{name}: a third dispatch would replace a waiting one'
+
+
+def test_a_dispatch_refused_because_another_run_was_active_never_began():
+    refused = job(('Set up job', 'success'), ('Refuse a dispatch while another run is active', 'failure'), ('Refuse a lock', 'skipped'))
+    assert never_began('failure', [refused, WAITED | {'conclusion': 'skipped'}]) == 'another run was active'

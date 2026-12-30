@@ -54,6 +54,13 @@ AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 UNREADABLE = "unreadable"
+UNREAD_FAILURES = (
+    "aot-soak, aot-regression: honua-server's rc2-rigor-producers.yml tests the image, and a failed proof there starts no "
+    "gate run, so this report cannot see it",
+    "sdk-contract, supply and every other gate that nightly-certification.yml runs through its release train: a failure "
+    "there belongs to the nightly run, which this report does not read",
+    "cite: honua-server's release-bundle.yml also runs the CITE suites, and this report does not read its runs",
+)
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
@@ -529,7 +536,8 @@ def _apply_rulings(rows: list[dict], rulings: dict, candidate: Candidate) -> tup
 
 
 def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
-    """The admission report for one candidate. Admissible only when every row passes or is validly waived."""
+    """The admission report for one candidate. Admissible only when every row passes or is validly waived, and only while
+    no failure can stay unread."""
     rows = [evaluate_row(row, records.get(row["id"]) or {}, admission) for row in contract["rows"]]
     rows, refused = _apply_rulings(rows, admission.rulings, admission.candidate)
     red = [row["id"] for row in rows if row["status"] not in ("PASS", "WAIVED")]
@@ -537,9 +545,10 @@ def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
         "schema": REPORT_SCHEMA,
         "candidateId": admission.candidate.id,
         "evaluatedAt": admission.now.replace(microsecond=0).isoformat(),
-        "admissible": not red and not refused,
+        "admissible": not red and not refused and not UNREAD_FAILURES,
         "red": red,
         "rows": rows,
+        "blockingLimits": list(UNREAD_FAILURES),
         "limits": [HISTORY_LIMIT],
         "waivers": [row["waiver"] for row in rows if row["status"] == "WAIVED"],
         "refusedWaivers": refused,
@@ -550,6 +559,7 @@ def render_markdown(report: dict) -> str:
     lines = [f"Candidate `{report['candidateId']}`. Admissible: **{'yes' if report['admissible'] else 'no'}**", "",
              "| Row | Status | Reason |", "|---|---|---|"]
     lines += [f"| `{row['id']}` | {row['status']} | {row.get('reason', '')} |" for row in report["rows"]]
+    lines += [f"\nBlocking limit, no candidate can be admitted: {limit}." for limit in report["blockingLimits"]]
     for row in report["rows"]:
         lines += [f"\nRetried `{row['id']}`: {retry['failedRun']} failed ({retry['problem']}; {retry['fault']}), then "
                   f"{retry['retryRun']} passed" for retry in row.get("retries", ())]

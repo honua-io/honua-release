@@ -18,7 +18,9 @@ from aws_refusals import REFUSAL_CODES
 ReadJson = Callable[[str], dict]
 TRUNK = 'trunk'
 SAME, UNKNOWN, OTHER = 'same', 'unknown', 'other'
-INPUT_CHECKS = frozenset({'Use the immutable candidate inputs', 'Refuse a lock its source commit does not derive'})
+INPUT_CHECKS = {'Use the immutable candidate inputs': 'its inputs were refused',
+                'Refuse a lock its source commit does not derive': 'its inputs were refused',
+                'Refuse a dispatch while another run is active': 'another run was active'}
 REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 HISTORY_LIMIT = ('If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. '
@@ -133,17 +135,18 @@ def _ran_a_step(job: dict) -> bool:
     return job.get('steps') != []
 
 
-def _refused_its_inputs(job: dict) -> bool:
-    return any(step.get('name') in INPUT_CHECKS and step.get('conclusion') == 'failure' for step in job.get('steps') or [])
+def _refusal(job: dict) -> str | None:
+    return next((INPUT_CHECKS[step['name']] for step in job.get('steps') or []
+                 if step.get('name') in INPUT_CHECKS and step.get('conclusion') == 'failure'), None)
 
 
 def never_began(conclusion: str | None, jobs: Sequence[dict]) -> str | None:
     """Why a finished attempt never began its work, or None when it may have begun. Only GitHub's step record decides."""
-    refused = [job for job in jobs if _refused_its_inputs(job)]
+    refusals = [reason for job in jobs if (reason := _refusal(job))]
     waited = [job for job in jobs if not _ran_a_step(job) and job.get('conclusion') in ('cancelled', 'skipped')]
-    if conclusion == 'success' or len(refused) + len(waited) < len(jobs):
+    if conclusion == 'success' or len(refusals) + len(waited) < len(jobs):
         return None
-    return 'its inputs were refused' if refused else f'{conclusion} before any step ran'
+    return refusals[0] if refusals else f'{conclusion} before any step ran'
 
 
 def unstarted_fault(jobs: Sequence[dict]) -> str | None:

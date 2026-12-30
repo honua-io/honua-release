@@ -19,11 +19,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-gates
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   lock:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
@@ -44,6 +39,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      # A run costs hours and real money, so a second dispatch is refused here instead of waiting in a queue.
+      - name: Refuse a dispatch while another run is active
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 tools/driver_history.py alone --run-id "$RUN_ID"
       - name: Refuse a lock its source commit does not derive
         id: verify
         env:

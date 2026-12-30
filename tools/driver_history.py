@@ -25,6 +25,18 @@ REPORTING_JOBS = ('verdict',)
 SOURCE = window.ReceiptSource(REPOSITORY, DRIVER, f'{VERDICT_ARTIFACT}.json', VERDICT_ARTIFACT)
 
 
+def require_alone(run_id: int, token: str) -> None:
+    """Refuse this driver run while another one is active. Of two new runs the later one yields; a re-run always does."""
+    listed, _ = every_run(f'{window.API}/repos/{REPOSITORY}/actions/workflows/{DRIVER}', lambda url: window._get(url, token))
+    own = next((run for run in listed if run['id'] == run_id), None)
+    if own is None:
+        raise ValueError('GitHub does not list this run yet, so other active runs may be missing too')
+    active = [run['html_url'] for run in listed if run['id'] != run_id and run['status'] != 'completed'
+              and (run['run_number'] < own['run_number'] or own['run_attempt'] > 1)]
+    if active:
+        raise ValueError(f'another driver run is active: {", ".join(active)}')
+
+
 def _names(candidate: promise.Candidate) -> tuple:
     """What the title of a driver run carries, so that a run of the same image or source is found."""
     return candidate.id, candidate.identities['serverDigest'], candidate.server_sha
@@ -70,6 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     earlier.add_argument('--out', type=Path, required=True)
     named = commands.add_parser('named', help='refuse a run title that later runs could not find')
     named.add_argument('--title', required=True)
+    alone = commands.add_parser('alone', help='refuse this run while another one is active')
+    alone.add_argument('--run-id', type=int, required=True)
     for command in (earlier, named):
         command.add_argument('--platform-lock', type=Path, required=True)
     return parser
@@ -81,15 +95,20 @@ def _require_named(candidate: promise.Candidate, title: str) -> None:
         raise ValueError(f'the run is named {title!r}, without {", ".join(map(str, missing)) or LIVE_TITLE}')
 
 
+def _candidate(arguments: argparse.Namespace) -> promise.Candidate:
+    return promise.Candidate.from_lock(arguments.platform_lock.read_bytes())
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     problem, found = None, {'runs': [], 'notCounted': [], 'gaps': []}
     try:
-        candidate = promise.Candidate.from_lock(arguments.platform_lock.read_bytes())
-        if arguments.command == 'named':
-            _require_named(candidate, arguments.title)
+        if arguments.command == 'alone':
+            require_alone(arguments.run_id, os.environ['GH_TOKEN'])
+        elif arguments.command == 'named':
+            _require_named(_candidate(arguments), arguments.title)
         else:
-            found = earlier_runs(candidate, (arguments.run_id, arguments.run_number), os.environ['GH_TOKEN'])
+            found = earlier_runs(_candidate(arguments), (arguments.run_id, arguments.run_number), os.environ['GH_TOKEN'])
     except (OSError, ValueError, KeyError, TypeError, HTTPException) as error:
         problem = f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()
         found['gaps'].append(f'the history could not be read: {problem}')

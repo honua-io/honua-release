@@ -213,7 +213,7 @@ def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
     assert result["status"] == "PASS" and result["retries"] == [{
         "workflow": "gate-rc2-aot-soak.yml", "failedRun": "https://github.com/run/1", "problem": "run conclusion failure",
         "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
-    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "waivers": [],
+    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [],
                                       "refusedWaivers": []})
     assert "https://github.com/run/1" in report and FAULT in report
     assert "one full retry is allowed" in verdict("aot-soak", [lost_soak(1, 9)])["reason"]
@@ -272,7 +272,7 @@ def test_a_run_that_never_began_is_listed_but_is_no_attempt():
     result = verdict("aot-soak", [idle, lost_soak(1, 8), soak(2, 10)])
     assert result["status"] == "PASS" and result["notCounted"] == listed
     assert "https://github.com/run/3 by someone, its inputs were refused" in promise.render_markdown(
-        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "waivers": [], "refusedWaivers": []})
+        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [], "refusedWaivers": []})
     alone = verdict("aot-soak", [idle])
     assert alone["status"] == "FAIL" and alone["notCounted"] == listed
 
@@ -511,3 +511,14 @@ def test_security_summary_v2_row_is_reusable_by_admitted_report_check():
     assert v1._admitted_security_row_valid(run_rec, v1_candidate, NOW) == sec
     mismatched = {**v2_report, "candidateId": "sha256:" + "0" * 64}
     assert v1._admitted_security_row_valid({"actor": "mikemcdougall", "reports": [mismatched]}, v1_candidate, NOW) is None
+
+
+def test_no_candidate_is_admitted_while_a_failure_can_stay_unread(monkeypatch):
+    unread = " ".join(promise.UNREAD_FAILURES)
+    assert all(name in unread for name in ("rc2-rigor-producers.yml", "nightly-certification.yml", "release-bundle.yml"))
+    monkeypatch.setattr(promise, "evaluate_row", lambda row, record, admission: {"id": row["id"], "status": "PASS"})
+    result = promise.evaluate(CONTRACT, {}, ADMISSION)
+    assert result["red"] == [] and result["admissible"] is False
+    assert "Blocking limit, no candidate can be admitted: aot-soak" in promise.render_markdown(result)
+    monkeypatch.setattr(promise, "UNREAD_FAILURES", ())
+    assert promise.evaluate(CONTRACT, {}, ADMISSION)["admissible"] is True

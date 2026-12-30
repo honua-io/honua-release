@@ -101,6 +101,22 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     assert '403: rate limit exceeded' in gap and f'/{history.DRIVER}/runs' in gap
 
 
+@pytest.mark.parametrize(('others', 'attempt', 'code'), [
+    ([driver_run(8)], 1, 0), ([driver_run(8, status='in_progress')], 1, 1), ([driver_run(8, status='queued')], 1, 1),
+    ([driver_run(8, status='waiting', head_branch='feature')], 1, 1), ([driver_run(10, status='queued')], 1, 0),
+    ([driver_run(10, status='in_progress')], 2, 1)],
+    ids=['another run ended', 'one runs', 'one is queued', 'one waits for approval', 'a later one yields itself', 'a re-run yields'])
+def test_a_dispatch_while_another_driver_run_is_active_is_refused(github, monkeypatch, others, attempt, code):
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    github['runs'] = [driver_run(OWN_RUN, status='in_progress', run_attempt=attempt), *others]
+    assert history.main(['alone', '--run-id', str(OWN_RUN)]) == code
+
+
+def test_a_run_that_github_does_not_list_yet_is_refused(github, monkeypatch):
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    assert history.main(['alone', '--run-id', str(OWN_RUN)]) == 1
+
+
 @pytest.mark.parametrize(('title', 'code'), [
     (f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha} (with live AWS)', 0),
     (f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha}', 1),

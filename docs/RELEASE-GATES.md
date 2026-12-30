@@ -113,6 +113,12 @@ A fault in our own gate code has no such record yet, so it needs a new server so
 Do not delete a run. A missing run number is red, because its result is unknown. One case cannot be seen: if someone
 deletes the newest run of a workflow, nothing shows it until that workflow runs again. The verdict repeats this limit.
 
+Some workflows test the server image without a gate run that records their failure: honua-server's
+`rc2-rigor-producers.yml` and `release-bundle.yml`, and the release train inside `nightly-certification.yml`. Until the
+verdict reads them it prints each as a blocking limit and cannot be `proven`. Start no nightly for a candidate until then.
+
+Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait.
+
 If GitHub refuses a read, the verdict is red and says which address could not be read.
 
 ## Read the verdict
