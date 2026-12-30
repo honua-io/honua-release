@@ -105,6 +105,7 @@ def test_each_part_may_have_one_attempt_excused():
 
 @pytest.mark.parametrize("facts", [
     {"reasons": [LOST, REFUSED]}, {"reasons": [REFUSED, LOST]}, {"rigReasons": []}, {"refusedCalls": []},
+    {"reasons": [], "rigReasons": []},
     {"refusedCalls": [{**CALL, "isOwn": False}]}, {"refusedCalls": [{**CALL, "at": ""}]},
     {"refusedCalls": [{**CALL, "code": ""}]}, {"refusedCalls": [{**CALL, "called": ""}]},
     {"teardown": {"nothingLeft": False, "left": ["a database"]}}, {"ledger": None}, {"runToken": "99-1"},

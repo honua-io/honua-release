@@ -18,7 +18,7 @@ from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.plan import PlannedInjection, SoakPlan, SoakRequest
 from tools.live_failure_suite.soak.procedures import DatabaseStopped
 from tools.live_failure_suite.soak.report import NO_TIME_LEFT, UNVERIFIED_WRITES, SoakRun
-from tools.live_failure_suite.soak.rig_evidence import RigEvidence
+from tools.live_failure_suite.soak.rig_evidence import NO_LASTING_QUIET_KNOWN, RigEvidence
 from tools.live_failure_suite.soak.runner import SoakRunner
 
 FIRST_CASE_ENDS = 316.0
@@ -80,6 +80,13 @@ def test_a_check_that_was_refused_at_the_end_is_not_put_down_to_the_rig():
     subject.issue_state = "closed"
     refuse_a_read(subject, "logs", "filter-log-events")
     assert "log could not be searched" in product_reasons(subject)
+
+
+def test_a_reason_without_words_of_a_refusal_is_not_explained():
+    assert not EVIDENCE.explains("") and not EVIDENCE.explains(NO_LASTING_QUIET_KNOWN)
+    assert EVIDENCE.explains(NO_LASTING_QUIET_KNOWN + ERROR)
+    ended_otherwise = SoakRun(SoakPlan(SoakRequest(1, 120, StackVariant.STANDARD), ()), problems=["something else"])
+    assert UNVERIFIED_WRITES in ended_otherwise.reasons and not ended_otherwise.rig_reasons
 
 
 def test_a_refused_script_of_the_installer_is_no_call_of_the_suite():
