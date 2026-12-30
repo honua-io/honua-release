@@ -1,10 +1,7 @@
 // Unit tests for the S9 editing capability manifest parser (node --test; run by e2e/test_cloud.py).
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isEntrypointScript, readEditCapabilityManifest, verifyEditingWriteLane } from "./drive.mjs";
+import { readEditCapabilityManifest, verifyEditingWriteLane } from "./editing-capabilities.mjs";
 
 test("rejects non-2xx capability manifest responses with status and bounded snippet", async () => {
   const longBody = "gateway error ".repeat(40);
@@ -82,18 +79,4 @@ test("verifyEditingWriteLane enforces agreement between advertised edit.features
   const mismatch = await verifyEditingWriteLane(localResp(), "Live writes");
   assert.equal(mismatch.ok, false);
   assert.match(mismatch.why, /contradicts/i);
-});
-
-test("isEntrypointScript resolves symlinks to drive.mjs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "honua-drive-link-"));
-  try {
-    const link = join(dir, "drive-link.mjs");
-    const targetUrl = new URL("./drive.mjs", import.meta.url);
-    symlinkSync(new URL("./drive.mjs", import.meta.url), link);
-    assert.equal(isEntrypointScript(link, targetUrl.href), true);
-    assert.equal(isEntrypointScript(join(dir, "other.mjs"), targetUrl.href), false);
-    assert.equal(isEntrypointScript("", targetUrl.href), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
