@@ -13,6 +13,7 @@ import release_promise_v2 as promise
 from test_rc_gate_window import NOW, _eval, _report, _run
 from test_upgrade_lock_binding import _case as _upgrade_case
 
+from attempt_rule import every_run
 import upgrade_lock_binding
 
 
@@ -167,8 +168,8 @@ def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horiz
     monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: {"run": run_id})
     history, complete = w._completed_history("https://api/runs?branch=trunk", "t", since - w.RERUN_HORIZON)
     assert complete and len(history) == len({run["id"] for run in history}) == 1479
-    executed = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", since)
-    assert {run["id"] for run in executed} == set(range(1, 281))
+    listed, total = every_run("https://api/workflows/ci.yml", lambda url: w._get(url, "t"))
+    assert len(listed) == total == 1479
 
 
 @pytest.mark.parametrize("failing,answer", [
@@ -213,12 +214,10 @@ def test_a_listing_without_a_readable_total_is_incomplete(monkeypatch, total):
 
 def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):
     monkeypatch.setattr(w, "_get", _listing([], pages=w._HISTORY_PAGES + 1))
-    admission = promise.Admission(promise.Candidate("sha256:" + "1" * 64, {}, "a" * 40), NOW, dt.timedelta(days=7))
-    records = w.fetch_promise_records(promise.load_contract(), "t", admission)
-    for row in promise.load_contract()["rows"]:
-        if row["id"] in ("full-ci", "cite"):
-            verdict = promise.evaluate_row(row, records[row["id"]], admission)
-            assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
+    admission = promise.Admission(promise.Candidate("sha256:" + "1" * 64, {"serverDigest": None}, "a" * 40), NOW, dt.timedelta(days=7))
+    [row] = [row for row in promise.load_contract()["rows"] if row["id"] == "full-ci"]
+    verdict = promise.evaluate_row(row, w._row_runs(row, "t", admission), admission)
+    assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
 
 
 def test_fractional_and_whole_second_timestamps_order_as_instants():
