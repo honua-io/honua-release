@@ -204,8 +204,11 @@ canary described there are still owed under #386/#381; missing artifacts fail cl
   signs the publication tag with gitsign, pushes `refs/tags/<tag>`, verifies the published tag
   against the certified commit, and runs `gh release create` with the lock assets listed in the
   job. If the tag already exists it verifies instead of re-signing. If the GitHub release already
-  exists it exits 1 and does not overwrite it. `promote.yml` does not move an npm dist-tag, a
-  container `:stable` or `:2026.1` tag, or a Helm channel. See
+  exists it exits 1 and does not overwrite it. It dispatches `honua-server`'s
+  `promote-server-tags.yml` on the `ga` channel to move GHCR GA tags (`:<version>`,
+  `:<version>-aot`, `:<year>.<n>` for patch releases, `:latest`, and `:latest-aot`).
+  `promote.yml` does not move an npm dist-tag, a `:stable` tag, a Helm channel, or an
+  install-manifest channel. See
   [RELEASE-WITHDRAWAL.md](RELEASE-WITHDRAWAL.md). No rebuild or unsigned update channel ships.
 - [ ] Archive the readiness decision, lock, signatures, full receipts, approval and publication URLs.
   Preserve the previous promoted lock as rollback target and the next cut's upgrade baseline.

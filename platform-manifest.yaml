@@ -1716,9 +1716,11 @@ evidenceSources:
 #                         durable workflow definition/run and source high-water-mark stores in
 #                         PostgreSQL (honua.workflow_definitions, _runs and the cursor tables).
 #
-# The objectives are deployment-owned LIMITS the drill is measured against, matching the 900 s / 300 s
-# recovery targets the DR evidence template already carries. They are not measurements and they are
-# not a support commitment for any other topology: AWS remains unqualified in 2026.1.
+# The objectives are deployment-owned LIMITS the local Docker drill is measured against, matching
+# the 900 s / 300 s recovery targets the DR evidence template already carries. They are not
+# measurements and they are not a support commitment for any other topology: AWS ECS Fargate
+# capacity and recovery targets (throughput, RPO, and RTO) remain unmeasured and unqualified in
+# 2026.1. Local Docker measurements do not apply to or qualify AWS ECS Fargate.
 disasterRecovery:
   topology: local-docker-single-tenant
   objectives:

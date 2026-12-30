@@ -21,7 +21,7 @@ upgrade evidence before certifying the pair. The candidate container must report
 from the admin capabilities endpoint, and its pulled image must carry the same
 `org.opencontainers.image.version` label. Missing or mismatched versions fail admission,
 even when the upgrade itself succeeds. The receipt records both observations and verifies
-that they came from the selected amd64 candidate image. This check covers the server; it
+that they came from the selected Compose `linux/amd64` candidate image. This check covers the server; it
 does not certify Console, CLI or documentation version surfaces.
 
 ## 1. Identify the exact release artefacts
@@ -104,7 +104,7 @@ schema newer than binary. Run it as a one-shot Job or `docker compose run`, then
 Check the following after the upgrade:
 
 - `public.schema_versions` advanced, and the highest script equals the release's `dbSchema`.
-- `/healthz/ready` is healthy and `helm test` passes.
+- `/healthz/ready` is healthy, and for releases that ship a Helm chart, `helm test` passes.
 - Verify that GeoServices queries still return the expected rows for your own data.
 
 ## 5. Roll back: the boundary
@@ -157,11 +157,13 @@ x86_64 runner (`e2e/harness/upgrade-chaos.sh`, scenario `compose-upgrade-rollbac
 `compose.yaml` ([CUSTOMER-INSTALL.md](CUSTOMER-INSTALL.md)) for installed package qualification; its
 server service is named `honua` instead of `server`. The harness topology does not certify the
 shipped package. Sections 1, 2 and 4 apply; the older-image compatibility probes in section 5 are
-not GA acceptance criteria. 2026.1 is x86_64 only: pull and run `linux/amd64` images.
+not GA acceptance criteria. The Compose upgrade gate runner is `x86_64` and pulls `linux/amd64` images;
+2026.1 production deployments target AWS ECS on Fargate ARM64 (`linux/arm64`).
 
 1. **Record the image you run now.** Retain it with the pre-upgrade backup. Read it from your `compose.yaml`
    or `.env` (`HONUA_SERVER_IMAGE=ghcr.io/honua-io/honua-server@sha256:…`), never from a tag.
-2. **Pull the new digest.** Take it from the release (section 1) and pull it before you stop
+2. **Pull the new digest.** Take it from the release (section 1) and pull the `linux/amd64` image for
+   this Compose path before you stop
    anything: `docker pull --platform linux/amd64 ghcr.io/honua-io/honua-server@sha256:<new>`.
 3. **Back up the database** (mandatory, section 2):
    `docker compose exec -T db pg_dump -U honua -d honua -Fc > pre-upgrade.dump`.
