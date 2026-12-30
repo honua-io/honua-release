@@ -284,6 +284,24 @@ def artifact_digest(client, job_id, artifact, maximum):
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
+def _poll_job_status(client, path):
+    try:
+        return client.request("GET", path)
+    except ServerRefusal:
+        raise
+    except DeploymentError:
+        return None
+
+
+def _job_completed(job, job_id):
+    if job.get("jobId") != job_id:
+        raise DeploymentError("Polled job identity changed")
+    status = str(job.get("status", "")).lower()
+    if status in {"failed", "cancelled", "canceled", "dismissed"}:
+        raise DeploymentError("Smoke job terminated without success; inspect authorized job diagnostics")
+    return status in {"completed", "succeeded", "successful"}
+
+
 def smoke(client, lock, binding, fixture, key, *, timeout=600, sleep=time.sleep, clock=time.monotonic,
           read_artifact=artifact_digest, record_job=None):
     process = lock["process"]["name"]
@@ -297,14 +315,9 @@ def smoke(client, lock, binding, fixture, key, *, timeout=600, sleep=time.sleep,
     path = "/api/v1/admin/jobs/" + job_id
     deadline = clock() + timeout
     while True:
-        job = client.request("GET", path)
-        if job.get("jobId") != job_id:
-            raise DeploymentError("Polled job identity changed")
-        status = str(job.get("status", "")).lower()
-        if status in {"completed", "succeeded", "successful"}:
+        job = _poll_job_status(client, path)
+        if job is not None and _job_completed(job, job_id):
             break
-        if status in {"failed", "cancelled", "canceled", "dismissed"}:
-            raise DeploymentError("Smoke job terminated without success; inspect authorized job diagnostics")
         if clock() >= deadline:
             raise DeploymentError("Smoke deadline exceeded; job may still be running and requires inspection")
         sleep(2)

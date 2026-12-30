@@ -639,3 +639,91 @@ def test_unactivated_pin_reconciliation_refuses_unreviewed_versions_or_digests(d
     live.update(changed)
     with pytest.raises(deploy.DeploymentError):
         deploy.promotion_predecessor(state,lock["process"]["name"],current,client=FakeServer(lock,live))
+
+
+def _smoke_fixture_and_server(lock, poll_outcomes):
+    expected_hash = "sha256:" + hashlib.sha256(b"expected result").hexdigest()
+    fixture = {"params": {"distance": 5}, "declaredScope": [], "expectedArtifacts": [
+        {"label": "summary.json", "sha256": expected_hash, "maxBytes": 1024}]}
+    polls = iter(poll_outcomes)
+
+    class PollingServer:
+        def __init__(self):
+            self.poll_count = 0
+
+        def request(self, method, path, body=None, **kwargs):
+            if method == "POST":
+                return {"jobId": "job-1"}
+            if path.endswith("/diagnostics"):
+                return {"jobId": "job-1", "release": {
+                    "lockDigest": gate.digest(lock), "sourceRef": lock["source"]["sha"],
+                    "processRelease": lock["process"]["name"], "bindingVersion": "4"}}
+            if "artifacts?" in path:
+                return {"jobId": "job-1", "items": [{"label": "summary.json", "availability": "available"}]}
+            self.poll_count += 1
+            outcome = next(polls)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    return fixture, expected_hash, PollingServer()
+
+
+def test_smoke_retries_transient_poll_error_and_succeeds(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.DeploymentError("Server refused GET request (HTTP 502)"),
+        {"jobId": "job-1", "status": "Completed"},
+    ])
+    sleeps = []
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    result = deploy.smoke(
+        server, lock, {"bindingVersion": 4}, fixture, "smoke-retry",
+        timeout=60, sleep=fake_sleep, clock=lambda: now[0],
+        read_artifact=lambda c, j, a, m: expected_hash,
+    )
+    assert result["status"] == "pass"
+    assert server.poll_count == 2
+    assert sleeps == [2]
+
+
+def test_smoke_aborts_immediately_on_server_refusal_during_poll(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.ServerRefusal("Server refused GET request (HTTP 403)"),
+        {"jobId": "job-1", "status": "Completed"},
+    ])
+    sleeps = []
+    with pytest.raises(deploy.ServerRefusal, match="HTTP 403"):
+        deploy.smoke(
+            server, lock, {"bindingVersion": 4}, fixture, "smoke-refusal",
+            timeout=60, sleep=sleeps.append, clock=lambda: 0.0,
+            read_artifact=lambda c, j, a, m: expected_hash,
+        )
+    assert server.poll_count == 1
+    assert sleeps == []
+
+
+def test_smoke_times_out_when_transient_poll_errors_persist_past_deadline(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.DeploymentError("Server refused GET request (HTTP 502)"),
+        deploy.DeploymentError("Server refused GET request (HTTP 503)"),
+    ])
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        now[0] += seconds
+
+    with pytest.raises(deploy.DeploymentError, match="Smoke deadline exceeded"):
+        deploy.smoke(
+            server, lock, {"bindingVersion": 4}, fixture, "smoke-timeout",
+            timeout=2, sleep=fake_sleep, clock=lambda: now[0],
+            read_artifact=lambda c, j, a, m: expected_hash,
+        )
+    assert server.poll_count == 2
