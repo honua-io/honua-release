@@ -140,7 +140,7 @@ python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 
 
 **Try a run without AWS first.** With `soak_dry_run: true` the same workflow draws the matrix, plans every part, uploads
 the reports and asks for the verdict, but each part stops before it assumes a role. The run always ends red: its verdict
-is a `fail`, and no verdict ever counts its parts, however they ended. What counts is the step "Check that the dry run went as a
+is a `fail`, and no verdict counts a part that did not begin its install. What counts is the step "Check that the dry run went as a
 soak would, up to AWS". It says nothing about the roles, the reservation of the account or the server.
 
 The same seed, minutes and variant draw the same faults only from the same catalogue, which `catalogue` identifies.
@@ -151,18 +151,30 @@ A soak has the account for itself, because its installs share the account's thre
 limits. `tools/gate_reservation.py` keeps the two sides apart:
 
 - Before each of its installs the soak refuses if a run of another installing workflow is under way, if a gate stack
-  that is not one of its own parts is live, or if the detector or the recorder does not exist yet. The first install
-  would otherwise own it, and take it away from the others when it is deleted.
+  that is not one of its own parts is live, if one of its own parts ended without being deleted, or if the detector or
+  the recorder does not exist yet. The first install would otherwise own it, and take it away from the others when it
+  is deleted.
 - Before its first role, every other workflow that installs refuses while a soak is under way.
 - Runs of this workflow wait for each other.
+- A run of the suite with groups of cases (`cases: "a,b;c"`, one install for each group) follows the same rules.
+  Every group is checked before the first install: a case that does not exist, does not fit the variant or lacks its
+  image ends the run.
 
 GitHub shows a run from its dispatch on, so when both start at once at least one of them sees the other.
 An install that someone starts by hand, outside GitHub, does not ask and is not stopped. The check before each part is
 the guard against it: the next part finds the live stack and refuses.
 
-The account allows five NAT gateways in a zone. An install in high availability uses one in each of its zones, and other
-installs hold some, so three parts side by side are the most that fit today. More than four never fit: a region allows five trails, one is
-standing, and each install creates one.
+At most four installs fit side by side: a region allows five trails, one is standing, and each install creates one. The
+account's ten NAT gateways in a zone are enough for that, because an install uses at most one in each of its zones.
+
+An install that was not deleted still uses those limits. When the job of a part or group is over and its stack is still
+there, or its teardown failed, no other install of the run starts: each remaining one is red and says what is left. The
+hourly reaper deletes a stack once it is six hours old. After a failed teardown, use "Re-run failed jobs" once
+nothing is left. Re-running only another part refuses, because GitHub still shows the failed teardown of the job that
+did not run again.
+
+Installs side by side register their sign-in callbacks one after the other. `sign-in-callback.json` in each report, and
+`signInCallback` in its summary, say how many tries that took, how long, and why AWS refused the earlier ones.
 
 ## Why it cannot reach another install
 
