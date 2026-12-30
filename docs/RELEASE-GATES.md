@@ -110,6 +110,14 @@ each package runs in its own matrix job with its own 1-hour chained AWS session 
 `merge` writes one fail-closed `case-results.json`. The customer package is checked by digest only, as the release
 promise says.
 
+The `other-conformance` case runs the six remaining conformance suites (`edr`, `coveragejson`, `geotiff`, `cng`,
+`ogc-api-building-block`, and `ogc-api-maps`) against the locked candidate server digest through
+`.github/workflows/other-conformance-suites.yml` and normalizes their disparate outputs in
+`tools/other_conformance_suites.py` into one fail-closed `honua.gate-case-results/v1` artifact bound to
+`candidateLockSha256`. It uses local Docker containers without live AWS or cloud credentials, and can also be
+dispatched directly with `-F candidate_lock=@candidate-lock.json`. Any missing, failed, or mismatched-candidate suite
+fails `other-conformance`.
+
 ### Parameter-packages `gate` environment variables and standing AWS resources
 
 Beyond the shared `HONUA_GATE_CFN_ROLE_ARN`, `HONUA_GATE_ADMIN_EMAIL`, and `HONUA_GATE_OIDC_*` variables, the

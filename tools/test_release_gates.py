@@ -524,3 +524,56 @@ def test_missing_condition_coverage_in_parameter_packages_fails_closed(run, tmp_
     assert no_cognito['cases'][0]['status'] == pp.FAILED
     assert 'default Cognito sign-in' in no_cognito['cases'][0]['detail']
     assert created == []
+
+
+def test_other_conformance_suites_producer_is_built_and_wired_into_verdict():
+    import other_conformance_suites as ocs
+
+    producer = PLAN['producers']['other-conformance-suites']
+    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': False}
+    verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
+    downloads = [step['with'] for step in verdict_steps
+                 if str(step.get('uses', '')).startswith('actions/download-artifact@')]
+    assert {'name': 'other-conformance-suites', 'path': 'evidence/other-conformance-suites'} in downloads
+
+    wf = artifacts.load(artifacts.WORKFLOWS / 'other-conformance-suites.yml')
+    assert {'workflow_call', 'workflow_dispatch'} <= set(artifacts.triggers(wf))
+    jobs = wf['jobs']
+    assert set(ocs.SUITE_IDS) <= jobs.keys()
+    normalize = jobs['normalize']
+    assert normalize['if'] == 'always()' and set(normalize['needs']) == {'prepare', *ocs.SUITE_IDS}
+    uploads = [step['with'] for step in normalize['steps']
+               if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
+    assert any(item['name'] == 'other-conformance-suites' and item['path'] == 'case-results.json' for item in uploads)
+
+
+def test_other_conformance_fails_when_any_suite_fails_or_is_missing(run, tmp_path):
+    import other_conformance_suites as ocs
+    from test_other_conformance_suites import all_jobs_success, make_candidate_lock, populate_passing_suites
+
+    lock_bytes = make_candidate_lock()
+    suites_dir = tmp_path / 'suites'
+    populate_passing_suites(suites_dir, lock_bytes)
+    passing = ocs.normalize_suite_results(lock_bytes, RUN_URL, ocs.NormalizeInputs(suites_dir, all_jobs_success()))
+    assert passing['candidateLockSha256'] == sha256(lock_bytes) and passing['cases'][0]['status'] == ocs.PASSED
+
+    run.lock = lock_bytes
+    for name, producer in run.plan['producers'].items():
+        if producer['evidence'] == 'case-results':
+            run.edit(name, 'case-results.json', lambda doc: doc.update(candidateLockSha256=sha256(lock_bytes)))
+    run.write('other-conformance-suites', 'case-results.json', passing)
+    assert gate(run.verdict(), 'serves')['status'] == gates.PROVEN
+
+    (suites_dir / 'ogc-api-maps/validator-status.tsv').write_text('maps\t1\n', encoding='utf-8')
+    failed = ocs.normalize_suite_results(lock_bytes, RUN_URL, ocs.NormalizeInputs(suites_dir, all_jobs_success()))
+    assert failed['cases'][0]['status'] == ocs.FAILED
+    run.write('other-conformance-suites', 'case-results.json', failed)
+    assert gate(run.verdict(), 'serves')['status'] == gates.RED
+
+    for child in (suites_dir / 'edr').iterdir():
+        child.unlink()
+    (suites_dir / 'edr').rmdir()
+    missing = ocs.normalize_suite_results(lock_bytes, RUN_URL, ocs.NormalizeInputs(suites_dir, all_jobs_success()))
+    assert missing['cases'][0]['status'] == ocs.FAILED and 'edr' in missing['cases'][0]['detail']
+    run.write('other-conformance-suites', 'case-results.json', missing)
+    assert gate(run.verdict(), 'serves')['status'] == gates.RED

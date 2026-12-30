@@ -79,6 +79,15 @@ jobs:
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets: inherit
 
+  other-conformance-suites:
+    needs: lock
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/other-conformance-suites.yml
+    with:
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
   # Reads the newest trunk receipts that name this candidate; it runs no test itself. It waits for the
   # hours-long round so that a run which failed meanwhile is the one that counts.
   image-evidence:
@@ -143,7 +152,7 @@ jobs:
           if-no-files-found: error
 
   verdict:
-    needs: [lock, candidate-round, parameter-packages, image-evidence, commit-evidence]
+    needs: [lock, candidate-round, parameter-packages, other-conformance-suites, image-evidence, commit-evidence]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -171,6 +180,11 @@ jobs:
         with:
           name: parameter-packages
           path: evidence/parameter-packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: other-conformance-suites
+          path: evidence/other-conformance-suites
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:

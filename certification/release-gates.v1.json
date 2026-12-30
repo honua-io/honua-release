@@ -17,10 +17,9 @@
       "liveAws": false
     },
     "other-conformance-suites": {
-      "state": "planned",
+      "state": "built",
       "evidence": "case-results",
-      "liveAws": false,
-      "missing": "the EDR, CoverageJSON, GeoTIFF and cloud-native format suites record the image they tested, each in its own shape, but nothing runs them for a locked candidate and no result names the lock; the OGC API building block and OGC API Maps suites run only from honua-server's release-bundle.yml"
+      "liveAws": false
     },
     "pinned-console-journey": {
       "state": "planned",
