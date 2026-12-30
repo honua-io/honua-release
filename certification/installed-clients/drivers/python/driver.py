@@ -177,6 +177,22 @@ def run_auth(state: dict[str, Any]) -> None:
     step(scenario, "anonymous-refused", anonymous, state)
 
 
+def import_raster_file(admin: Any, layer_id: Any, raster: dict[str, Any]) -> dict[str, Any]:
+    stem = Path(raster["fileName"]).stem
+    response = admin.raw.call(
+        "importRasterFile",
+        RawRequest(
+            files={
+                "file": (raster["fileName"], base64.b64decode(raster["pngBase64"]), raster["contentType"]),
+                "worldFile": (f"{stem}.wld", raster["worldFileContent"].encode("utf-8"), "text/plain"),
+            },
+            data={"layerId": str(layer_id), "name": raster["name"], "srid": str(raster["srid"])},
+        ),
+    )
+    imported = response.data if isinstance(response.data, dict) else {}
+    return {key: imported.get(key) for key in ("success", "rasterId", "layerId", "name", "srid", "width", "height", "bandCount")}
+
+
 def run_admin(state: dict[str, Any]) -> None:
     life = PLAN["lifecycle"]
     db = life["database"]
@@ -210,22 +226,6 @@ def run_admin(state: dict[str, Any]) -> None:
             state["featureLayer"] = service_layer_index(client, life["service"], life["layerName"])
             return rows_of(client, life["service"], state["featureLayer"])
 
-    def import_raster() -> dict[str, Any]:
-        raster = life["raster"]
-        stem = Path(raster["fileName"]).stem
-        response = admin.raw.call(
-            "importRasterFile",
-            RawRequest(
-                files={
-                    "file": (raster["fileName"], base64.b64decode(raster["pngBase64"]), raster["contentType"]),
-                    "worldFile": (f"{stem}.wld", raster["worldFileContent"].encode("utf-8"), "text/plain"),
-                },
-                data={"layerId": str(state["layer"]), "name": raster["name"], "srid": str(raster["srid"])},
-            ),
-        )
-        imported = response.data if isinstance(response.data, dict) else {}
-        return {key: imported.get(key) for key in ("success", "rasterId", "layerId", "name", "srid", "width", "height", "bandCount")}
-
     def unpublish() -> dict[str, Any]:
         summary = admin.set_layer_enabled(state["connection"], state["layer"], False, life["service"])
         state["unpublished"] = True
@@ -242,7 +242,7 @@ def run_admin(state: dict[str, Any]) -> None:
         step(scenario, "publish", publish, state, ("connection",))
         step(scenario, "list", listed, state, ("layer",))
         step(scenario, "served", served, state, ("layer",))
-        step(scenario, "import", import_raster, state, ("layer",))
+        step(scenario, "import", lambda: import_raster_file(admin, state["layer"], life["raster"]), state, ("layer",))
         step(scenario, "unpublish", unpublish, state, ("layer",))
         step(scenario, "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
     finally:

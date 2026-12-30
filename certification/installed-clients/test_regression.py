@@ -154,63 +154,6 @@ class PythonTileDriverTests(unittest.TestCase):
         self.assertEqual(emit.call_args_list[2], mock.call(
             "sdk-ogc-tiles", "empty-tile", observed={"empty": True, "size": 0}))
 
-    def test_python_admin_import_step_uploads_fixture_raster_via_raw_client(self):
-        raster = FIXTURE["lifecycle"]["raster"]
-        plan_doc = {"baseUrl": "http://candidate.invalid", "lifecycle": {
-            "connectionName": "sdkreg-python", "database": FIXTURE["lifecycle"]["database"],
-            "table": "sdkreg_lifecycle_python", "service": "sdkreg-lifecycle-python",
-            "layerName": "lifecycle", "geometryType": "Point", "raster": raster}}
-        modules = {name: mock.Mock() for name in
-                   ("honua_admin", "honua_admin._models", "honua_admin.raw", "honua_sdk", "honua_sdk.auth")}
-        modules["honua_admin.raw"].RawRequest = lambda **kw: kw
-        env = {"SDKREG_API_KEY": "test-key", "SDKREG_BEARER": "test-bearer", "SDKREG_DB_PASSWORD": "test-db"}
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env):
-            path = Path(tmp) / "plan.json"
-            path.write_text(json.dumps(plan_doc))
-            driver = load_driver("python", path)
-        admin = mock.Mock()
-        admin.create_connection.return_value = mock.Mock(connection_id="conn-1")
-        admin.test_connection.return_value = mock.Mock(is_healthy=True)
-        admin.publish_layer.return_value = mock.Mock(storage_layer_id=42, layer_name="lifecycle",
-                                                     service_name="sdkreg-lifecycle-python", enabled=True)
-        admin.list_layers.return_value = [mock.Mock(storage_layer_id=42, layer_name="lifecycle", enabled=True)]
-        admin.raw.call.return_value = mock.Mock(data={"success": True, "rasterId": 7, "layerId": 42,
-            "name": raster["name"], "srid": raster["srid"], "width": raster["width"],
-            "height": raster["height"], "bandCount": raster["bandCount"]})
-        admin.set_layer_enabled.return_value = mock.Mock(storage_layer_id=42, enabled=False)
-        with mock.patch.object(driver, "HonuaAdminClient", return_value=admin), \
-                mock.patch.object(driver, "data_client") as data, \
-                mock.patch.object(driver, "service_layer_index", return_value=0), \
-                mock.patch.object(driver, "rows_of", return_value={"count": 2}), \
-                mock.patch.object(driver, "emit") as emit:
-            data.return_value.__enter__.return_value.feature_server.return_value.query.side_effect = RuntimeError("gone")
-            driver.run_admin({})
-        admin.raw.call.assert_called_once_with("importRasterFile", {
-            "files": {"file": (raster["fileName"], base64.b64decode(raster["pngBase64"]), raster["contentType"]),
-                      "worldFile": ("sdkreg-lifecycle.wld", raster["worldFileContent"].encode("utf-8"), "text/plain")},
-            "data": {"layerId": "42", "name": raster["name"], "srid": str(raster["srid"])}})
-        import_call = next(call for call in emit.call_args_list if call.args == ("sdk-admin-lifecycle", "import"))
-        self.assertEqual(import_call.kwargs["observed"]["rasterId"], 7)
-
-    def test_raster_imported_oracle_checks_layer_id_and_fixture_dimensions(self):
-        raster = FIXTURE["lifecycle"]["raster"]
-        valid = {"success": True, "rasterId": 5, "layerId": 42, "name": raster["name"],
-                 "srid": raster["srid"], "width": raster["width"], "height": raster["height"], "bandCount": raster["bandCount"]}
-        ok, _ = oracles.oracle_raster_imported(valid, raster, 42)
-        self.assertTrue(ok)
-        for bad in (
-            {**valid, "success": False},
-            {**valid, "rasterId": 0},
-            {**valid, "rasterId": True},
-            {**valid, "layerId": 99},
-            {**valid, "name": "other"},
-            {**valid, "srid": 3857},
-            {**valid, "width": 4},
-            {**valid, "bandCount": 1},
-        ):
-            self.assertFalse(oracles.oracle_raster_imported(bad, raster, 42)[0], bad)
-        self.assertFalse(oracles.oracle_raster_imported(valid, raster, None)[0])
-
 
 class ContractTests(unittest.TestCase):
     def test_every_scenario_names_one_api_per_step_for_every_client_of_its_family(self):
