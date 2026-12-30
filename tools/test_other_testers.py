@@ -81,7 +81,7 @@ def is_red_for(result: dict, run_id: int) -> bool:
 
 
 def test_every_row_passes_when_no_other_workflow_failed(github, monkeypatch):
-    rows = [row for row in CONTRACT['rows'] if row['producer'].get('alsoTestedBy')]
+    rows = [row for row in CONTRACT['rows'] if row['producer'].get('alsoTestedBy') and row['producer']['state'] == 'built']
     assert {row['id'] for row in rows} == {'cite', 'aot-regression', 'aot-soak', 'sdk-contract', 'supply'}
     assert {verdict(github, monkeypatch, row['id'])['status'] for row in rows} == {'PASS'}
 
@@ -348,6 +348,14 @@ def test_a_malformed_list_of_testers_is_refused(listed):
     contract = copy.deepcopy(CONTRACT)
     next(row for row in contract['rows'] if row['id'] == 'aot-soak')['producer']['alsoTestedBy'] = listed
     assert any('alsoTestedBy' in problem for problem in promise.contract_problems(contract))
+
+
+@pytest.mark.parametrize(('named', 'status'), [(SOURCE, 'FAIL'), (OTHER_SOURCE, 'PASS'), (None, 'PASS')])
+def test_a_nightly_that_waited_in_its_queue_counts_for_the_server_it_names(github, monkeypatch, named, status):
+    before = '2026-12-10T00:20:00Z'
+    github.runs[others.NIGHTLY] = [run(1, 'nightly-certification', created_at=before, run_started_at=before)]
+    github.jobs[1] = [job('train / gate_security / report', 'failure'), job(f'Candidate server image source {named}', 'success')]
+    assert verdict(github, monkeypatch, 'supply')['status'] == status
 
 
 def test_the_nightly_names_the_server_it_tests():

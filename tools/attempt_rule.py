@@ -28,9 +28,11 @@ HISTORY_LIMITS = (
     'since 30 days before the source commit of the candidate is found and is red. One deleted run therefore blocks every '
     'candidate whose source commit is up to 30 days newer than the run. Only a candidate with a later source commit clears it.',
     'A failed run that names no server counts against every candidate, unless its latest attempt began before the source '
-    'commit of the candidate existed.')
+    'commit of the candidate existed. Only a candidate with a later source commit clears it.',
+    'Runs for a pull request are not read. They test the change of the pull request, not the candidate.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
+_LISTED_GAPS = 1000
 
 
 @dataclass(frozen=True)
@@ -120,10 +122,17 @@ def gaps(listed: tuple[list[dict], int], since: str, asking: int = 0) -> list[st
     found = [f'GitHub counts {total} runs, but {len(runs)} were read'] if len(runs) < total else []
     numbers = {run['run_number'] for run in runs}
     before = max((run['run_number'] for run in runs if run['created_at'] < since), default=0)
-    missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
-    found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
-        if missing else []
-    return found
+    return found + missing_numbers(numbers, before, max([*numbers, asking]))
+
+
+def missing_numbers(numbers: set[int], after: int, until: int) -> list[str]:
+    """Which run numbers between `after` and `until` are missing. The numbers come from outside, so they are counted before they are listed."""
+    between = until - after - 1
+    missing = between - sum(after < number < until for number in numbers)
+    if missing > _LISTED_GAPS:
+        return [f'run numbers not plausible: {missing} are missing between {after} and {until}']
+    listed = [str(number) for number in range(after + 1, until) if number not in numbers] if missing > 0 else []
+    return [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(listed)}'] if listed else []
 
 
 def jobs_of(attempt_url: str, read: ReadJson) -> list[dict]:

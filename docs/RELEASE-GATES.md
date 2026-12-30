@@ -166,7 +166,8 @@ Other workflows test the server too, without a receipt of their own: honua-serve
 answer for the row (all of them if none is named). A failed job there fails the row (`tools/other_testers.py`). Each of these workflows must state
 the server as `source <commit>`, with the image digest if it is known, in its run name or in a job name. A failed run that
 names no server counts, unless its latest attempt began before the candidate's source commit existed. A scheduled or pushed
-run in honua-server, and one on a `nightly-candidate/<sha>` tag there, tested the commit it ran at. `serverPins` names the
+run in honua-server, and one on a `nightly-candidate/<sha>` tag there, tested the commit it ran at. `serverInJobs` marks a workflow that
+builds another commit than the one it runs at: only a job name can say which, and a failed run without one counts. `serverPins` names the
 file in which an SDK repository pins the server that its own scheduled and pushed runs test, or the workflow that uses
 honua-server's conformance action, which has a lock of its own. A dispatched run can test any image, so it counts unless it
 names another server, whatever branch or tag it ran on. Pull request runs do not count. A run that has not finished is
@@ -175,8 +176,19 @@ listed as not counted.
 This list is kept by hand, so `server-testers.yml` checks it every day and after each change
 (`tools/tester_scan.py`). It reads the workflows of this repository, honua-server and the SDKs, and fails while one that can
 test a server is not named. It judges whole workflows, so check every job when you name one. It does not look into scripts,
-composite actions or workflows of other repositories. After a rename, keep both file names listed for 30 days. Add such a workflow to `alsoTestedBy`, or to `notTesters` with the reason why its failure says
-nothing about a candidate. **No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
+composite actions or workflows of other repositories. After a rename, keep both file names listed for 30 days. The check also fails
+when a listed job is in neither the latest run nor the file of its workflow, because a renamed job no longer counts. Put each workflow in one of three lists:
+
+- `alsoTestedBy` of the row it answers for, with the jobs that test the server. Its run name or a job name must say
+  `source <commit>`. Without that, a failed run on any branch counts against every candidate that is not newer.
+- `testersOfPlannedCases`, with the case of the gate plan that will answer for it. The gate is not proven until then. `rc-release.yml`
+  and `promote.yml` do not read the gate plan, so each entry is also a blocking limit there. The change that builds the case must
+  move the entry, or `validate` fails.
+- `notTesters`, with the reason why its failure says nothing about a candidate. Someone must be able to check the reason in the file.
+
+`nightly-container-build.yml` also builds images for just-in-time compilation. Those jobs test and scan nothing, so they are not listed.
+
+**No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
 days and on the same release promise. The verdict shows this as a blocking limit.
 
 The same holds while an entry in `.trivyignore.yaml` or `.trivyignore`, or an ignore comment in a file of this repository,

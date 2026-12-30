@@ -1,5 +1,5 @@
 name: produce-runs-itself-proof
-run-name: Produce Runs-Itself proof ${{ inputs.server_sha }}
+run-name: Produce Runs-Itself proof source ${{ inputs.server_sha }}
 
 on:
   workflow_dispatch:

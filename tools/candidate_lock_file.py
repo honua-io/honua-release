@@ -26,14 +26,13 @@ import yaml
 from installer_package import published_package
 from kept_gate_receipt import ensure_lock
 from generate_platform_lock import decision_overrides_path
-from release_promise_v2 import Candidate
+from release_promise_v2 import GATE_PLAN, Candidate
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_FILE = ROOT / 'schemas/candidate-lock.v1.schema.json'
 SCHEMA = 'honua.candidate-lock/v1'
 REPOSITORY = 'honua-io/honua-release'
 MANIFEST, MATRIX = 'platform-manifest.yaml', 'compatibility-matrix.yaml'
-GATE_PLAN = 'certification/release-gates.v1.json'
 RELEASE_PROMISE = 'certification/release-promise.v2.json'
 LOCKED_COMPONENTS = ('honua-server', 'honua-console', 'geospatial-mcp', 'geospatial-grpc',
                      'honua-sdk-js', 'honua-sdk-python', 'honua-sdk-dotnet')
