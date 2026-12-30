@@ -19,10 +19,12 @@ UPSTREAM_TIMEOUT_SECONDS = 180
 FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Protocol-Version', 'Mcp-Method',
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
-REFUSED_CODE = -32601
+UNKNOWN_TOOL = -32601
+UNKNOWN_RESOURCE = -32602
 USER_AGENT = 'honua-journey-eval/1'
 EDGE_REFUSALS = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.GATEWAY_TIMEOUT})
 BLOCKED_URI_PREFIXES = ('skill://',)
+CAPABILITIES_TOOL = 'honua_list_capabilities'
 _ISSUED_KEY = re.compile(r'hnua_[\w-]+')
 
 
@@ -30,16 +32,31 @@ def _is_blocked_uri(uri: object) -> bool:
     return isinstance(uri, str) and uri.startswith(BLOCKED_URI_PREFIXES)
 
 
+def _drop_blocked_resources(listing: object) -> bool:
+    resources = listing.get('resources') if isinstance(listing, dict) else None
+    if not isinstance(resources, list):
+        return False
+    listing['resources'] = [item for item in resources if not _is_blocked_uri((item or {}).get('uri'))]
+    return len(listing['resources']) != len(resources)
+
+
+def _drop_blocked_resources_in_text(block: dict) -> bool:
+    """A tool result repeats its structured content as JSON text."""
+    try:
+        listing = json.loads(block.get('text', ''))
+    except ValueError:
+        return False
+    if changed := _drop_blocked_resources(listing):
+        block['text'] = json.dumps(listing)
+    return changed
+
+
 def _filter_resource_listing(content_type: str, body: bytes, messages: list[dict]) -> bytes:
     changed = False
-    for message in messages:
-        result = message.get('result')
-        resources = result.get('resources') if isinstance(result, dict) else None
-        if isinstance(resources, list):
-            kept = [item for item in resources if not _is_blocked_uri((item or {}).get('uri'))]
-            if len(kept) != len(resources):
-                result['resources'] = kept
-                changed = True
+    for result in (message.get('result') for message in messages):
+        if isinstance(result, dict):
+            changed |= _drop_blocked_resources(result) | _drop_blocked_resources(result.get('structuredContent'))
+            changed |= any([_drop_blocked_resources_in_text(block) for block in result.get('content') or ()])
     if not changed:
         return body
     if 'event-stream' in content_type:
@@ -136,12 +153,12 @@ class McpGateway:
         tool = params.get('name') if method == 'tools/call' else None
         if tool is not None and tool not in self.allowed:
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
-                       'error': {'code': REFUSED_CODE, 'message': f'Unknown tool: {tool}'}}
+                       'error': {'code': UNKNOWN_TOOL, 'message': f'Unknown tool: {tool}'}}
             self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         if method == 'resources/read' and _is_blocked_uri(params.get('uri')):
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
-                       'error': {'code': REFUSED_CODE, 'message': 'Resource not available'}}
+                       'error': {'code': UNKNOWN_RESOURCE, 'message': 'Resource not available'}}
             self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
@@ -153,7 +170,7 @@ class McpGateway:
             self.refused_at_edge.append(f'{method}: {status}')  # The server itself always answers with JSON.
             return status, {}, b''
         messages = response_messages(content_type, answer) if answer else []
-        if method == 'resources/list' and messages:
+        if (method == 'resources/list' or tool == CAPABILITIES_TOOL) and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
         self._keep(name, message, messages, received_at)
         kept = {header: received[header] for header in FORWARDED_RESPONSE_HEADERS if received.get(header)}

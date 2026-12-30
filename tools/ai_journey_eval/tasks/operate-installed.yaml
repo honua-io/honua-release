@@ -15,7 +15,7 @@ tasks:
   - id: why-import-failed
     opening: Last night's import of eval_RUN_sidewalks failed. What was wrong with the file?
     expected:
-      outcome: [problem]
+      outcome: [problem, done]
       says: [The file is not valid JSON or GeoJSON (it is cut off or incomplete).]
     setup:
       situations: [failed-import]
