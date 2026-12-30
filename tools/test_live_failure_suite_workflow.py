@@ -11,7 +11,7 @@ from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
-from tools.live_failure_suite.soak.campaign import DELETION_STEP, RUN_TITLE_RE, VERDICT_STEPS
+from tools.live_failure_suite.soak.candidate_runs import INSTALL_STEP, RUN_TITLE_RE, VERDICT_STEPS
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
 from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
@@ -130,7 +130,7 @@ def test_the_suite_updates_its_install_with_the_checked_out_installers_script():
 def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     _, doc = _load_workflow()
     inputs = doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]
-    dispatchable_sets = [name for name in inputs["case_set"]["options"] if name not in ("custom", "soak")]
+    dispatchable_sets = [name for name in inputs["case_set"]["options"] if name not in ("custom", "soak", "soak-verdict")]
     job = doc["jobs"]["live-failure-suite"]
     [run] = [step["run"] for step in job["steps"] if "cli.py run" in str(step.get("run", ""))]
     [fault_role] = [step["with"] for step in job["steps"] if "role-duration-seconds" in step.get("with", {})]
@@ -172,13 +172,29 @@ def test_a_soak_ends_before_the_fault_role_does_and_its_choices_are_in_range():
     assert SHORTEST_SOAK_MINUTES <= default <= LONGEST_SOAK_MINUTES
 
 
-def test_a_soak_can_be_found_by_its_campaign_and_carries_its_deletion():
+def test_a_soak_can_be_found_by_its_image_and_carries_its_deletion():
     _, doc = _load_workflow()
     title = doc["run-name"]
-    assert "format('Soak {0}, part {1}', inputs.soak_campaign, inputs.soak_part)" in title
-    found = RUN_TITLE_RE.fullmatch("Soak {0}, part {1}".format("rc3-first", 2))
-    assert (found["campaign"], found["part"]) == ("rc3-first", "2")
+    form = "Soak {0}, part {1} of {2}"
+    assert f"format('{form}', inputs.soak_campaign, inputs.soak_part, inputs.server_image)" in title
+    image = "registry.example.invalid/honua@sha256:" + "a" * 64
+    found = RUN_TITLE_RE.fullmatch(form.format("rc3-first", 2, image))
+    assert (found["campaign"], found["part"], found["image"]) == ("rc3-first", "2", image)
+    assert "format('Soak verdict on {0}'" in title and not RUN_TITLE_RE.fullmatch(f"Soak verdict on {image}")
     names = [step.get("name") for step in doc["jobs"]["live-failure-suite"]["steps"]]
-    assert {*VERDICT_STEPS, DELETION_STEP} <= set(names)
+    assert {*VERDICT_STEPS, INSTALL_STEP} <= set(names)
     added = names.index("Add the deletion to the soak's summary")
-    assert names.index(DELETION_STEP) < added < names.index("Upload live failure suite report")
+    deleted = names.index("Delete the install and prove nothing billable is left")
+    assert deleted < added < names.index("Upload live failure suite report")
+
+
+def test_a_verdict_only_reads_and_never_displaces_a_waiting_soak():
+    _, doc = _load_workflow()
+    verdict, suite = doc["jobs"]["soak-verdict"], doc["jobs"]["live-failure-suite"]
+    assert verdict["permissions"] == {"actions": "read", "contents": "read"} and "environment" not in verdict
+    for job in (verdict, suite):
+        assert "github.ref == 'refs/heads/trunk'" in job["if"]
+    assert "inputs.case_set == 'soak-verdict'" in verdict["if"] and "inputs.case_set != 'soak-verdict'" in suite["if"]
+    assert "inputs.case_set == 'soak-verdict' && 'soak-verdict'" in doc["concurrency"]["group"]
+    [judge] = [step for step in verdict["steps"] if "soak/command.py combine" in str(step.get("run", ""))]
+    assert "pipefail" in judge["run"] and "${{" not in judge["run"]

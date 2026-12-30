@@ -1,6 +1,7 @@
 name: live-failure-suite
 run-name: >-
-  ${{ inputs.case_set == 'soak' && format('Soak {0}, part {1}', inputs.soak_campaign, inputs.soak_part)
+  ${{ inputs.case_set == 'soak' && format('Soak {0}, part {1} of {2}', inputs.soak_campaign, inputs.soak_part, inputs.server_image)
+  || inputs.case_set == 'soak-verdict' && format('Soak verdict on {0}', inputs.server_image)
   || format('Live failure suite ({0} / {1})', inputs.case_set, inputs.stack_variant) }}
 
 on:
@@ -29,6 +30,7 @@ on:
           - upgrade
           - load
           - soak
+          - soak-verdict
           - custom
         default: core
       cases:
@@ -66,6 +68,21 @@ on:
         required: false
         type: string
         default: "1"
+      soak_commit:
+        description: For soak-verdict, the commit of this repository that the soak ran at; none means trunk's now
+        required: false
+        type: string
+        default: ""
+      soak_claims:
+        description: For soak-verdict, the faults it is used to prove, separated by commas
+        required: false
+        type: string
+        default: ""
+      soak_rig_faults:
+        description: For soak-verdict, RUN-ATTEMPT=EVIDENCE for each red attempt that a refused AWS call caused, one a line
+        required: false
+        type: string
+        default: ""
       harness_commit:
         description: Installer harness commit; defaults to its trunk
         required: false
@@ -77,12 +94,15 @@ permissions:
   id-token: write
 
 concurrency:
-  group: live-failure-suite
+  # A verdict only reads, so it neither waits for a soak nor takes the place of one that waits.
+  group: ${{ inputs.case_set == 'soak-verdict' && 'soak-verdict' || 'live-failure-suite' }}
   cancel-in-progress: false
 
 jobs:
   live-failure-suite:
-    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    if: >-
+      github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+      && inputs.case_set != 'soak-verdict'
     environment: gate
     runs-on: ubuntu-latest
     timeout-minutes: 355
@@ -394,3 +414,51 @@ jobs:
             echo "::error::Live failure suite did not pass (overall=$OVERALL)"
             exit 1
           fi
+
+  soak-verdict:
+    if: >-
+      github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+      && inputs.case_set == 'soak-verdict'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
+
+      - name: Judge every soak run of the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_IMAGE: ${{ inputs.server_image }}
+          SOAK_COMMIT: ${{ inputs.soak_commit || github.sha }}
+          SOAK_CAMPAIGN: ${{ inputs.soak_campaign }}
+          SOAK_CLAIMS: ${{ inputs.soak_claims }}
+          SOAK_RIG_FAULTS: ${{ inputs.soak_rig_faults }}
+        run: |
+          set -euo pipefail
+          python3 tools/live_failure_suite/soak/command.py combine \
+            --server-image "$SERVER_IMAGE" \
+            --commit "$SOAK_COMMIT" \
+            --campaign "$SOAK_CAMPAIGN" \
+            --claims "$SOAK_CLAIMS" \
+            --rig-faults "$SOAK_RIG_FAULTS" \
+            --out "$RUNNER_TEMP/soak-verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/soak-verdict
+          if-no-files-found: error
+          retention-days: 90

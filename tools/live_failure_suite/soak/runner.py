@@ -67,6 +67,7 @@ class SoakRunner(SuiteRunner):
         self._soak.started_at = self._harness.clock.moment().utc
         suite = self.run([item.fault.spec for item in plan.injections])
         self._soak.problems += suite.problems
+        self._soak.refused_calls = list(self._harness.aws.refused_calls)
         self._soak.ended_at = self._harness.clock.moment().utc
         return self._soak
 
@@ -99,7 +100,11 @@ class SoakRunner(SuiteRunner):
         phases.end()
         result = evaluate_case(item.fault.spec, replace(observation, phases=tuple(phases.ended)))
         failed_requests = self._load.tally.failures_since(started)
-        seconds, problems = self._settle()
+        try:
+            seconds, problems = self._settle()
+        except Exception as error:  # noqa: BLE001
+            # The case has its result, which must not be lost with the wait after it.
+            seconds, problems = None, [f"nobody knows whether the install came back to normal: {describe(error)}"]
         explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
             f"an alarm this fault does not explain: {title}"

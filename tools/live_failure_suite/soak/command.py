@@ -31,11 +31,20 @@ from live_failure_suite.issue_states import read_issue_states, write_issue_state
 from live_failure_suite.live import LiveInputs, connect
 from live_failure_suite.models import StackVariant
 from live_failure_suite.service_api import http_sender
-from live_failure_suite.soak.campaign import RunSource, gh_bytes, gh_json, read_campaign, require_campaign
-from live_failure_suite.soak.combined import Excuse, combine_attempts
+from live_failure_suite.soak.candidate_runs import (
+    TRUNK,
+    WORKFLOW,
+    Candidate,
+    RunSource,
+    gh_bytes,
+    gh_json,
+    read_candidate,
+    require_campaign,
+)
+from live_failure_suite.soak.combined import Excuse, Question, combine_attempts, render_verdict
 from live_failure_suite.soak.faults import FAULTS
 from live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
-from live_failure_suite.soak.report import SoakRun, render_markdown, with_teardown
+from live_failure_suite.soak.report import EXIT_CODES, SoakRun, render_markdown, with_teardown
 from live_failure_suite.soak.runner import SoakRunner, require_disposable_install
 from live_failure_suite.suite_runner import describe
 
@@ -45,6 +54,8 @@ LONGEST_SOAK_MINUTES = 170
 SHORTEST_SOAK_MINUTES = 120
 PLAN_FILE = "soak-plan.json"
 PROGRESS_FILE = "soak-progress.json"
+VERDICT_FILE = "soak-verdict.json"
+NOT_A_VERDICT = "not_a_verdict"
 
 
 def _planned(args: argparse.Namespace) -> SoakPlan:
@@ -103,11 +114,32 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_combine(args: argparse.Namespace) -> int:
-    attempts, others = read_campaign(args.campaign, RunSource(args.repository, gh_json, gh_bytes))
-    combined = {"campaign": args.campaign, **combine_attempts(attempts, args.rig_fault, args.claim),
-                "otherCampaignsOnTheseCommits": others}
-    print(json.dumps(combined, indent=2))
-    return combined["exitCode"]
+    require_campaign(args.campaign)
+    decision = _decision()
+    asking = int(decision["runNumber"]) if decision else None
+    runs = read_candidate(Candidate(args.server_image, args.commit),
+                          RunSource(args.repository, gh_json, gh_bytes, asking))
+    question = Question(args.campaign, [Excuse.parse(line) for line in args.rig_faults.splitlines() if line.strip()],
+                        [name.strip() for name in args.claims.split(",") if name.strip()])
+    verdict = {**combine_attempts(question, runs), "decision": decision,
+               "candidate": {"serverImage": args.server_image, "commit": args.commit}}
+    if decision is None:
+        verdict |= {"overall": NOT_A_VERDICT, "wouldBe": verdict["overall"], "exitCode": EXIT_CODES["incomplete"]}
+        print("This is not a verdict: only the workflow on trunk gives one.", file=sys.stderr)
+    args.out.mkdir(parents=True, exist_ok=True)
+    _write_json(args.out / VERDICT_FILE, verdict)
+    print(render_verdict(verdict))
+    return verdict["exitCode"]
+
+
+def _decision() -> dict[str, str] | None:
+    """The run that gives the verdict and who asked for it, who also answers for its excuses. None anywhere else."""
+    env = os.environ
+    if not env.get("GITHUB_WORKFLOW_REF", "").endswith(f"/.github/workflows/{WORKFLOW}@refs/heads/{TRUNK}"):
+        return None
+    return {"actor": env["GITHUB_ACTOR"], "triggeringActor": env["GITHUB_TRIGGERING_ACTOR"],
+            "runId": env["GITHUB_RUN_ID"], "runAttempt": env["GITHUB_RUN_ATTEMPT"],
+            "runNumber": env["GITHUB_RUN_NUMBER"], "commit": env["GITHUB_SHA"]}
 
 
 def _cmd_record_teardown(args: argparse.Namespace) -> int:
@@ -141,13 +173,16 @@ def _build_parser() -> argparse.ArgumentParser:
     teardown = commands.add_parser("record-teardown", help="Add the deletion of the install to the soak's summary.")
     teardown.add_argument("--out", type=Path, required=True)
     teardown.set_defaults(handler=_cmd_record_teardown)
-    combine = commands.add_parser("combine", help="Judge every run of one campaign together.")
-    combine.add_argument("--campaign", required=True)
+    combine = commands.add_parser("combine", help="Judge every soak run of one candidate together.")
+    combine.add_argument("--server-image", required=True)
+    combine.add_argument("--commit", required=True, help="The commit of this repository that the soak ran at.")
+    combine.add_argument("--campaign", required=True, help="Its parts are to prove the candidate.")
     combine.add_argument("--repository", default="honua-io/honua-release")
-    combine.add_argument("--rig-fault", action="append", default=[], type=Excuse.parse, metavar="RUN-ATTEMPT=CAUSE",
-                         help="A red attempt that AWS or the rig caused, and the evidence for it.")
-    combine.add_argument("--claim", action="append", default=[], metavar="FAULT",
-                         help="A fault the verdict is used to prove; the soak fails when no part proved it.")
+    combine.add_argument("--rig-faults", default="", metavar="RUN-ATTEMPT=EVIDENCE",
+                         help="One line for each red attempt that a refused AWS call caused.")
+    combine.add_argument("--claims", default="", metavar="FAULT,...",
+                         help="The faults the verdict is used to prove; it is a fail when no part proved one of them.")
+    combine.add_argument("--out", type=Path, required=True)
     combine.set_defaults(handler=_cmd_combine)
     return parser
 

@@ -29,7 +29,8 @@ an install of its own and ends with at least one overlap.
 
 An overlap counts only if the first fault was still felt right before and right after the second was injected: a write
 failed because the database was failing over, or the failed release had not been rolled back. Otherwise the outcome is
-`not_overlapping`, which is no failure and proves nothing. The summary says when each was seen.
+`not_overlapping`, which is no failure and proves nothing. The summary says when each was seen: a failover that heals in the moment
+of the second injection could still count, and the two times show it.
 
 An alarm that says nobody is served is explained by a lost task only on the standard variant, which has just one.
 
@@ -44,25 +45,37 @@ not acknowledge, when an import did not complete or lacks a row, or when an alar
 | `incomplete` | 2 | nothing failed, but not every fault of the variant or fewer than three overlaps were proven |
 | `pass` | 0 | every fault of the variant and at least three overlaps were proven, and nothing failed |
 
-One part is therefore at best `incomplete`, and its job is red. The parts of a soak pass together. All of them are
-dispatched with one `soak_campaign` name, and the verdict reads every run of that name from GitHub:
+One part is therefore at best `incomplete`, and its job is red. The parts pass together, in a run of the same workflow:
 
 ```bash
-python3 tools/live_failure_suite/soak/command.py combine --campaign <name>
+gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f server_image=<repository>@sha256:<digest> \
+  -f soak_campaign=<name> -f soak_commit=<commit the parts ran at>
 ```
 
-Nobody chooses which runs count. Each attempt is listed with its run, stack, times, deletion, overlaps and problems, and
-other campaigns on the same commits are named. The verdict is `fail` when any attempt:
+Only that run gives a verdict. `command.py combine` prints the same anywhere else, but as `not_a_verdict`.
+
+**What a verdict is about.** The candidate: one server image, by its digest, tested by one commit of this repository.
+The verdict reads every soak attempt of the candidate from GitHub, under any campaign name. One campaign's good parts
+prove the candidate; a red attempt of any campaign counts against it. Another commit is another candidate and starts
+clean. The verdict says so, and lists the attempts of the same image at other commits with their problems.
+
+The verdict is a `fail` when any attempt of the candidate:
 
 - has not finished, left no summary, or failed a step other than its verdict;
 - found a problem of its own, or did not verify its acknowledged writes;
 - left an install that was not proven to be deleted.
 
-A part may have one red attempt, and only when AWS or the rig caused it. Name it with its evidence:
-`--rig-fault <run id>-<attempt>="<evidence>"`. The verdict shows both attempts. An attempt that lost work, met a fault
-that did not heal, or left its install behind cannot be excused. A part that was good may not run again.
+It is a `fail` as well when a run is missing on GitHub, which shows as a gap in the run numbers or in GitHub's own count,
+or when a good part ran again in the same campaign. A run that never began to create its install is no attempt.
 
-Whoever relies on the verdict for a certain fault names it with `--claim`; the verdict is then a `fail` when no part
+**Repeating a red part.** A part may have one red attempt in all campaigns together, and only when a refused AWS call is
+all that went wrong. The soak records every refusal with its error code and time, and lists in `rigReasons` the reasons
+that these refusals explain word for word. Every other reason is the product's: a late recovery, an inbox entry nobody
+can explain, lost work, an unhealed fault, a check that could not be made. One such reason, or a missing summary, makes
+the attempt impossible to excuse. Whoever asks for the verdict excuses an attempt with
+`-f soak_rig_faults="<run id>-<attempt>=<evidence>"`; the verdict keeps the evidence and who gave it.
+
+Whoever relies on the verdict for a certain fault names it in `soak_claims`; the verdict is then a `fail` when no part
 proved that fault. **Hard worker death is not covered**: ECS asks every worker to stop before it kills it, so no soak
 shows yet that a job finishes when its worker dies without warning. Every verdict says so in its `notices`.
 

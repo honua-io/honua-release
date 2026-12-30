@@ -131,6 +131,7 @@ class OverlappingFaults(Procedure):
     primary: Procedure = field(init=False)
     second: OneTaskStopped = field(init=False)
     second_at: float = 0.0
+    felt_before_at: float | None = None
     # When the first fault was still felt after the second had come; None unless it was felt before that as well.
     both_at: float | None = None
 
@@ -150,6 +151,7 @@ class OverlappingFaults(Procedure):
         self.primary.confirm_fault()
         self.second.select_tasks()
         was_felt = is_felt(self.primary)
+        self.felt_before_at = self._seconds_since_first() if was_felt else None
         self.second.stop_tasks()
         self.second_at = self._seconds_since_first()
         if was_felt and is_felt(self.primary):
@@ -183,7 +185,7 @@ class OverlappingFaults(Procedure):
     def notes(self) -> dict[str, Any]:
         return {**self.primary.notes(), OVERLAP_NOTE: {
             "kind": "one task stopped", "tasks": len(self.second.stopped), "secondsSinceFirst": self.second_at,
-            "firstStillFeltAtSeconds": self.both_at}}
+            "firstFeltBeforeAtSeconds": self.felt_before_at, "firstStillFeltAtSeconds": self.both_at}}
 
     def learned_values(self) -> dict[str, tuple[str, ...]]:
         return self.primary.learned_values()

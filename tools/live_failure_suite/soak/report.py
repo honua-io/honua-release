@@ -8,6 +8,7 @@ from enum import Enum
 import statistics
 from typing import Any
 
+from ..aws_calls import RefusedCall
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
@@ -16,6 +17,7 @@ from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
 from .procedures import OVERLAP_NOTE
+from .rig_evidence import RigEvidence
 
 SUMMARY_SCHEMA = "honua.live-failure-soak/v1"
 MAX_CELL_CHARACTERS = 400
@@ -33,6 +35,7 @@ class InjectionOutcome(str, Enum):
 
 
 ACCEPTED = (InjectionOutcome.HEALED, InjectionOutcome.ESCALATED, InjectionOutcome.NOT_OVERLAPPING)
+UNVERIFIED_WRITES = "the acknowledged writes were not verified"
 EXIT_CODES = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -86,6 +89,7 @@ class SoakRun:
     problems: list[str] = field(default_factory=list)
     # Lost or unfinished work, which no fault of the rig excuses.
     sweep_problems: list[str] = field(default_factory=list)
+    refused_calls: list[RefusedCall] = field(default_factory=list)
     started_at: str = ""
     ended_at: str = ""
     ledger: LedgerVerdict | None = None
@@ -101,12 +105,28 @@ class SoakRun:
 
     @property
     def reasons(self) -> list[str]:
-        reasons = [f"injection {item.planned.number} ({item.planned.fault.fault_id}) {item.outcome.value}"
-                   + (f": {item.detail}" if item.detail else "")
-                   for item in self.every_verdict if item.outcome not in ACCEPTED]
+        return [text for text, _ in self._judged_reasons()]
+
+    @property
+    def rig_reasons(self) -> list[str]:
+        """The reasons that a refused AWS call explains. The others are the product's, also when nobody knows."""
+        return [text for text, is_rig in self._judged_reasons() if is_rig]
+
+    def _judged_reasons(self) -> list[tuple[str, bool]]:
+        evidence = RigEvidence(self.refused_calls)
+        was_broken_off = evidence.ended(self.problems)
+        reasons = [(self._reason(item), was_broken_off if item.result is None else (
+            not item.problems and evidence.explains_case(item.result)))
+            for item in self.every_verdict if item.outcome not in ACCEPTED]
         if self.ledger is None:
-            reasons.append("the acknowledged writes were not verified")
-        return [*reasons, *self.problems, *self.sweep_problems]
+            reasons.append((UNVERIFIED_WRITES, was_broken_off and not self.load))
+        return [*reasons, *((text, evidence.explains(text)) for text in self.problems),
+                *((text, False) for text in self.sweep_problems)]
+
+    @staticmethod
+    def _reason(item: InjectionVerdict) -> str:
+        name = f"injection {item.planned.number} ({item.planned.fault.fault_id}) {item.outcome.value}"
+        return name + (f": {item.detail}" if item.detail else "")
 
     def summary(self) -> dict[str, Any]:
         verdicts, reasons, variant = self.every_verdict, self.reasons, self.plan.request.variant
@@ -120,7 +140,8 @@ class SoakRun:
             "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
             **self.plan.identity, "part": self.plan.request.part, "serverImage": self.server_image,
             "startedAt": self.started_at, "endedAt": self.ended_at, "overlaps": overlap_counts(injections),
-            "sweepProblems": self.sweep_problems,
+            "sweepProblems": self.sweep_problems, "rigReasons": self.rig_reasons,
+            "refusedCalls": [call.to_dict() for call in self.refused_calls],
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},
             "outcomes": {outcome.value: outcomes[outcome.value] for outcome in InjectionOutcome},

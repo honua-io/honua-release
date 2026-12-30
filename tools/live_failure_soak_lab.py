@@ -183,6 +183,8 @@ class SoakLab:
     world: World
     aws: SoakAws = field(init=False)
     service: SoakService = field(init=False)
+    # Closed once the suite may read what the open issues still keep from it.
+    issue_state: str = "open"
 
     def __post_init__(self) -> None:
         self.world.alarm_title = ALARM_TITLE
@@ -195,7 +197,7 @@ class SoakLab:
         context = TargetContext(
             stack_name=STACK_NAME, region=REGION, stack_variant=self.world.variant,
             good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE, client_token=RUN_TOKEN)
-        issues = IssueStates(dict.fromkeys(issues_behind(list(CAUSE_EVIDENCE)), "open"))
+        issues = IssueStates(dict.fromkeys(issues_behind(list(CAUSE_EVIDENCE)), self.issue_state))
         harness = connect([item.fault.spec for item in injections], context, LiveInputs(
             aws=self.aws, send=self.service.send, api_key=OPERATOR_KEY, minutes=900, clock=self.world.time.clock(),
             evidence=EvidenceSettings(issues), installer_update=InstallerUpdateScript(

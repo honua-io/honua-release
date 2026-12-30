@@ -17,6 +17,19 @@ AwsCall = Callable[..., dict[str, Any]]
 Result = TypeVar("Result")
 
 
+@dataclass(frozen=True)
+class RefusedCall:
+    called: str
+    code: str
+    at: str
+    # What the suite says of the refusal, and what the error itself says.
+    refusal: str
+    error: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"called": self.called, "code": self.code, "at": self.at, "refusal": self.refusal}
+
+
 @dataclass
 class RecordedAws:
     """Passes calls on and remembers when each change was made, so operator actions are counted, not assumed."""
@@ -25,6 +38,8 @@ class RecordedAws:
     clock: Clock
     changes: list[tuple[float, str]] = field(default_factory=list)
     refusals: list[tuple[str, Refusal]] = field(default_factory=list)
+    # Every refusal of the run, also after someone has answered for it.
+    refused_calls: list[RefusedCall] = field(default_factory=list)
 
     def __call__(self, *command: str) -> dict[str, Any]:
         service, operation, *_ = command
@@ -38,7 +53,11 @@ class RecordedAws:
             return call()
         except AwsCommandError as error:
             if error.error_code in REFUSAL_CODES:
-                self.refusals.append((called, error.refusal or Refusal(called)))
+                refusal = error.refusal or Refusal(called)
+                self.refusals.append((called, refusal))
+                said = f"{type(error).__name__}: {error}"
+                self.refused_calls.append(
+                    RefusedCall(called, error.error_code, self.clock.moment().utc, str(refusal), said))
             raise
 
     def take_refusals(self) -> list[tuple[str, Refusal]]:
