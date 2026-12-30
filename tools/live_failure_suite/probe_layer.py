@@ -173,15 +173,26 @@ class ProbeLayer:
     def _items(self) -> str:
         return f"{COLLECTIONS_PATH}/{self._collection}/items"
 
-    def _write(self, record_id: str, record: dict[str, Any]) -> None:
+    def read_items(self) -> dict[str, Any]:
+        """Read one page from the probe collection to exercise serving read paths."""
+        return self._api.request("GET", self._items(), params={"limit": 1})
+
+    def write_load_feature(self, probe_id: str, written_at: str) -> str:
+        """Write one feature into the probe collection without tracking it for end-of-case readback."""
+        return self._create_feature(probe_id, written_at)
+
+    def _create_feature(self, probe_id: str, written_at: str) -> str:
         feature = {"type": "Feature", "geometry": PROBE_LOCATION,
-                   "properties": {"probe_id": record["probeId"], "written_at": record["writtenAt"]}}
+                   "properties": {"probe_id": probe_id, "written_at": written_at}}
         created = self._api.request(
             "POST", self._items(), data=json.dumps(feature), headers={"Content-Type": "application/geo+json"})
         feature_id = str(created.get("id") or "")
         if not feature_id:
             raise ServiceError("the service accepted a probe write without naming the feature", CREATED)
-        self._feature_ids[record_id] = feature_id
+        return feature_id
+
+    def _write(self, record_id: str, record: dict[str, Any]) -> None:
+        self._feature_ids[record_id] = self._create_feature(record["probeId"], record["writtenAt"])
 
     def _read(self, record_id: str) -> dict[str, Any] | None:
         try:

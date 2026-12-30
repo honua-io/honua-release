@@ -132,6 +132,7 @@ class ExperimentProcedure(Procedure):
 
 @dataclass
 class TaskKill(ExperimentProcedure):
+    minimum_seconds: ClassVar[float] = 480.0
     prior_tasks: frozenset[str] = frozenset()
 
     def note_state_before_fault(self) -> None:
@@ -358,6 +359,8 @@ class GoodUpgrade(CompletedUpdate):
 class RolledBackRelease(ChangeSetProcedure):
     """A release that must be undone without anyone's help."""
 
+    minimum_seconds: ClassVar[float] = 720.0
+
     def confirm_fault(self) -> None:
         self.session.watch_until(lambda: bool(self.released_task()) or self._ended(),
                                  (FIRST_ERROR_LIMIT_SECONDS, "the bad release to reach ECS"))
@@ -407,6 +410,7 @@ class RolledBackRelease(ChangeSetProcedure):
 class BakeWindowRelease(RolledBackRelease):
     """A release that passes its health checks and serves errors, undone by alarms in its bake window."""
 
+    minimum_seconds: ClassVar[float] = 900.0
     update_started: str = ""
     alarms_clear: bool = False
 

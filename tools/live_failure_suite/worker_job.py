@@ -91,6 +91,7 @@ class ImportJob(BackgroundJob):
 class WorkerKilledMidJob(TaskKill):
     # The database load alarms judge two periods of five minutes, so an import's alarm can come that late.
     quiet_inbox_seconds: ClassVar[float] = 660.0
+    minimum_seconds: ClassVar[float] = 900.0
     max_attempts: ClassVar[int] = MAX_ATTEMPTS
     retry_seconds: ClassVar[float] = RETRY_SECONDS
     jobs: list[ImportJob] = field(default_factory=list)

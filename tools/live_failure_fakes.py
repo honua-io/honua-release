@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 from itertools import takewhile
 import json
+import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
@@ -30,7 +31,7 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections")}
 COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
@@ -52,6 +53,12 @@ TASK_REPLACEMENT_SECONDS = 60
 SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
+SCALE_OUT_DELAY_SECONDS = 15
+SCALE_IN_DELAY_SECONDS = 20
+SCALE_WINDOW_SECONDS = 60.0
+SCALE_QUIET_SECONDS = 30.0
+SCALE_OUT_REQUESTS_PER_TASK = 250
+SCALE_IN_REQUESTS_PER_TASK = 60
 WATCHDOG_RULE = "watchdog-incident"
 MISSING_SECRET_REASON = (
     "ResourceInitializationError: unable to pull secrets or registry auth: unable to retrieve secret from asm: "
@@ -90,17 +97,20 @@ class Timeline:
     def __init__(self) -> None:
         self.now = 0.0
         self._events: list[tuple[float, Callable[[], None]]] = []
+        self._lock = threading.RLock()
 
     def after(self, seconds: float, event: Callable[[], None]) -> None:
-        self._events.append((self.now + seconds, event))
+        with self._lock:
+            self._events.append((self.now + seconds, event))
 
     def advance(self, seconds: float) -> None:
-        target = self.now + seconds
-        while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
-            self._events.remove(due[0])
-            self.now = max(self.now, due[0][0])
-            due[0][1]()
-        self.now = target
+        with self._lock:
+            target = self.now + seconds
+            while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
+                self._events.remove(due[0])
+                self.now = max(self.now, due[0][0])
+                due[0][1]()
+            self.now = target
 
     def utc(self) -> dt.datetime:
         return START + dt.timedelta(seconds=self.now)
@@ -138,10 +148,17 @@ class World:
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
+    scaling_enabled: bool = True
+    scale_in_enabled: bool = True
+    request_times: list[float] = field(default_factory=list)
+    _scale_out_pending: bool = False
+    _scale_in_pending: bool = False
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
+        self.min_tasks = count
+        self.max_tasks = count + 1
         self.desired = count
         self.tasks = [task_arn(number) for number in range(1, count + 1)]
         self.created = dict.fromkeys(self.tasks, (START - dt.timedelta(hours=1)).isoformat())
@@ -151,6 +168,45 @@ class World:
             "StackVariant": self.variant.value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
             "QualificationFault": "", "FeatureChangeWebhookSecretArn": "", "ApplicationDatabasePasswordGeneration": "",
             **self.parameters}
+
+    def note_request(self) -> None:
+        now = self.time.now
+        self.request_times.append(now)
+        cutoff = now - SCALE_WINDOW_SECONDS
+        self.request_times = [at for at in self.request_times if at >= cutoff]
+        if (self.scaling_enabled and not self._scale_out_pending
+                and self.desired < self.max_tasks
+                and len(self.request_times) >= SCALE_OUT_REQUESTS_PER_TASK * self.desired):
+            self._scale_out_pending = True
+            self.time.after(SCALE_OUT_DELAY_SECONDS, self.scale_out)
+        self.maybe_schedule_scale_in()
+
+    def maybe_schedule_scale_in(self) -> None:
+        if (not self.scale_in_enabled or self._scale_in_pending or self.desired <= self.min_tasks):
+            return
+        quiet_cutoff = self.time.now - SCALE_QUIET_SECONDS
+        recent = sum(1 for at in self.request_times if at >= quiet_cutoff)
+        if recent < SCALE_IN_REQUESTS_PER_TASK * self.desired:
+            self._scale_in_pending = True
+            self.time.after(SCALE_IN_DELAY_SECONDS, self.scale_in)
+
+    def scale_out(self) -> None:
+        self._scale_out_pending = False
+        if self.desired < self.max_tasks:
+            self.desired += 1
+            self.start_task()
+
+    def scale_in(self) -> None:
+        self._scale_in_pending = False
+        quiet_cutoff = self.time.now - SCALE_QUIET_SECONDS
+        recent = sum(1 for at in self.request_times if at >= quiet_cutoff)
+        if recent >= SCALE_IN_REQUESTS_PER_TASK * self.desired:
+            return
+        if self.desired > self.min_tasks and len(self.tasks) > self.min_tasks:
+            self.desired -= 1
+            removed = self.tasks.pop()
+            self.retire(removed, ("ServiceSchedulerInitiated", "Scaling activity initiated by autoscaling"),
+                        {"exitCode": 0})
 
     @property
     def task_definition(self) -> str:
@@ -430,6 +486,7 @@ class FakeAws:
 
     def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
+        world.maybe_schedule_scale_in()
         return {"services": [{
             "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
             "runningCount": len(world.tasks), "events": [

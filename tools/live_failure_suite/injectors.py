@@ -229,7 +229,20 @@ def build_fis_start_command(
     )
 
 
-def change_set_overrides(spec: CaseSpec, context: TargetContext) -> dict[str, str]:
+def _stack_parameter(stack: dict[str, Any] | None, key: str) -> str:
+    if not stack:
+        return ""
+    for item in stack.get("Parameters") or []:
+        if item.get("ParameterKey") == key:
+            return str(item.get("ParameterValue") or "")
+    return ""
+
+
+def change_set_overrides(
+    spec: CaseSpec,
+    context: TargetContext,
+    stack: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """The parameters this case changes, each with its new value."""
     change_kind = str(spec.injection.parameters.get("changeKind", ""))
     if change_kind == "good_image":
@@ -240,6 +253,9 @@ def change_set_overrides(spec: CaseSpec, context: TargetContext) -> dict[str, st
         return {"ServerImageUri": context.bad_image_uri}
     if change_kind == "good_config":
         return {"WatchdogMode": "NotifyOnly"}
+    if change_kind == "rolling_load_config":
+        current = _stack_parameter(stack, "WatchdogMode")
+        return {"WatchdogMode": "Act" if current == "NotifyOnly" else "NotifyOnly"}
     if change_kind == "bad_config":
         return {"FeatureChangeWebhookSecretArn": _missing_secret_arn(context)}
     param_key = str(spec.injection.parameters.get("parameterKey", ""))
@@ -275,7 +291,7 @@ def build_update_request(spec: CaseSpec, context: TargetContext, stack: dict[str
     existing = [item["ParameterKey"] for item in stack.get("Parameters") or []]
     if not existing:
         raise InjectionGuardError("the test stack shows no parameters, so an update cannot keep them")
-    overrides = change_set_overrides(spec, replace(context, stack_id=stack["StackId"]))
+    overrides = change_set_overrides(spec, replace(context, stack_id=stack["StackId"]), stack)
     kept = [{"ParameterKey": key, "UsePreviousValue": True} for key in existing if key not in overrides]
     changed = [{"ParameterKey": key, "ParameterValue": value} for key, value in overrides.items()]
     tags = [{"Key": tag["Key"], "Value": tag["Value"]} for tag in stack.get("Tags") or []

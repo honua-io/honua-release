@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import math
+import threading
 from typing import Any, Callable
 
-from .assertions import DataProbe
+from .assertions import DataProbe, redact_value
 from .aws_calls import RecordedAws
 from .cause_evidence import LOG_ACCESS, EvidenceSettings
 from .gate_stack import GateStack
@@ -30,6 +32,71 @@ SERVE_ERRORS_FAULT = "ServeErrors"
 DROPPED_CONNECTION_SECONDS = 5.0
 # Automatic scaling may be adding or removing a task when the case takes its last look.
 SCALING_LIMIT_SECONDS = 300.0
+MAX_LOAD_ERROR_SAMPLES = 5
+
+
+@dataclass(frozen=True)
+class MixedLoadConfig:
+    """Bounded concurrency, read/write ratio, burst size, and error-rate ceiling for mixed load."""
+
+    concurrency: int
+    reads_per_write: int
+    burst_requests: int
+    max_error_rate: float
+
+    def __post_init__(self) -> None:
+        if self.concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        if self.reads_per_write < 1:
+            raise ValueError("reads_per_write must be at least 1")
+        if self.burst_requests < 1:
+            raise ValueError("burst_requests must be at least 1")
+        if not (0.0 <= self.max_error_rate <= 1.0):
+            raise ValueError("max_error_rate must be between 0.0 and 1.0")
+
+
+@dataclass
+class MixedLoadTally:
+    """Aggregate outcomes of bounded concurrent mixed read/write load requests."""
+
+    reads_sent: int = 0
+    reads_failed: int = 0
+    writes_sent: int = 0
+    writes_failed: int = 0
+    peak_in_flight: int = 0
+    error_samples: list[str] = field(default_factory=list)
+
+    @property
+    def total_sent(self) -> int:
+        return self.reads_sent + self.writes_sent
+
+    @property
+    def total_failed(self) -> int:
+        return self.reads_failed + self.writes_failed
+
+    @property
+    def error_rate(self) -> float:
+        return self.total_failed / self.total_sent if self.total_sent else 0.0
+
+    def record(self, is_write: bool, error: str = "") -> None:
+        if is_write:
+            self.writes_sent += 1
+            self.writes_failed += int(bool(error))
+        else:
+            self.reads_sent += 1
+            self.reads_failed += int(bool(error))
+        if error and len(self.error_samples) < MAX_LOAD_ERROR_SAMPLES and error not in self.error_samples:
+            self.error_samples.append(error)
+
+    def merge(self, other: MixedLoadTally) -> None:
+        self.reads_sent += other.reads_sent
+        self.reads_failed += other.reads_failed
+        self.writes_sent += other.writes_sent
+        self.writes_failed += other.writes_failed
+        self.peak_in_flight = max(self.peak_in_flight, other.peak_in_flight)
+        for sample in other.error_samples:
+            if len(self.error_samples) < MAX_LOAD_ERROR_SAMPLES and sample not in self.error_samples:
+                self.error_samples.append(sample)
 
 
 @dataclass(frozen=True)
@@ -115,6 +182,7 @@ class CaseSession:
     relapse: list[str] = field(default_factory=list)
     tally: ProbeTally = field(default_factory=ProbeTally)
     outage_tally: ProbeTally = field(default_factory=ProbeTally)
+    mixed_load: MixedLoadTally = field(default_factory=MixedLoadTally)
     # Called in every round, only to look; must not raise.
     observers: list[Callable[[], None]] = field(default_factory=list)
 
@@ -126,6 +194,41 @@ class CaseSession:
     def mark_fault(self) -> None:
         self.fault = self.harness.clock.moment()
         self.tally = ProbeTally()
+        self.mixed_load = MixedLoadTally()
+
+    def run_mixed_load_burst(self, config: MixedLoadConfig) -> MixedLoadTally:
+        """Send one bounded concurrent burst of mixed reads and writes and fold it into mixed_load."""
+        burst = MixedLoadTally()
+        lock = threading.Lock()
+        in_flight = 0
+        stride = config.reads_per_write + 1
+
+        def send_one(index: int) -> None:
+            nonlocal in_flight
+            is_write = (index % stride) == 0
+            with lock:
+                in_flight += 1
+                burst.peak_in_flight = max(burst.peak_in_flight, in_flight)
+            error = self._send_load_request(is_write, index)
+            with lock:
+                in_flight -= 1
+                burst.record(is_write, error)
+
+        with ThreadPoolExecutor(max_workers=config.concurrency) as pool:
+            list(pool.map(send_one, range(config.burst_requests)))
+        self.mixed_load.merge(burst)
+        return burst
+
+    def _send_load_request(self, is_write: bool, index: int) -> str:
+        try:
+            if is_write:
+                written_at = self.harness.clock.moment().utc
+                self.harness.layer.write_load_feature(f"{self.probe.probe_id}-load-{index}", written_at)
+            else:
+                self.harness.layer.read_items()
+        except ServiceError as error:
+            return str(redact_value(str(error)))
+        return ""
 
     def watch(self) -> bool:
         """One round: a probe write and an ops inbox read. Returns whether the write was acknowledged."""
