@@ -354,6 +354,20 @@ def test_a_teardown_that_never_reported_gets_no_receipt(make_drill):
         build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
 
 
+@pytest.mark.parametrize("missing", ["HonuaGate", "HonuaGateAttempt"])
+def test_the_drill_never_updates_a_stack_that_lost_a_gate_tag(make_drill, missing):
+    """The update sends the gate tag itself, so it would mark the stack as a gate stack."""
+    drill = make_drill()
+    create_source(drill, {})
+    snapshot_source(drill)
+    create_restored(drill, {})
+    restored = drill.aws.stacks[drill.name("restored")]
+    restored.tags = [tag for tag in restored.tags if tag["Key"] != missing]
+    with pytest.raises(ObservationError, match="tags of a gate run"):
+        open_restored(drill)
+    assert "update-stack" not in [call[1] for call in drill.aws.calls]
+
+
 def test_teardown_leaves_the_stack_of_another_attempt_alone(make_drill):
     drill = make_drill()
     create_source(drill, {})

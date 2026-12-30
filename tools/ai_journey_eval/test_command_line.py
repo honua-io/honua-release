@@ -7,11 +7,12 @@ import pytest
 from ai_journey_eval import __main__ as command_line
 from ai_journey_eval.__main__ import main
 from ai_journey_eval.install_parameters import InstallParameters
-from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import trial_key
+from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL, TaskSet
+from ai_journey_eval.pass_rule import SHARED_RULE, rule_code_digest, trial_key
+from ai_journey_eval.trial_seal import break_seal
 
 IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
-            'serverImage': 'v', 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
+            'serverImage': 'v', 'passRule': SHARED_RULE.declared(), 'passRuleSha256': rule_code_digest(), 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
 
 
 @pytest.fixture
@@ -66,6 +67,30 @@ def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
     assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
 
 
+def test_a_campaign_judged_by_other_code_than_it_declared_cannot_pass(finished_run, capsys):
+    for number, header in enumerate(({'passRuleSha256': 'other code'}, {'passRuleSha256': None})):
+        assert main(['report', finished_run(f'run-{number}', ARMS, **header)]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result['verdict'] == 'invalid' and result['problems'] == [result['passRuleCode']]
+    assert main(['report', finished_run('unchanged', ARMS)]) == 0
+    assert json.loads(capsys.readouterr().out)['passRuleCode'] == 'as declared'
+
+
+@pytest.mark.parametrize('mark', ['held_out', 'taught'])
+def test_a_rescore_cannot_change_which_tasks_were_hidden_or_count_for_the_gain(tmp_path, mark):
+    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    first.mkdir()
+    part = InstallParameters(template)
+    name = {'held_out': 'heldOut', 'taught': 'taught'}[mark]
+    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
+        'answerContract': part.answer_contract, 'models': {'opus': 'm'}, 'planned': [], name: ['plain']}))
+    with pytest.raises(SystemExit, match=f'{name} is not what it was when the trials ran: plain'):
+        main(['rescore', str(first), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])
+    assert not (tmp_path / 'second').exists()
+
+
 def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):
     output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
     (tmp_path / 'template.yaml').write_text(TEMPLATE)
@@ -93,6 +118,7 @@ def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, 
     result = json.loads(capsys.readouterr().out)
     assert (result['verdict'], result['crashedAttempts']) == ('insufficient-sample', 1)
     assert ran == [WITHOUT_SKILL, WITH_SKILL, WITH_SKILL]
+    break_seal(output)
     shutil.rmtree(output / 'trials' / '-'.join(('opus', WITH_SKILL, 'plain', '1')))
     statuses, ran[:] = iter(['scored']), []
     main(['retry', str(output), *inputs])
@@ -178,24 +204,34 @@ def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
 
 
-def test_a_task_blocked_by_a_server_fault_leaves_both_arms_and_is_listed(tmp_path, capsys):
-    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
-    template.write_text(TEMPLATE)
-    tasks.write_text(TASKS.replace('}]', '}, {id: broken, opening: Install it., expected: {region: us-east-1}, '
-                                         'blocked_by: honua-server#1}]') + 'changed_after_results: [plain is new]\n')
-    planned = [{'model': 'opus', 'arm': arm, 'task': task, 'run': 1} for arm in ARMS for task in ('plain', 'broken')]
-    for trial in planned:
-        directory = first / 'trials' / '-'.join(map(str, trial_key(trial)))
-        directory.mkdir(parents=True)
-        (directory / 'trial.json').write_text(json.dumps(trial | {
-            'status': 'scored', 'seconds': 1.0, 'setup': {}, 'turns': [{'message': 'Install it.', 'answer': ''}] * 3}))
-    part = InstallParameters(template)
-    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
-        'answerContract': part.answer_contract, 'models': {'opus': 'm'}, 'planned': planned}))
-    main(['rescore', str(first), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])
+def test_the_report_names_every_joined_campaign_that_was_scored_again(finished_run, capsys):
+    baseline = finished_run('baseline', [WITHOUT_SKILL], rescoredFrom='artifacts/first')
+    fresh = finished_run('fresh', [WITH_SKILL])
+    main(['report', baseline, fresh])
+    assert json.loads(capsys.readouterr().out)['rescoredFrom'] == {baseline: 'artifacts/first'}
+    main(['report', finished_run('alone', ARMS)])
+    assert json.loads(capsys.readouterr().out)['rescoredFrom'] == {}
+
+
+def test_a_task_blocked_from_the_start_is_listed(finished_run, capsys):
+    main(['report', finished_run('blocked', ARMS, blocked={'broken': 'honua-server#1'}, changedAfterResults=['plain is new'])])
     report = json.loads(capsys.readouterr().out)
     assert report['tasksBlockedByAServerFault'] == {'broken': 'honua-server#1'}
     assert report['scoringChangedAfterResults'] == ['plain is new']
-    assert [trial['task'] for trial in json.loads((tmp_path / 'second/campaign.json').read_text())['planned']] == [
-        'plain', 'plain']
-    assert len(list((tmp_path / 'second/trials').iterdir())) == 2
+
+
+@pytest.mark.parametrize('recorded,now', [({}, {'plain': 'honua-server#1'}), ({'plain': 'honua-server#1'}, {})])
+def test_a_task_cannot_be_blocked_or_released_after_the_trials(recorded, now):
+    task_set = TaskSet('demo', (), blocked=now)
+    with pytest.raises(SystemExit, match='blocked is not what it was when the trials ran: plain'):
+        command_line._require_same_kinds_of_task({'blocked': recorded}, task_set)
+    command_line._require_same_kinds_of_task({'blocked': now}, task_set)
+
+
+def test_no_task_of_an_install_part_can_be_blocked(tmp_path):
+    template, tasks = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS.replace('}]', '}, {id: broken, opening: Install it., expected: {region: us-east-1}, '
+                                         'blocked_by: honua-server#1}]'))
+    with pytest.raises(SystemExit, match='no server fault can block broken'):
+        main(['rescore', str(tmp_path), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])

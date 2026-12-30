@@ -87,20 +87,25 @@ def test_sandbox_drops_capabilities_before_exec(tmp_path):
     assert fields['NoNewPrivs'] == '1'
 
 
-@pytest.mark.parametrize('tool_input,opened', [
-    ({'skill': SKILL}, True), ({'file_path': f'.claude/skills/{SKILL}/SKILL.md'}, True),
-    ({'query': f'select:mcp__{SKILL}__look'}, False)])
-def test_a_server_with_the_skills_name_is_not_the_skill(tool_input, opened):
-    used = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': tool_input}]}}
+def used_tool(tool_input, *, refused=False):
+    return [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'c', 'input': tool_input}]}},
+            {'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': 'c', 'content': 'x', 'is_error': refused}]}}]
+
+
+@pytest.mark.parametrize('tool_input,refused,opened', [
+    ({'skill': SKILL}, False, True), ({'file_path': f'.claude/skills/{SKILL}/SKILL.md'}, False, True),
+    ({'uri': f'skill://{SKILL}/SKILL.md'}, False, False), ({'file_path': f'{SKILL}/SKILL.md'}, True, False),
+    ({'query': f'select:mcp__{SKILL}__look'}, False, False)])
+def test_only_a_skill_that_was_loaded_counts_as_opened(tool_input, refused, opened):
     finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.'}
-    assert ClaudeCli().read_turn(lines(used, finished), SKILL).skill_opened is opened
+    assert ClaudeCli().read_turn(lines(*used_tool(tool_input, refused=refused), finished), SKILL).skill_opened is opened
 
 
 def test_claude_transcript():
     started = {'type': 'system', 'subtype': 'init', 'skills': [SKILL], 'mcp_servers': [{'name': 'x'}]}
-    opened = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': {'skill': SKILL}}]}}
     finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.', 'total_cost_usd': 0.1}
-    output = lines(started, opened, finished)
+    output = lines(started, *used_tool({'skill': SKILL}), finished)
     assert ClaudeCli().read_inventory([output]) == SessionInventory((SKILL,), ('x',))
     turn = ClaudeCli().read_turn(output, SKILL)
     assert (turn.session, turn.answer, turn.skill_opened, turn.tool_calls) == ('s', 'Answer.', True, 1)
@@ -119,10 +124,12 @@ def test_codex_transcript():
     def item(**fields):
         return {'type': 'item.completed', 'item': fields}
     started, done = {'type': 'thread.started', 'thread_id': 't'}, {'type': 'turn.completed', 'usage': {}}
-    read = item(type='command_execution', command=f'cat {SKILL}/SKILL.md', aggregated_output='ok')
+    read = item(type='command_execution', command=f'cat {SKILL}/SKILL.md', aggregated_output='ok', exit_code=0)
     answer = item(type='agent_message', text='Answer.')
     turn = CodexCli().read_turn(lines(started, read, answer, done), SKILL)
     assert (turn.session, turn.answer, turn.skill_opened, turn.tool_calls) == ('t', 'Answer.', True, 1)
+    assert not CodexCli().read_turn(lines(started, read | {'item': read['item'] | {'exit_code': 1}}, answer, done),
+                                    SKILL).skill_opened
     blocked = item(type='command_execution', command='ls', aggregated_output='bwrap: loopback: Failed RTM_NEWADDR')
     for broken in (lines(started, answer), lines(started, done), lines(started, blocked, answer, done)):
         with pytest.raises(TranscriptError):
