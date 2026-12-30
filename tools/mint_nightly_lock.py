@@ -5,8 +5,9 @@ Keyless blob signing is separate from publication tag signing: nightly never mov
 channels or creates a GA tag. Existing tag_signing validates the release label.
 
 Only the scheduled trunk nightly can mint, and every refusal happens before cosign runs.
-Locks live at refs/tags/nightly-lock/<label>; a tag ruleset must forbid deleting or
-moving them, or a deleted lock would let the next night reuse its rc number. Since #236 /
+Locks live at refs/tags/nightly-lock/<label>; an active tag ruleset with no bypass actors
+must forbid deleting or moving them, or a deleted lock would let the next night reuse its
+rc number. Since #236 /
 founder decision D11 each lock tag is an annotated tag signed keyless with gitsign by the
 minting workflow's own OIDC identity (nightly-certification.yml on trunk); older locks are
 lightweight refs and are still read.
@@ -791,8 +792,9 @@ def _ref_pattern(pattern: str) -> re.Pattern:
     return re.compile(body + r'\Z')
 
 
-def lock_ref_protected(rulesets: list, ref: str) -> bool:
-    """True when an active tag ruleset covering `ref` forbids deleting and moving it."""
+def _matching_tag_rulesets(rulesets: list, ref: str) -> list[dict]:
+    """Active tag rulesets covering `ref` that forbid deleting and moving it."""
+    matched = []
     for ruleset in rulesets if isinstance(rulesets, list) else []:
         if not isinstance(ruleset, dict) or ruleset.get('target') != 'tag' or ruleset.get('enforcement') != 'active':
             continue
@@ -803,8 +805,27 @@ def lock_ref_protected(rulesets: list, ref: str) -> bool:
             continue
         rules = {rule.get('type') for rule in ruleset.get('rules') or [] if isinstance(rule, dict)}
         if {'deletion', 'update'} <= rules:
-            return True
-    return False
+            matched.append(ruleset)
+    return matched
+
+
+def lock_ref_protected(rulesets: list, ref: str) -> bool:
+    """True when an active tag ruleset covering `ref` forbids deleting and moving it with no bypass actors."""
+    return any(ruleset.get('bypass_actors') == [] for ruleset in _matching_tag_rulesets(rulesets, ref))
+
+
+def _require_lock_ref_protected(rulesets: list, ref: str) -> None:
+    if lock_ref_protected(rulesets, ref):
+        return
+    matching = _matching_tag_rulesets(rulesets, ref)
+    if matching and all(not isinstance(r.get('bypass_actors'), list) for r in matching):
+        raise ValueError(
+            f'no lock minted: no active tag ruleset with readable empty bypass_actors protects '
+            f'{ref} (bypass_actors unreadable; ensure RELEASE_GH_TOKEN can read rulesets)'
+        )
+    raise ValueError(
+        f'no lock minted: no active tag ruleset without bypass actors forbids deleting or moving {ref}'
+    )
 
 
 CHANNEL_TAG = re.compile(r':(?:latest|stable|nightly|2026\.1)(?:["\s,]|$)')
@@ -914,8 +935,7 @@ def mint(report: dict, manifest: Path, matrix: Path, history: Path, output: Path
         raise ValueError(f'no lock minted: report label must be next candidate {label}')
     if published is None or label in published:
         raise ValueError(f'no lock minted: {LOCK_REFS}{label} is not known to be unpublished')
-    if not lock_ref_protected(rulesets, LOCK_REFS + label):
-        raise ValueError(f'no lock minted: no active tag ruleset forbids deleting or moving {LOCK_REFS}{label}')
+    _require_lock_ref_protected(rulesets, LOCK_REFS + label)
     with tempfile.TemporaryDirectory(prefix='.fixtures-') as scratch:
         from platform_lock_bundle import bind_qualification
         if qualification_lock is None or post_gate_evidence is None:

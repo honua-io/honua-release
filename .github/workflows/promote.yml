@@ -465,7 +465,7 @@ jobs:
           echo "Signed certified inputs + release outputs. Verify e.g.:"
           echo "  cosign verify-blob bom.cdx.json \\"
           echo "    --bundle bom.cdx.json.bundle \\"
-          echo "    --certificate-identity-regexp 'https://github.com/${{ github.repository }}/.github/workflows/promote.yml@.*' \\"
+          echo "    --certificate-identity 'https://github.com/${{ github.repository }}/.github/workflows/promote.yml@refs/heads/trunk' \\"
           echo "    --certificate-oidc-issuer https://token.actions.githubusercontent.com"
 
       - name: Create the platform release for the verified signed tag

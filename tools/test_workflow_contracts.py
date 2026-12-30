@@ -1453,3 +1453,15 @@ def test_release_train_report_depends_on_and_records_every_gate_job():
     missing_rows = sorted(gate_jobs - referenced)
     assert not missing_rows, f"Assemble platform gate-report.json env omits gate jobs: {missing_rows}"
     assert "terminal-journey-contract|$S_TERMINAL_JOURNEY_CONTRACT" in assemble["run"]
+
+
+def test_bom_verification_pins_exact_promote_trunk_identity():
+    for rel_path in ("bom/README.md", ".github/workflows/promote.yml"):
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, rel_path
+        assert "promote.yml@.*" not in text, rel_path
+        assert "--certificate-identity" in text, rel_path
+        assert "promote.yml@refs/heads/trunk" in text, rel_path
+    for path in [REPO_ROOT / "tools/ai_compliance_render.py", *sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))]:
+        text = path.read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, path.relative_to(REPO_ROOT)
