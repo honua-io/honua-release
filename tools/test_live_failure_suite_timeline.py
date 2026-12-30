@@ -44,8 +44,8 @@ def answer_only_the_timeline(monkeypatch, subject: Lab, answer) -> None:
     monkeypatch.setattr(UpdateTimeline, "collect", collect_with_the_answer)
 
 
-def test_eight_cases_change_the_stack():
-    assert len(CHANGE_SET_CASES) == 8
+def test_nine_cases_change_the_stack():
+    assert len(CHANGE_SET_CASES) == 9
 
 
 @pytest.mark.parametrize("case_id", CHANGE_SET_CASES)

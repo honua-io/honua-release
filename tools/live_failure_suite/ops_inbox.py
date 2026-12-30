@@ -81,6 +81,9 @@ class InboxLog:
     def has_open_entries(self) -> bool:
         return bool(self._open)
 
+    def has_open_rule(self, rule: str) -> bool:
+        return any(entry.get("rule") == rule for entry in self._open.values())
+
     def read(self) -> None:
         """Keeps what the answer holds, also when the server says that a part is missing."""
         empty_reads, self._empty_reads = self._empty_reads, 0

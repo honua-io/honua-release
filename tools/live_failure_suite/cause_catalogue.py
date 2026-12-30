@@ -84,6 +84,18 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
         CauseEvidence("no database or crash entry", INBOX,
                       ({"rule": r"^rds-|^ecs-task-(stopped|oom|crash-loop)$"},), Demand.NEVER),
     ),
+    "s3_access_denied": (
+        CauseEvidence("an object-storage-unreachable entry in the ops inbox", INBOX,
+                      ({"rule": r"^object-storage-unreachable$", "subject": r"output-object-store"},)),
+        CauseEvidence("a staged upload storage failure line naming the session", LOG, (
+            {"line": r'(?=.*{failed_upload_session}).*"Id":\s*5660\b'},
+            {"line": r'(?=.*"Id":\s*5660\b).*{failed_upload_session}'},
+            {"line": r"Staged upload storage failed.*{failed_upload_session}"})),
+        CauseEvidence("no task is replaced", ECS, (
+            {"kind": r"^started-task$"}, {"kind": r"^stopped-task$", "reason": r"(?i)health check"}), Demand.NEVER),
+        CauseEvidence("no entry that blames the image, memory, a secret or the database", INBOX,
+                      ({"headline": r"(?i)image|memory|\boom\b|secret|database|\brds-"},), Demand.NEVER),
+    ),
     "bake_time_synthetic_probe": (
         CauseEvidence("the alarm that fired in the bake window", ALARM, ({"alarm": r"^{fired_alarm}$"},)),
         CauseEvidence("the undo's reason, which names that alarm", STACK_EVENT,
@@ -97,6 +109,7 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
     ),
     "upgrade_good_image": QUIET_UPGRADE,
     "upgrade_good_config": QUIET_UPGRADE,
+    "mixed_load_rolling_update": QUIET_UPGRADE,
 }
 
 

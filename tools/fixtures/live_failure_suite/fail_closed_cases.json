@@ -192,5 +192,63 @@
     "startedAt": "2026-12-22T00:00:10Z",
     "stackName": "honua-gate-7",
     "endedAt": "2026-12-22T00:10:36Z"
+  },
+  "s3_detection_missed": {
+    "caseId": "s3_access_denied",
+    "causeEvidence": [
+      {"shows": "an object-storage-unreachable entry in the ops inbox", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "a staged upload storage failure line naming the session", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "no task is replaced", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "no entry that blames the image, memory, a secret or the database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}
+    ],
+    "executed": true,
+    "recoverySeconds": 124.0,
+    "dataProbe": {
+      "probeId": "probe-s3-miss",
+      "expectedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "observedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:03:00Z",
+      "lastAcknowledgedAt": "2026-12-22T00:02:20Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": [],
+    "extraChecks": {
+      "storage_error_retryable": {"executed": true, "passed": true},
+      "retry_upload_succeeded": {"executed": true, "passed": true},
+      "no_storage_orphans": {"executed": true, "passed": true}
+    },
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:03:00Z"
+  },
+  "s3_orphans_leaked": {
+    "caseId": "s3_access_denied",
+    "causeEvidence": [
+      {"shows": "an object-storage-unreachable entry in the ops inbox", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "a staged upload storage failure line naming the session", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "no task is replaced", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""},
+      {"shows": "no entry that blames the image, memory, a secret or the database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}
+    ],
+    "executed": true,
+    "recoverySeconds": 124.0,
+    "dataProbe": {
+      "probeId": "probe-s3-orphan",
+      "expectedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "observedChecksum": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:03:00Z",
+      "lastAcknowledgedAt": "2026-12-22T00:02:20Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["object-storage-unreachable"],
+    "extraChecks": {
+      "storage_error_retryable": {"executed": true, "passed": true},
+      "retry_upload_succeeded": {"executed": true, "passed": true},
+      "no_storage_orphans": {"executed": true, "passed": false, "detail": "1 orphan objects or multipart uploads remain"}
+    },
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:03:00Z"
   }
 }

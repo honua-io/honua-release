@@ -36,6 +36,52 @@ CITE_FIXTURES = {
 }
 
 IDENTITY_FIELDS = ("surface", "operation", "canonical_client", "client_version", "deployment_target")
+CANONICAL_ASSIGNMENT_AUTH_POLICY = "anonymous-and-protected-v1"
+
+
+def assert_compatible_duplicate(key: tuple[str, ...], existing: dict[str, Any], incoming: dict[str, Any]) -> None:
+    if existing == incoming:
+        return
+    conflicts = {
+        field: (existing.get(field), incoming.get(field))
+        for field in sorted(set(existing) | set(incoming))
+        if field not in existing or field not in incoming or existing[field] != incoming[field]
+    }
+    raise ValueError(f"conflicting protocol requirement for {key}: {conflicts}")
+
+
+def resolve_canonical_assignments(
+    assignments: dict[str, Any], available_capabilities: set[str], server_sha: str,
+) -> list[dict[str, Any]]:
+    clients = assignments["clients"]
+    contract = f"canonical-client-assignments@{assignments['revision']}"
+    return [
+        {
+            "capability_key": entry["capability_key"], "surface": entry["surface"],
+            "client_name": clients[cid]["name"],
+            "client_version": clients[cid]["version"].replace("{server_sha}", server_sha),
+            "client_lane_prefix": clients[cid]["lane"], "scenario_facets": entry["scenario_facets"],
+            "auth_policy_revision": CANONICAL_ASSIGNMENT_AUTH_POLICY, "contract_revision": contract,
+        }
+        for entry in assignments["assignments"] if entry["capability_key"] in available_capabilities
+        for cid in entry["clients"]
+    ]
+
+
+def _emit_canonical_assignments(
+    resolved_assignments: list[dict[str, Any]], interop_lanes: dict[tuple[str, str, str, str], str], add: Any,
+) -> None:
+    for item in resolved_assignments:
+        key = (item["capability_key"], item["surface"], item["client_name"], item["client_version"])
+        lane = interop_lanes.get(key, f"{item['client_lane_prefix']}-{slug(item['surface'])}")
+        add(
+            capability=item["capability_key"], surface=item["surface"], operation=item["capability_key"],
+            client=item["client_name"], lane=lane, version=item["client_version"],
+            contract=item["contract_revision"], auth_policy=item["auth_policy_revision"],
+            facets=item["scenario_facets"],
+        )
+
+
 # QGIS is certified against a release line, <major>.<minor>.x;
 # a receipt from any patch of the line satisfies it and records the exact version it observed.
 # PyQGIS rows are must-fix-before-cut on every applicable OGC cell. qgis-ui rows are
@@ -694,7 +740,7 @@ def main() -> None:
         raise ValueError(f"bounded-roster cell has more than one disposition: {sorted(overlap)}")
     bound_cells: set[tuple[str, str, str]] = set()
 
-    def bind_bounded_cell(row: dict[str, Any]) -> dict[str, Any] | None:
+    def resolve_bounded_cell(row: dict[str, Any]) -> tuple[dict[str, Any] | None, tuple[str, str, str] | None]:
         """Give a bounded-roster row its ruled lane and single governed test ID.
 
         A Preview cell (release#351) yields no supported requirement; a cell no
@@ -702,16 +748,12 @@ def main() -> None:
         """
         client = bounded_roster["clients"].get(row["canonical_client"])
         if client is None:
-            return row
+            return row, None
         key = (row["canonical_client"], row["surface"], row["operation"])
-        if key in bound_cells:
-            raise ValueError(f"bounded-roster cell is generated more than once: {key}")
         if key in preview_cells:
-            bound_cells.add(key)
-            return None
+            return None, key
         if key in not_addressable_cells:
             cell = not_addressable_cells[key]
-            bound_cells.add(key)
             row = {
                 **row,
                 "client_lane": cell["client_lane"],
@@ -719,7 +761,7 @@ def main() -> None:
                 "addressability_reason": cell["addressability_reason"],
             }
             row.pop("test_ids", None)
-            return row
+            return row, key
         cell = bounded_cells.get(key)
         if cell is None:
             raise ValueError(f"bounded-roster requirement has no governed test ID: {key}")
@@ -733,8 +775,7 @@ def main() -> None:
                 f"bounded-roster requirement {key} pins {row['client_version']!r}, "
                 f"but the roster rules {client['client_version']!r}"
             )
-        bound_cells.add(key)
-        return {**row, "client_lane": cell["client_lane"], "test_ids": [cell["test_id"]]}
+        return {**row, "client_lane": cell["client_lane"], "test_ids": [cell["test_id"]]}, key
 
     format_source = json.loads(
         (ROOT / "sources" / "cloud-native-format-requirements.v1.json").read_text(encoding="utf-8")
@@ -746,16 +787,30 @@ def main() -> None:
     # The .NET certification producer binds the seed it applied to the candidate
     # (honua-sdk-dotnet sdk-certification.yml), so the row carries that digest.
     dotnet_certification_fixture = server_seed_fixture(fixture_doc, revisions)
-    requirements = [
-        bound
-        for row in format_source["requirements"]
-        if (bound := bind_bounded_cell({
+    requirements: list[dict[str, Any]] = []
+    seen: dict[tuple[str, ...], dict[str, Any]] = {}
+
+    def register_row(row: dict[str, Any]) -> None:
+        key = tuple(row[field] for field in IDENTITY_FIELDS)
+        bound, roster_key = resolve_bounded_cell(row)
+        effective = bound if bound is not None else row
+        if key in seen:
+            assert_compatible_duplicate(key, seen[key], effective)
+            return
+        if roster_key is not None:
+            if roster_key in bound_cells:
+                raise ValueError(f"bounded-roster cell is generated more than once: {roster_key}")
+            bound_cells.add(roster_key)
+        seen[key] = effective
+        if bound is not None:
+            requirements.append(bound)
+
+    for row in format_source["requirements"]:
+        register_row({
             **row,
             "budget_expectations": row.get("budget_expectations"),
             "entitlement_policy_revision": row.get("entitlement_policy_revision"),
-        })) is not None
-    ]
-    seen = {tuple(row[field] for field in IDENTITY_FIELDS) for row in requirements}
+        })
 
     def add(*, capability: str, surface: str, operation: str, client: str, lane: str,
             version: str, contract: str, auth_policy: str,
@@ -777,10 +832,6 @@ def main() -> None:
         # supported requirement the release gate demands. PyQGIS keeps its not-applicable grid row.
         if client_driver is not None and addressable and capability in preview_capabilities:
             return
-        key = (surface, operation, client, version, target)
-        if key in seen:
-            return
-        seen.add(key)
         row = {
             "capability_key": capability,
             "surface": surface,
@@ -811,9 +862,7 @@ def main() -> None:
             row["release_bucket"] = release_bucket
         if client_driver is not None:
             row["client_driver"] = client_driver
-        bound = bind_bounded_cell(row)
-        if bound is not None:
-            requirements.append(bound)
+        register_row(row)
 
     server = load(SOURCES / "server" / "capability-matrix.v1.json")
     server_by_key = {capability["key"]: capability for capability in server["capabilities"]}
@@ -993,6 +1042,14 @@ def main() -> None:
         "bi-powerbi": ("Microsoft Power BI", "2026.08"),
         "ci-bi": ("Microsoft.OData.Client", "8.3"),
     }
+    assignments = load(SOURCES / "canonical-client-assignments.v1.json")
+    available = {k for k, cap in server_by_key.items() if catalog_capability_available(cap)}
+    resolved_assignments = resolve_canonical_assignments(assignments, available, revisions["server"]["commit"])
+    governed_assignments = {
+        (item["capability_key"], item["surface"], item["client_name"], item["client_version"])
+        for item in resolved_assignments
+    }
+    interop_lanes: dict[tuple[str, str, str, str], str] = {}
     for capability in server["capabilities"]:
         for cite in capability.get("cite", []):
             suite = cite["suite"]
@@ -1010,6 +1067,10 @@ def main() -> None:
             if lane.startswith("desktop-") and lane.endswith("gis") and "qgis" not in lane:
                 continue
             client, version = lane_clients.get(lane, (lane, f"pin@{revisions['server']['commit'][:12]}"))
+            assignment_key = (capability["key"], interop["protocol"], client, version)
+            if assignment_key in governed_assignments:
+                interop_lanes.setdefault(assignment_key, lane)
+                continue
             add(
                 capability=capability["key"], surface=interop["protocol"], operation=capability["key"],
                 client=client, lane=lane, version=version,
@@ -1017,22 +1078,7 @@ def main() -> None:
                 auth_policy="anonymous-public-v1",
             )
 
-    assignments = load(SOURCES / "canonical-client-assignments.v1.json")
-    for assignment in assignments["assignments"]:
-        capability = server_by_key.get(assignment["capability_key"])
-        if not catalog_capability_available(capability):
-            continue
-        for client_id in assignment["clients"]:
-            client = assignments["clients"][client_id]
-            version = client["version"].replace("{server_sha}", revisions["server"]["commit"])
-            add(
-                capability=assignment["capability_key"], surface=assignment["surface"],
-                operation=assignment["capability_key"], client=client["name"],
-                lane=f"{client['lane']}-{slug(assignment['surface'])}", version=version,
-                contract=f"canonical-client-assignments@{assignments['revision']}",
-                auth_policy="anonymous-and-protected-v1",
-                facets=assignment["scenario_facets"],
-            )
+    _emit_canonical_assignments(resolved_assignments, interop_lanes, add)
 
     protocol_harness = load(SOURCES / "server" / "protocol-harness-assignments.v1.json")
     harness_source_sha = revisions["server-certification"]["commit"]

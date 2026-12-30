@@ -97,6 +97,10 @@ class Procedure:
         """Sources that only this kind of case has."""
         return {}
 
+    def expected_refusal_windows(self) -> tuple[tuple[tuple[str, str], frozenset[str]], ...]:
+        """UTC windows and AWS action names this case denies on purpose, excluded from run-wide refusal checks."""
+        return ()
+
     def clean_up(self) -> None:
         """Undo what the procedure itself left behind."""
 
@@ -237,6 +241,7 @@ class DatabaseFailover(ExperimentProcedure):
 class ChangeSetProcedure(Procedure):
     update: str = ""
     prior_task: str = ""
+    overrides: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.changes = ChangeSetRunner(self.harness.aws, self.harness.stack, self.harness.deadline)
@@ -245,6 +250,11 @@ class ChangeSetProcedure(Procedure):
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
         request = build_update_request(self.spec, self.context, self.harness.stack.description())
+        self.overrides = {
+            item["ParameterKey"]: str(item["ParameterValue"])
+            for item in request.parameters
+            if "ParameterValue" in item
+        }
         self.update = self.harness.aws.noting_refusal(
             "the installer's update script", lambda: self.harness.installer_update(request))
         self.changes.review(self.update)

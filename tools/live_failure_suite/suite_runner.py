@@ -14,6 +14,7 @@ from .credential_rotation import CredentialRotation
 from .evaluator import evaluate_case
 from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
+from .mixed_load import MixedLoadRollingUpdate
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .ops_inbox import described, distinct_kinds, inbox_record
 from .phase_times import (
@@ -30,6 +31,7 @@ from .phase_times import (
     PhaseLog,
 )
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
+from .s3_fault import S3AccessDenied
 from .server_log import LOG_GROUP_RESOURCE, REFUSED_ACTIONS, ServerLog, refused_actions, repeated_write_refusals
 from .service_api import ServiceError
 from .waiting import Clock, Deadline, StepTimeout
@@ -51,11 +53,13 @@ PROCEDURES: dict[str, type[Procedure]] = {
     "bad_config_push": RolledBackRelease,
     "bad_image_deploy": RolledBackRelease,
     "expired_credential": CredentialRotation,
+    "s3_access_denied": S3AccessDenied,
     "bake_time_synthetic_probe": BakeWindowRelease,
     "upgrade_good_image": GoodUpgrade,
     "upgrade_bad_image": RolledBackRelease,
     "upgrade_good_config": GoodUpgrade,
     "upgrade_bad_config": RolledBackRelease,
+    "mixed_load_rolling_update": MixedLoadRollingUpdate,
 }
 
 
@@ -99,6 +103,9 @@ class CaseRunner:
         problems += uncollected + self._clean_up()
         return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence,
                        rig_faults=self._harness.take_rig_faults())
+
+    def expected_refusal_windows(self) -> tuple[tuple[tuple[str, str], frozenset[str]], ...]:
+        return self._procedure.expected_refusal_windows()
 
     def _inject(self) -> None:
         self._harness.phases.enter(PREPARING)
@@ -190,6 +197,7 @@ class SuiteRunner:
         self._context = context
         # An error may quote a text of several lines, and a job takes a line that starts with "::" for a command.
         self._report = lambda line: report(" ".join(line.split()))
+        self._exempt_refusals: list[tuple[tuple[str, str], frozenset[str]]] = []
 
     def run(self, cases: Sequence[CaseSpec]) -> SuiteRun:
         run = SuiteRun()
@@ -285,7 +293,9 @@ class SuiteRunner:
             harness.phases.enter(AWAITING_HEALTH)
             run.problems += self._wait_until_healthy()
             self._report(f"{spec.case_id}: starting" + (f" attempt {number}" if number > 1 else ""))
-            observation = CaseRunner(harness, spec, self._context.for_attempt(number)).run()
+            runner = CaseRunner(harness, spec, self._context.for_attempt(number))
+            observation = runner.run()
+            self._exempt_refusals.extend(runner.expected_refusal_windows())
             result = evaluate_case(spec, observation)
             attempts.append(_attempt(number, result))
             if procedure.max_attempts > 1:
@@ -318,7 +328,7 @@ class SuiteRunner:
             if read.refused and self._harness.evidence.issues.is_open(LOG_ACCESS):
                 return []
             return [f"the server's log could not be searched for refusals: {read.problem}"]
-        run.refused_actions = refused_actions(read.facts)
+        run.refused_actions = refused_actions(read.facts, exempt=self._exempt_refusals)
         return repeated_write_refusals(run.refused_actions)
 
     def _wait_until_healthy(self) -> list[str]:

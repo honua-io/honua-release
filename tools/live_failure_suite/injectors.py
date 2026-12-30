@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import re
 from typing import Any, Callable
 
 from .aws_calls import all_pages
+from .guards import STACK_ID_RE, InjectionGuardError, validate_stack_name
 from .installer_update import UpdateRequest
+from .s3_policy import (
+    DEFAULT_STORAGE_KEY_PREFIX,
+    S3_DENIED_ACTIONS,
+    S3_DENY_STATEMENT_SID,
+    StorageTarget,
+    build_s3_deny_policy,
+    resolve_storage_target,
+    strip_s3_deny_policy,
+    validate_s3_deny_policy,
+)
 from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
     DB_PASSWORD_GENERATION_RE,
     EPHEMERAL_STACK_ROLE_TAG_VALUE,
-    GATE_STACK_NAME_RE,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
     IMAGE_URI_RE,
@@ -30,12 +39,7 @@ from .models import (
 )
 
 
-STACK_ID_RE = re.compile(r"^arn:(aws[a-z-]*):cloudformation:([a-z0-9-]+):([0-9]{12}):stack/([^/]+)/[^/]+$")
 MISSING_WEBHOOK_SECRET = "honua-gate-missing-webhook-AbC123"
-
-
-class InjectionGuardError(ValueError):
-    """Raised when a stack or experiment target violates safety scoping."""
 
 
 @dataclass(frozen=True)
@@ -98,13 +102,6 @@ def validate_case_images(spec: CaseSpec, good_image_uri: str, bad_image_uri: str
         _require_image_uri(good_image_uri, "good_image_uri")
     if change_kind == "bad_image":
         _require_image_uri(bad_image_uri, "bad_image_uri")
-
-
-def validate_stack_name(stack_name: str) -> None:
-    if not GATE_STACK_NAME_RE.fullmatch(stack_name):
-        raise InjectionGuardError(
-            f"Refusing non-gate stack '{stack_name}'; must match {GATE_STACK_NAME_RE.pattern}"
-        )
 
 
 def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str] | None = None) -> None:
@@ -229,7 +226,20 @@ def build_fis_start_command(
     )
 
 
-def change_set_overrides(spec: CaseSpec, context: TargetContext) -> dict[str, str]:
+def _stack_parameter(stack: dict[str, Any] | None, key: str) -> str:
+    if not stack:
+        return ""
+    for item in stack.get("Parameters") or []:
+        if item.get("ParameterKey") == key:
+            return str(item.get("ParameterValue") or "")
+    return ""
+
+
+def change_set_overrides(
+    spec: CaseSpec,
+    context: TargetContext,
+    stack: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """The parameters this case changes, each with its new value."""
     change_kind = str(spec.injection.parameters.get("changeKind", ""))
     if change_kind == "good_image":
@@ -240,6 +250,9 @@ def change_set_overrides(spec: CaseSpec, context: TargetContext) -> dict[str, st
         return {"ServerImageUri": context.bad_image_uri}
     if change_kind == "good_config":
         return {"WatchdogMode": "NotifyOnly"}
+    if change_kind == "rolling_load_config":
+        current = _stack_parameter(stack, "WatchdogMode")
+        return {"WatchdogMode": "Act" if current == "NotifyOnly" else "NotifyOnly"}
     if change_kind == "bad_config":
         return {"FeatureChangeWebhookSecretArn": _missing_secret_arn(context)}
     param_key = str(spec.injection.parameters.get("parameterKey", ""))
@@ -275,7 +288,7 @@ def build_update_request(spec: CaseSpec, context: TargetContext, stack: dict[str
     existing = [item["ParameterKey"] for item in stack.get("Parameters") or []]
     if not existing:
         raise InjectionGuardError("the test stack shows no parameters, so an update cannot keep them")
-    overrides = change_set_overrides(spec, replace(context, stack_id=stack["StackId"]))
+    overrides = change_set_overrides(spec, replace(context, stack_id=stack["StackId"]), stack)
     kept = [{"ParameterKey": key, "UsePreviousValue": True} for key in existing if key not in overrides]
     changed = [{"ParameterKey": key, "ParameterValue": value} for key, value in overrides.items()]
     tags = [{"Key": tag["Key"], "Value": tag["Value"]} for tag in stack.get("Tags") or []

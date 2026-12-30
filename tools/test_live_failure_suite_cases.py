@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import threading
 from types import SimpleNamespace
 import pytest
 
@@ -32,6 +33,7 @@ EXPECTED_FAILURE_IDS = {
     "bad_config_push",
     "bad_image_deploy",
     "expired_credential",
+    "s3_access_denied",
 }
 EXPECTED_BAKE_PROBE_IDS = {"bake_time_synthetic_probe"}
 EXPECTED_UPGRADE_IDS = {
@@ -39,6 +41,7 @@ EXPECTED_UPGRADE_IDS = {
     "upgrade_bad_image",
     "upgrade_good_config",
     "upgrade_bad_config",
+    "mixed_load_rolling_update",
 }
 BAD_RELEASE_ROLLBACK_IDS = {
     "bad_config_push",
@@ -50,7 +53,7 @@ BAD_RELEASE_ROLLBACK_IDS = {
 # Rules the server gives the AWS events an install routes to its ops inbox.
 SERVER_OPS_FINDING_RULES = {
     "background-job-failed", "cloudwatch-alarm", "ecs-deployment-failed", "ecs-task-crash-loop", "ecs-task-stopped",
-    "image-pull-failed", "rds-availability", "rds-failover"}
+    "image-pull-failed", "object-storage-unreachable", "rds-availability", "rds-failover"}
 # The notices the installer's watchdog sends about an outage it did not have to act on.
 OUTAGE_NOTICES = {
     "watchdog-incident: Watchdog incident: diagnosed:tasks_unhealthy",
@@ -71,7 +74,7 @@ FORBIDDEN_TERMS_RE = re.compile(
 )
 
 
-def test_catalogue_contains_six_failure_bake_probe_and_four_upgrade_cases():
+def test_catalogue_contains_seven_failure_bake_probe_and_five_upgrade_cases():
     failure_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.FAILURE}
     bake_probe_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.BAKE_PROBE}
     upgrade_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.UPGRADE}
@@ -200,7 +203,72 @@ def test_a_limit_is_a_quarter_to_a_half_above_the_time_a_live_run_measured(case_
 def test_the_limits_set_without_a_measurement_are_provisional():
     provisional = {cid: spec.pass_rule.max_recovery_seconds
                    for cid, spec in CASES.items() if spec.pass_rule.limit_is_provisional}
-    assert provisional == {"expired_credential": 600.0, "upgrade_good_image": 720.0}
+    assert provisional == {
+        "expired_credential": 600.0,
+        "s3_access_denied": 300.0,
+        "upgrade_good_image": 720.0,
+        "mixed_load_rolling_update": 720.0,
+    }
+
+
+def test_mixed_load_rolling_update_is_registered_with_bounded_load_and_scaling_assertions():
+    spec = get_case("mixed_load_rolling_update")
+    assert spec.kind is CaseKind.UPGRADE
+    assert spec.expectation is Expectation.PASS
+    assert spec.required_stack_variant is StackVariant.STANDARD
+    assert spec.injection.target_scope[STACK_VARIANT_TAG_KEY] == StackVariant.STANDARD.value
+    assert CASE_SETS["load"] == ("mixed_load_rolling_update",)
+    assert "mixed_load_rolling_update" not in CASE_SETS["upgrade"]
+    params = spec.injection.parameters
+    assert params["changeKind"] == "rolling_load_config"
+    assert params["concurrency"] > 1
+    assert params["readsPerWrite"] >= 1
+    assert params["requestsPerTargetPerMinute"] > 600
+    assert 0 < params["scaleInRequestsPerTargetPerMinute"] < 540
+    assert 0.0 <= params["maxErrorRate"] <= 0.001
+    assert set(spec.pass_rule.extra_assertions) == {
+        "scaled_out_under_load",
+        "rolling_update_under_load",
+        "scaled_in_after_load",
+        "load_error_rate_bounded",
+        "database_connections_healthy",
+    }
+
+
+def test_mixed_load_rolling_update_scales_out_updates_under_load_and_scales_in():
+    subject = lab()
+    overlap = threading.Barrier(2, timeout=2.0)
+    overlapping_seen = threading.Event()
+    original_send = subject.service.send
+
+    def barrier_on_first_load_reads(method, url, **options):
+        if not overlapping_seen.is_set() and method == "GET" and options.get("params") == {"limit": 1}:
+            try:
+                overlap.wait()
+                overlapping_seen.set()
+            except threading.BrokenBarrierError:
+                pass
+        return original_send(method, url, **options)
+
+    subject.service.send = barrier_on_first_load_reads
+    summary = subject.run("mixed_load_rolling_update")
+    assert summary.overall == "pass", [item.error for item in summary.results]
+    assert overlapping_seen.is_set(), "load reads never overlapped in flight"
+    [result] = summary.results
+    assert result.status is OutcomeStatus.PASS
+    by_name = {item.name: item for item in result.assertions}
+    assert by_name["scaled_out_under_load"].measured == {"baseline": 1, "peak": 2}
+    assert by_name["rolling_update_under_load"].passed is True
+    assert by_name["scaled_in_after_load"].passed is True
+    assert by_name["load_error_rate_bounded"].passed is True
+    measured = by_name["load_error_rate_bounded"].measured
+    assert measured["reads"] > 0 and measured["writes"] > 0 and measured["errorRate"] == 0.0
+    assert measured["updateSent"] > 0 and measured["updateErrorRate"] == 0.0
+    assert measured["scaleInSent"] > 0 and measured["scaleInErrorRate"] == 0.0
+    assert measured["verifiedWrites"] > 0 and measured["lostWrites"] == 0 and measured["peakInFlight"] >= 2
+    assert by_name["database_connections_healthy"].passed is True
+    assert result.recovery_seconds is not None and result.recovery_seconds < 180.0
+    assert result.notes["timeline"]["firstNewHealthyTask"]["secondsSinceExecuted"] > 0
 
 
 def test_resolve_cases_custom_and_invalid():

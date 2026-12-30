@@ -35,9 +35,9 @@ def test_baseline_fixture_passes_all_cases():
     summary = evaluate_suite(resolve_cases("all"), observations)
     assert summary.overall == "pass"
     assert summary.exit_code == 0
-    assert summary.planned_count == 11
-    assert summary.executed_count == 11
-    assert summary.counts["pass"] == 11
+    assert summary.planned_count == 13
+    assert summary.executed_count == 13
+    assert summary.counts["pass"] == 13
     assert summary.counts["expected_fail"] == 0
     assert summary.counts["unexpected_fail"] == 0
     assert summary.counts["unexpected_pass"] == 0
@@ -157,12 +157,35 @@ def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
 
     assert cli_main([
         "plan", "--stack-name", "honua-gate-7", "--stack-variant", "high-availability",
-        "--case-set", "all", "--out", str(tmp_path / "ha"),
+        "--case-set", "load", "--out", str(tmp_path / "blocked-load"),
+    ]) == 1
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "high-availability",
+        "--case-set", "all", "--out", str(tmp_path / "blocked-all"),
         "--good-image-uri", f"registry/server@sha256:{'a' * 64}", "--bad-image-uri", f"registry/server@sha256:{'b' * 64}",
+    ]) == 1
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "high-availability",
+        "--case-set", "core", "--out", str(tmp_path / "ha"),
+        "--good-image-uri", f"registry/server@sha256:{'a' * 64}",
     ]) == 0
     ha_plan = json.loads((tmp_path / "ha" / "plan.json").read_text(encoding="utf-8"))
     assert ha_plan["stackVariant"] == "high-availability"
-    assert ha_plan["plannedCount"] == 11
+    assert ha_plan["plannedCount"] == 7
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
+        "--case-set", "load", "--out", str(tmp_path / "load"),
+    ]) == 0
+    load_plan = json.loads((tmp_path / "load" / "plan.json").read_text(encoding="utf-8"))
+    assert load_plan["stackVariant"] == "standard"
+    assert load_plan["plannedCount"] == 1
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
+        "--case-set", "storage", "--out", str(tmp_path / "storage"),
+    ]) == 0
+    storage_plan = json.loads((tmp_path / "storage" / "plan.json").read_text(encoding="utf-8"))
+    assert storage_plan["stackVariant"] == "standard"
+    assert storage_plan["plannedCount"] == 1
 
 
 def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
@@ -174,7 +197,7 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     ]) == 0
     payload = json.loads((out_ok / "summary.json").read_text(encoding="utf-8"))
     assert payload["overall"] == "pass"
-    assert payload["counts"]["pass"] == 11
+    assert payload["counts"]["pass"] == 13
     assert payload["counts"]["expected_fail"] == 0
 
     out_fail = tmp_path / "fail"

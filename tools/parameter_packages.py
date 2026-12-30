@@ -68,11 +68,13 @@ __all__ = [
 
 
 def _default_probe_https(origin: str, connect_host: str | None) -> dict:
-    return observe_hardened_https(_StrictHttpsTransport(connect_host), origin)
+    with _StrictHttpsTransport(connect_host) as transport:
+        return observe_hardened_https(transport, origin)
 
 
 def _default_probe_readiness(origin: str, connect_host: str | None) -> dict:
-    return observe_readiness_https(_StrictHttpsTransport(connect_host), origin)
+    with _StrictHttpsTransport(connect_host) as transport:
+        return observe_readiness_https(transport, origin)
 
 
 @dataclass(frozen=True)

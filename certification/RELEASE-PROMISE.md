@@ -57,8 +57,7 @@ is built. `tools/validate_platform.py` fails the required `validate` check when 
 workflow that does not exist, or one with no successful trunk run in the last 30 days. That check
 reads no receipts, so a live row is not an admitted one: `full-ci`, `cite` and `aot-soak` are live
 there while their producers write no receipt that can pass (see
-[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)), and so is
-`sdk-contract` while the installed-clients suite has no SDK `import` step.
+[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)).
 
 ## Receipts
 
@@ -202,11 +201,13 @@ the installer commit and the Console commit whose journey runs come from that lo
    `deploy.yaml` with its defaults and the Console bundle both packages carry, runs the same image,
    Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack running.
    It records the identities it verified and installed (`observed.json`: image digest, installer
-   commit, customer `templateSha256`, deployed `qualificationTemplateSha256`, and the `console.zip`
-   sha256 both `manifest.json` files list) and registers the stack's sign-in callback with the gate
-   test identity provider. The qualification template identity is recorded only when the body
-   CloudFormation returns for the stack is the qualification package file: byte-equal for a string
-   body, or for a JSON object equal to the file parsed as JSON; any other body fails the install job.
+   commit, customer `templateSha256`, deployed `qualificationTemplateSha256`, and the verified
+   `console.zip` sha256 after fetching and hashing the Console assets served by the stack against
+   the package archive and both `manifest.json` files) and registers the stack's sign-in callback
+   with the gate test identity provider. The qualification template identity is recorded only when
+   the body CloudFormation returns for the stack is the qualification package file: byte-equal for a
+   string body, or for a JSON object equal to the file parsed as JSON; any other body fails the
+   install job.
 2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)
    and `live-regression` (`live-round.yml`) run on that stack in parallel. Each job signs in as the
    stack's test operator through the stack's own sign-in flow and, where it needs one, mints an
@@ -314,8 +315,8 @@ a failing receipt.
   published schema index.
 - `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step run by the client
   classes of each of the .NET, Python and JS SDKs. The `honua` command line ships in the SDK packages but
-  does not count. The suite has no such `import` step for any of the three SDKs yet (its one import is
-  `honua admin import`), so the `sdk-contract` row fails until it does.
+  does not count. All three SDK drivers (`npm-sdk`, `pypi-sdk`, `nuget-sdk`) run `import` in
+  `sdk-admin-lifecycle`.
 - `gate-rc2-aot-soak.yml` reads `architecture` and `platformDigest` from the soak proof, which the
   honua-server producer does not write yet, so `aot-soak` fails for every candidate until it does.
 - `gate-rc2-aot-regression.yml` and `gate-rc2-aot-soak.yml` need a honua-server proof run.
