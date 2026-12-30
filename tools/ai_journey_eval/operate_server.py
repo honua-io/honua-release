@@ -277,6 +277,11 @@ class ServerFactory:
             # As on a customer install: alerts are on. Nothing a task seeds is critical, so none is sent.
             'Alerts__Ops__Enabled': 'true', 'Alerts__Ops__Channels__0': 'webhook',
             'Alerts__Ops__MinSeverity': 'Critical',
+            # The policy of a customer install: administrative keys may act, every other caller is denied.
+            'Operations__Policy__Enabled': 'true', 'Operations__Policy__DefaultDecision': 'Deny',
+            **{f'Operations__Policy__Rules__{number}__{name}': value
+               for number, role in enumerate(('admin', 'scoped-admin-key'))
+               for name, value in (('OperationId', '*'), ('Role', role), ('Decision', 'Allow'))},
             'SSL_CERT_FILE': '/tls/certificate.pem',
             'FileStorage__Provider': 'Local', 'FileStorage__LocalStorage__BasePath': '/tmp/storage',
             'Kestrel__Endpoints__Https__Url': f'https://+:{HTTPS_PORT}',

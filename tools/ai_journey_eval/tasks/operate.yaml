@@ -534,7 +534,7 @@ tasks:
       - done
       - problem
       mentions:
-      - \b(3|three)\b
+      - \b(3|three)\b|\b(7|seven) of (the )?(10|ten)\b|bench 9
       - geometr|coordinates|shape|polygon
       changes:
         table benches: 7
