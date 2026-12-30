@@ -10,7 +10,8 @@ import pytest
 import yaml
 
 from tools.gate_reservation import SUITE_SIDE_BY_SIDE
-from tools.live_failure_suite.cli import SIGN_IN_ANSWERS
+from tools.gate_stack_session import CALLBACK_SYNC_VARIABLE
+from tools.live_failure_suite.cli import CALLBACK_SYNC, SIGN_IN_ANSWERS
 from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
@@ -272,6 +273,14 @@ def test_the_matrix_gets_the_images_that_the_cases_need():
     _, doc = _load_workflow()
     [plan] = [step["run"] for step in doc["jobs"]["matrix"]["steps"] if step.get("id") == "matrix"]
     assert '--good-image-uri "$GOOD_IMAGE_URI"' in plan and '--bad-image-uri "$BAD_IMAGE_URI"' in plan
+
+
+def test_the_report_holds_how_the_sign_in_callback_was_registered_and_dropped():
+    _, doc = _load_workflow()
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    [upload] = [step["with"]["path"] for step in steps if "upload-artifact" in str(step.get("uses"))]
+    kept = [step["env"][CALLBACK_SYNC_VARIABLE] for step in steps if "sync-callbacks" in str(step.get("run"))]
+    assert kept == [f"{upload}/{CALLBACK_SYNC}", f"{upload}/sign-in-callback-dropped.json"]
 
 
 def test_a_run_with_groups_of_cases_is_found_by_its_title_and_runs_the_cases_of_its_group():

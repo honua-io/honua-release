@@ -21,10 +21,12 @@ from live_failure_suite.aws_calls import REFUSAL_FILE, RefusedCall
 from live_failure_suite.cases import resolve_cases
 from live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
 from live_failure_suite.cli import (
+    CALLBACK_SYNC,
     SERVICE_ANSWERS,
     add_live_args,
     add_target_args,
     live_inputs,
+    recorded_before,
     target_context,
     write_outputs,
 )
@@ -177,7 +179,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     answers = AnswerLog(args.out / SERVICE_ANSWERS)
     live = target_context(args), live_inputs(args, answers, _evidence_issues())
     summary = {**run_soak(plan, live, args.out / PROGRESS_FILE).summary(),
-               "runToken": args.run_token, "stackName": args.stack_name, "teardown": None}
+               "runToken": args.run_token, "stackName": args.stack_name, "teardown": None,
+               "signInCallback": recorded_before(args.out, CALLBACK_SYNC)}
     write_outputs((summary, render_markdown(summary)), args.out, args.summary)
     # A part alone cannot prove every fault. The verdict on the image asks for the rest.
     return EXIT_CODES["fail"] if summary["overall"] == "fail" else 0

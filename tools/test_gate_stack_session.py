@@ -146,21 +146,85 @@ def refused_call(reason):
     return lambda *_args, **_options: SimpleNamespace(returncode=254, stdout='', stderr=reason)
 
 
-def test_callback_sync_waits_while_the_function_runs_for_another_install():
+@pytest.fixture
+def sync_record(tmp_path, monkeypatch):
+    monkeypatch.setenv(gate.CALLBACK_SYNC_VARIABLE, str(tmp_path / 'report' / 'sync.json'))
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary.md'))
+    return lambda: json.loads((tmp_path / 'report' / 'sync.json').read_text(encoding='utf-8'))
+
+
+def test_callback_sync_that_waited_for_another_install_says_so_in_log_summary_and_report(sync_record, tmp_path, capsys):
     time, calls = Timeline(), []
 
     def read(*command):
         calls.append(command)
         if len(calls) < 3:
-            return gate.aws_json(*command, runner=refused_call('An error occurred (TooManyRequestsException)'))
+            return gate.aws_json(*command, runner=refused_call(service_error('TooManyRequestsException')))
         return {'StatusCode': 200}
 
     gate.sync_callbacks(read, time.clock())
-    assert len(calls) == 3
+    assert sync_record() == {
+        'what': 'The sign-in callback sync', 'tries': 3, 'seconds': 20.0,
+        'refusals': ['TooManyRequestsException'] * 2, 'succeeded': True}
+    said = 'worked after 20 seconds, tries: 3; refused: TooManyRequestsException, TooManyRequestsException'
+    assert said in (tmp_path / 'summary.md').read_text(encoding='utf-8')
+    assert capsys.readouterr().out.startswith('::warning::')
 
 
-@pytest.mark.parametrize('reason, tries', [('TooManyRequestsException', 30), ('AccessDeniedException', 1)])
-def test_callback_sync_gives_up_on_a_function_that_stays_busy_and_at_once_on_another_refusal(reason, tries):
+def test_callback_sync_that_works_at_once_is_on_record_without_a_warning(sync_record, tmp_path, capsys):
+    gate.sync_callbacks(lambda *_command: {'StatusCode': 200}, Timeline().clock())
+    assert sync_record() == {
+        'what': 'The sign-in callback sync', 'tries': 1, 'seconds': 0.0, 'refusals': [], 'succeeded': True}
+    assert '::warning::' not in capsys.readouterr().out and not (tmp_path / 'summary.md').exists()
+
+
+def test_callback_sync_leaves_no_retry_to_the_command_line(monkeypatch):
+    seen = []
+
+    def run(_command, **options):
+        seen.append(options['env'])
+        return SimpleNamespace(returncode=0, stdout='{"StatusCode": 200}', stderr='')
+
+    monkeypatch.setattr(gate.subprocess, 'run', run)
+    gate.sync_callbacks()
+    assert [environment['AWS_MAX_ATTEMPTS'] for environment in seen] == ['1'] and 'PATH' in seen[0]
+
+
+def service_error(code):
+    return f'An error occurred ({code}) when calling the Invoke operation (reached max retries: 0): x'
+
+
+PASSING = {code: service_error(code) for code in (
+    'TooManyRequestsException', 'Throttling', 'ThrottlingException', 'EC2ThrottledException', 'RequestLimitExceeded',
+    'RequestTimeout', '500', '502', '503', '504', 'ServiceException', 'ServiceUnavailable',
+    'ServiceUnavailableException', 'InternalFailure', 'InternalServerError', 'EC2UnexpectedException')}
+UNREACHED = {
+    'Could not connect to the endpoint': 'Could not connect to the endpoint URL: "https://x/"',
+    'Connection was closed': 'Connection was closed before we received a valid response from "https://x/"',
+    'Read timeout': 'Read timeout on endpoint URL: "https://x/"',
+    'Connect timeout': 'Connect timeout on endpoint URL: "https://x/"',
+    'SSL validation failed': 'SSL validation failed for https://x/ EOF occurred in violation of protocol'}
+
+
+@pytest.mark.parametrize('reason, said', {**PASSING, **UNREACHED}.items())
+def test_callback_sync_repeats_and_counts_what_the_command_line_would_repeat(sync_record, reason, said):
+    answers = iter([refused_call(said), refused_call(said)])
+
+    def read(*command):
+        refusal = next(answers, None)
+        return gate.aws_json(*command, runner=refusal) if refusal else {'StatusCode': 200}
+
+    gate.sync_callbacks(read, Timeline().clock())
+    record = sync_record()
+    assert (record['tries'], record['refusals'], record['seconds']) == (3, [reason] * 2, 20.0)
+
+
+@pytest.mark.parametrize('reason, tries', [
+    (service_error('TooManyRequestsException'), 30), (service_error('AccessDeniedException'), 1),
+    (service_error('ResourceNotFoundException'), 1), (service_error('ExpiredTokenException'), 1),
+    (service_error('InvalidParameterValueException'), 1)])
+def test_callback_sync_gives_up_on_a_function_that_stays_busy_and_at_once_on_another_refusal(
+        sync_record, reason, tries):
     time, calls = Timeline(), []
 
     def read(*command):
@@ -169,7 +233,8 @@ def test_callback_sync_gives_up_on_a_function_that_stays_busy_and_at_once_on_ano
 
     with pytest.raises(gate.SessionError, match='aws lambda invoke failed'):
         gate.sync_callbacks(read, time.clock())
-    assert len(calls) == tries
+    record = sync_record()
+    assert len(calls) == record['tries'] == tries and not record['succeeded']
 
 
 def gate_stack(**changes):

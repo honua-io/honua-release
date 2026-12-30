@@ -347,6 +347,8 @@ jobs:
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
       - name: Register the install's sign-in callback
+        env:
+          HONUA_GATE_CALLBACK_SYNC_FILE: ${{ runner.temp }}/live-failure-suite/sign-in-callback.json
         run: python3 tools/gate_stack_session.py sync-callbacks
 
       - name: Mint the operator key the suite uses
@@ -464,6 +466,8 @@ jobs:
 
       - name: Drop the deleted install's sign-in callback
         if: always() && steps.install.outcome != 'skipped'
+        env:
+          HONUA_GATE_CALLBACK_SYNC_FILE: ${{ runner.temp }}/live-failure-suite/sign-in-callback-dropped.json
         run: python3 tools/gate_stack_session.py sync-callbacks
 
       - name: Upload live failure suite report

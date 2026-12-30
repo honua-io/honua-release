@@ -45,6 +45,7 @@ AWS_CALL_TIMEOUT_SECONDS = 60
 DEFAULT_RUN_MINUTES = 200
 SIGN_IN_ANSWERS = "sign-in-answers.json"
 SERVICE_ANSWERS = "service-answers.json"
+CALLBACK_SYNC = "sign-in-callback.json"
 
 
 def write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
@@ -179,8 +180,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     summary = evaluate_suite(cases, run.observations, run.problems)
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
-    refusals = {"signIn": sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
+    refusals = {"signIn": recorded_before(args.out, SIGN_IN_ANSWERS),
+                "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
     report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals,
+              "signInCallback": recorded_before(args.out, CALLBACK_SYNC),
               "refusedServerActions": run.refused_actions,
               "opsInbox": {"atRest": run.inbox_at_rest, "outsideCases": run.inbox_outside_cases}}
     write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
@@ -194,9 +197,9 @@ def _stack_template_url(journal: Path) -> str:
     return json.loads(journal.read_text(encoding="utf-8"))["install"]["templateUrl"]
 
 
-def sign_in_answers(out_dir: Path) -> dict | None:
-    """What the operator sign-in before this run recorded; none when another caller minted the key."""
-    kept = out_dir / SIGN_IN_ANSWERS
+def recorded_before(out_dir: Path, name: str) -> dict | None:
+    """What an earlier step of the job recorded; none when another caller prepared the install."""
+    kept = out_dir / name
     return json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None
 
 
