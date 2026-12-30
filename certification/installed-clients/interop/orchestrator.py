@@ -776,7 +776,7 @@ class Interop:
             while True:
                 try:
                     status = mcp_query_refusal(session, arguments)
-                except probes.McpError:
+                except probes.McpTimeoutError:
                     return {"timedOut": True, "timeoutSeconds": bound, "succeededAfterRevocation": successes}
                 if status is not None:
                     after = round(time.time() - (probe["revokedAt"] or started), 3)

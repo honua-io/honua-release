@@ -126,6 +126,12 @@ def test_fail_on_setup_error_rc2():
     assert status == "fail" and "setup error" in why
 
 
+@pytest.mark.parametrize("rc", [1, 3, 137])
+def test_fail_on_nonzero_exit_code_even_with_ref_full(rc):
+    status, why = pc.evaluate(REF_FULL, rc=rc)
+    assert status == "fail" and f"rc={rc}" in why
+
+
 def test_fail_when_no_reference_manifest_present():
     status, why = pc.evaluate(OTHER_MAPPED, rc=0)
     assert status == "fail" and "no reference-implementation" in why

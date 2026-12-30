@@ -29,10 +29,9 @@
       "missing": "the round runs the journey of Console trunk, not of the locked Console, and that journey sets its own step count"
     },
     "parameter-packages": {
-      "state": "planned",
+      "state": "built",
       "evidence": "case-results",
-      "liveAws": true,
-      "missing": "only the template defaults are installed; the canonical parameter packages do not exist"
+      "liveAws": true
     },
     "live-failure-suite": {
       "state": "planned",

@@ -154,3 +154,15 @@ def observe_hardened_https(request, origin):
     on /console/, while /healthz/ready always requires HTTP 200 and hardened HSTS.
     """
     return _observe_routes(request, origin, _observe_console_waf_route)
+
+
+def observe_readiness_https(request, origin):
+    """Request /healthz/ready with hardened HSTS when no Console bundle is deployed into S3."""
+    origin = checked_origin(origin)
+    started = datetime.now(timezone.utc).isoformat()
+    api_obs = _observe_ok_route(request, origin, READINESS_PATH)
+    return {
+        'startedAt': started,
+        'completedAt': datetime.now(timezone.utc).isoformat(),
+        'responses': [api_obs],
+    }

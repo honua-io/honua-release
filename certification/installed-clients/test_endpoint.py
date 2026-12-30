@@ -11,6 +11,7 @@ import tempfile
 import sys
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -165,15 +166,63 @@ class EndpointTests(unittest.TestCase):
 
     def test_live_source_is_independent_of_supplied_context(self):
         manifest, _, context, _ = inputs()
-        for revision, expected in ((manifest["components"]["honua-server"]["sha"], True), ("f" * 40, False)):
-            response = io.BytesIO(json.dumps({"server": {"deploymentRevision": revision,
-                "deploymentRevisionSource": "commit-sha"}}).encode())
+        expected_sha = manifest["components"]["honua-server"]["sha"]
+        for source in ("commit-sha", "assembly-metadata"):
+            response = io.BytesIO(json.dumps({"server": {"deploymentRevision": expected_sha,
+                "deploymentRevisionSource": source}}).encode())
             with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=response):
-                if expected:
-                    endpoint.verify_live_identity(context, manifest)
-                else:
-                    with self.assertRaisesRegex(ValueError, "independently"):
-                        endpoint.verify_live_identity(context, manifest)
+                endpoint.verify_live_identity(context, manifest)
+        mismatch = io.BytesIO(json.dumps({"server": {"deploymentRevision": "f" * 40,
+            "deploymentRevisionSource": "commit-sha"}}).encode())
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=mismatch):
+            with self.assertRaises(ValueError) as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIn(expected_sha, str(caught.exception))
+        self.assertIn("f" * 40, str(caught.exception))
+        self.assertIn("deploymentRevision", str(caught.exception))
+        overlong = io.BytesIO(json.dumps({"server": {"deploymentRevision": "z" * 120,
+            "deploymentRevisionSource": "commit-sha"}}).encode())
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=overlong):
+            with self.assertRaises(ValueError) as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIn("z" * 64 + "...", str(caught.exception))
+        self.assertNotIn("z" * 65, str(caught.exception))
+        wrong_source = io.BytesIO(json.dumps({"server": {"deploymentRevision": expected_sha,
+            "deploymentRevisionSource": "env-override"}}).encode())
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=wrong_source):
+            with self.assertRaisesRegex(ValueError, "deploymentRevisionSource.*env-override"):
+                endpoint.verify_live_identity(context, manifest)
+        missing_rev = io.BytesIO(json.dumps({"server": {"deploymentRevisionSource": "commit-sha"}}).encode())
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=missing_rev):
+            with self.assertRaisesRegex(ValueError, "deploymentRevision.*<missing>"):
+                endpoint.verify_live_identity(context, manifest)
+        missing_server = io.BytesIO(json.dumps({}).encode())
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=missing_server):
+            with self.assertRaisesRegex(ValueError, "omitted server object"):
+                endpoint.verify_live_identity(context, manifest)
+
+    def test_live_identity_preserves_transport_and_parse_error_causes(self):
+        manifest, _, context, _ = inputs()
+        http_err = urllib.error.HTTPError("https://candidate.example/api/v1/capabilities/manifest",
+            503, "Service Unavailable", {}, None)
+        with mock.patch.object(endpoint.urllib.request, "urlopen", side_effect=http_err):
+            with self.assertRaisesRegex(ValueError, "HTTP 503.*HTTPError") as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIs(caught.exception.__cause__, http_err)
+        url_err = urllib.error.URLError("certificate verify failed")
+        with mock.patch.object(endpoint.urllib.request, "urlopen", side_effect=url_err):
+            with self.assertRaisesRegex(ValueError, "URLError") as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIs(caught.exception.__cause__, url_err)
+        timeout_err = TimeoutError("timed out")
+        with mock.patch.object(endpoint.urllib.request, "urlopen", side_effect=timeout_err):
+            with self.assertRaisesRegex(ValueError, "TimeoutError") as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIs(caught.exception.__cause__, timeout_err)
+        with mock.patch.object(endpoint.urllib.request, "urlopen", return_value=io.BytesIO(b"<html>502</html>")):
+            with self.assertRaisesRegex(ValueError, "JSONDecodeError") as caught:
+                endpoint.verify_live_identity(context, manifest)
+        self.assertIsInstance(caught.exception.__cause__, json.JSONDecodeError)
 
     def test_cloud_authority_refused_before_entering_client_scope(self):
         context = inputs()[2]

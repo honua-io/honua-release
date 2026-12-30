@@ -32,7 +32,9 @@ from launch_stack_aws import (
 from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
-from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation
+from native_ecs_lifecycle import (
+    QualificationRun, ReadinessWait, qualify_installation, teardown_owned_attempt,
+)
 from round_receipts import packaged_template_sha256
 from stack_leftovers import require_documented
 
@@ -195,17 +197,39 @@ def inspect_ghcr_image(
     )
 
 
+class _DirectOriginHttpsConnection(http.client.HTTPSConnection):
+    """Connect to a CloudFront distribution host while verifying TLS SNI and cert for the custom domain."""
+
+    def __init__(self, target: tuple[str, int, str], context: ssl.SSLContext) -> None:
+        connect_host, port, server_hostname = target
+        super().__init__(connect_host, port, timeout=HTTP_TIMEOUT_SECONDS, context=context)
+        self._server_hostname = server_hostname
+
+    def connect(self) -> None:
+        http.client.HTTPConnection.connect(self)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self._server_hostname)
+
+
 class _StrictHttpsTransport:
     """TLS-verifying, no-redirect HTTPS transport for launch_stack_https.observe_https."""
+
+    def __init__(self, connect_host: str | None = None) -> None:
+        self._connect_host = connect_host
 
     def __call__(self, url: str, **options: Any) -> dict:
         require(options.get('follow_redirects') is False, 'HTTPS probes must disable redirects')
         parsed = urlsplit(url)
         context = ssl.create_default_context()
-        connection = http.client.HTTPSConnection(
-            parsed.hostname or '', parsed.port or 443,
-            timeout=HTTP_TIMEOUT_SECONDS, context=context,
-        )
+        server_hostname = parsed.hostname or ''
+        port = parsed.port or 443
+        if self._connect_host:
+            connection: http.client.HTTPSConnection = _DirectOriginHttpsConnection(
+                (self._connect_host, port, server_hostname), context,
+            )
+        else:
+            connection = http.client.HTTPSConnection(
+                server_hostname, port, timeout=HTTP_TIMEOUT_SECONDS, context=context,
+            )
         try:
             connection.request('GET', parsed.path or '/', headers={'Host': parsed.netloc})
             response = connection.getresponse()
@@ -219,21 +243,25 @@ class _StrictHttpsTransport:
             connection.close()
 
 
-def _try_probe_https(origin: str, deps: QualificationDeps) -> dict | None:
-    try:
-        return deps.probe_https(origin)
-    except (HttpsObservationError, OSError, http.client.HTTPException):
-        return None
+def probe_console_ready(
+    probe: Callable[[str], dict], origin: str, wait: ReadinessWait | None = None,
+) -> dict:
+    policy = wait or ReadinessWait(CONSOLE_READY_ATTEMPTS, CONSOLE_READY_POLL_SECONDS, time.sleep)
+    for attempt in range(1, policy.attempts + 1):
+        try:
+            return probe(origin)
+        except (HttpsObservationError, OSError, http.client.HTTPException):
+            pass
+        if attempt < policy.attempts:
+            policy.sleep(policy.poll_seconds)
+    raise ObservationError('Console and readiness HTTPS endpoints did not become ready with hardened HSTS')
 
 
 def _probe_console_ready(origin: str, deps: QualificationDeps) -> dict:
-    for attempt in range(1, CONSOLE_READY_ATTEMPTS + 1):
-        result = _try_probe_https(origin, deps)
-        if result is not None:
-            return result
-        if attempt < CONSOLE_READY_ATTEMPTS:
-            deps.sleep(CONSOLE_READY_POLL_SECONDS)
-    raise ObservationError('Console and readiness HTTPS endpoints did not become ready with hardened HSTS')
+    return probe_console_ready(
+        deps.probe_https, origin,
+        ReadinessWait(CONSOLE_READY_ATTEMPTS, CONSOLE_READY_POLL_SECONDS, deps.sleep),
+    )
 
 
 def _verify_launch_stack_journey(stack_id: str, started: float, deps: QualificationDeps) -> tuple[float, str]:
@@ -369,14 +397,8 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
 
 
 def _teardown_or_not_created(owned: OwnedAttempt, deps: QualificationDeps) -> dict:
-    retained = owned.retained_arn()
-    try:
-        stack = owned.observe(deps.aws, stack_id=retained)
-        return _confirmed_cleanup(cleanup_stack(deps.aws, owned, stack))
-    except AwsCommandError as error:
-        if retained is None and error.error_code == 'ValidationError':
-            return {'stackStatus': 'NOT_CREATED'}
-        raise
+    result = teardown_owned_attempt(deps.aws, owned)
+    return result if result.get('stackStatus') == 'NOT_CREATED' else _confirmed_cleanup(result)
 
 
 def cleanup_if_started(config: QualificationConfig, deps: QualificationDeps) -> dict | None:

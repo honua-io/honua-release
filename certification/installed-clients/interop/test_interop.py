@@ -564,7 +564,11 @@ class RunnerTests(unittest.TestCase):
 
         class Hanging:
             def request(self, method, params=None):
-                raise mcp.McpError("proxy did not answer tools/call within 30s")
+                raise mcp.McpTimeoutError("proxy did not answer tools/call within 30s")
+
+        class Crashed:
+            def request(self, method, params=None):
+                raise mcp.McpError("proxy exited during tools/call")
 
         class Refusing:
             def request(self, method, params=None):
@@ -575,6 +579,8 @@ class RunnerTests(unittest.TestCase):
         hung = interop._mcp_revoked(Hanging(), probe)
         self.assertTrue(hung["timedOut"])
         self.assertFalse(judge.oracle_revocation_observed(hung, FIXTURE)[0])
+        with self.assertRaisesRegex(mcp.McpError, "proxy exited"):
+            interop._mcp_revoked(Crashed(), probe)
         seen = []
 
         class Recording(Refusing):
@@ -623,11 +629,34 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(judge.oracle_revocation_observed(rejected, FIXTURE)[0])
         served = {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"features": []}}}
         accepted = mock.Mock(request=mock.Mock(return_value=served), initialize=mock.Mock(return_value=served))
-        hanging = mock.Mock(initialize=mock.Mock(side_effect=mcp.McpError("proxy did not answer initialize within 30s")))
+        hanging = mock.Mock(initialize=mock.Mock(side_effect=mcp.McpTimeoutError("proxy did not answer initialize within 30s")))
         for ended, reconnected in ((upstream(500), upstream(500)), (upstream(None), upstream(401)), (upstream(True), upstream(401)),
                                    (upstream(401), upstream(500)), (upstream(401), accepted), (upstream(401), hanging)):
             observed = observe(ended, reconnected)
             self.assertFalse(judge.oracle_revocation_observed(observed, FIXTURE)[0], observed)
+
+    def test_mcp_revocation_distinguishes_proxy_exit_from_timeout(self):
+        mcp = self.orchestrator.probes
+        interop = self.orchestrator.Interop.__new__(self.orchestrator.Interop)
+        interop.python = interop.js = interop.dotnet = None
+        state = {"revokedAt": 1.0, "mcp-use": True, "mcpAddress": {"serviceId": "svc-s", "serviceLayerIndex": 0}}
+        short_plan = copy.deepcopy(self.orchestrator.PLAN)
+        short_plan["identity"]["revocation"]["observationSeconds"] = 1.0
+
+        def run_with(script):
+            with mcp.McpProxySession([sys.executable, "-S", "-c", script], "https://candidate.invalid/mcp") as session:
+                with mock.patch.object(self.orchestrator, "PLAN", short_plan), \
+                        mock.patch.object(self.orchestrator, "emit") as emitted, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    interop._observe_revocation("interop-api-key-revocation", session, state)
+                return {call.args[1]: call.kwargs for call in emitted.call_args_list}["mcp-revoked"]
+
+        exited = run_with("import sys; sys.exit(1)")
+        self.assertEqual(exited, {"error": {"type": "McpError", "status": None}})
+        self.assertNotIn("observed", exited)
+
+        timed_out = run_with("import sys; sys.stdin.read()")
+        self.assertEqual(timed_out, {"observed": {"timedOut": True, "timeoutSeconds": 1.0, "succeededAfterRevocation": 0}})
 
     def test_imported_attributes_are_the_properties_column(self):
         """The import stores gid and name inside the JSON properties column, not as columns."""

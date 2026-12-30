@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "sdk-admin-lifecycle",
-  "title": "Admin lifecycle: datasource create/test, publish a service and layer, list, unpublish",
-  "promise": "An operator publishes a PostGIS table as a service and layer, sees it served, and unpublishes it, entirely through the published SDK's admin client.",
+  "title": "Admin lifecycle: datasource create/test, publish a service and layer, list, import, unpublish",
+  "promise": "An operator publishes a PostGIS table as a service and layer, sees it served, imports a raster into it, and unpublishes it, entirely through the published SDK's admin client.",
   "steps": [
     {
       "id": "create-datasource",
@@ -28,6 +28,11 @@
       "id": "served",
       "oracle": "count",
       "description": "Read the published layer's features through the data client; the count is the number of rows returned."
+    },
+    {
+      "id": "import",
+      "oracle": "raster-imported",
+      "description": "Import the fixture PNG and world file into the published layer through the SDK's admin client."
     },
     {
       "id": "unpublish",
@@ -57,6 +62,7 @@
       "publish": "honua_admin.HonuaAdminClient.publish_layer",
       "list": "honua_admin.HonuaAdminClient.list_layers",
       "served": "honua_sdk.HonuaClient.feature_server(...).query",
+      "import": "honua_admin.HonuaAdminClient.raw.call(importRasterFile)",
       "unpublish": "honua_admin.HonuaAdminClient.set_layer_enabled(False)",
       "unpublished-refused": "honua_sdk.HonuaClient.feature_server(...).query"
     },
@@ -66,6 +72,7 @@
       "publish": "HonuaAdminClient.call(publishLayer)",
       "list": "HonuaAdminClient.call(getPublishedLayers)",
       "served": "HonuaClient.featureLayer().queryFeatures",
+      "import": "HonuaAdminClient.call(importRasterFile)",
       "unpublish": "HonuaAdminClient.call(setLayerEnabled)",
       "unpublished-refused": "HonuaClient.featureLayer().queryFeatures"
     },
@@ -75,6 +82,7 @@
       "publish": "IHonuaAdminClient.PublishLayerAsync",
       "list": "IHonuaAdminClient.ListLayersAsync",
       "served": "IHonuaFeatureServerClient.QueryAsync",
+      "import": "IHonuaAdminClient.ImportRasterAsync",
       "unpublish": "IHonuaAdminClient.SetLayerEnabledAsync(false)",
       "unpublished-refused": "IHonuaFeatureServerClient.QueryAsync"
     }

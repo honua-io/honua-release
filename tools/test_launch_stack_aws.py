@@ -86,14 +86,17 @@ def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
     attempt = driver.StackAttempt(cfg.journal_path, STACK, '000000000000', 'us-east-1', cfg.attempt_id)
     with driver.open_attempt(attempt, IMAGE_REF) as owned:
         assert adapter.create_stack(owned, IMAGE_REF) == STACK_ID
-    joined = ' '.join(captured[0])
-    assert 'Key=HonuaGate,Value=true' in joined and 'ParameterKey=Protection,ParameterValue=Contain' in joined
-    assert 'WatchdogMode' not in joined, 'the stack must run the watchdog a customer gets by default'
-    assert 'ParameterKey=NamePrefix,ParameterValue=honua-gate' in joined
-    assert 'BucketNamePrefix' not in joined
-    assert f'ParameterKey=ServerImageUri,ParameterValue={IMAGE_REF}' in joined
-    assert 'ParameterKey=ConsoleBundleVersion,ParameterValue=2026.1-rc.2' in joined
-    assert 'IdentityProvider' not in joined and 'OidcAuthority' not in joined
+    cmd = captured[0]
+    assert 'Key=HonuaGate,Value=true' in cmd
+    raw_params = cmd[cmd.index('--parameters') + 1]
+    params = {item['ParameterKey']: item['ParameterValue'] for item in json.loads(raw_params)}
+    assert params['Protection'] == 'Contain'
+    assert 'WatchdogMode' not in params, 'the stack must run the watchdog a customer gets by default'
+    assert params['NamePrefix'] == 'honua-gate'
+    assert 'BucketNamePrefix' not in params
+    assert params['ServerImageUri'] == IMAGE_REF
+    assert params['ConsoleBundleVersion'] == '2026.1-rc.2'
+    assert 'IdentityProvider' not in params and 'OidcAuthority' not in params
 
     with pytest.raises(AwsCommandError) as exc_info:
         adapter('cloudformation', 'describe-stacks', '--stack-name', STACK)
@@ -160,14 +163,15 @@ def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
     attempt = driver.StackAttempt(cfg.journal_path, STACK, '000000000000', 'us-east-1', cfg.attempt_id)
     with driver.open_attempt(attempt, IMAGE_REF) as owned:
         assert adapter.create_stack(owned, IMAGE_REF) == STACK_ID
-    params = stack_parameters(cfg, IMAGE_REF)
-    assert not any('IdentityProvider' in param for param in params)
-    assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in params
-    assert f'ParameterKey=OidcClientId,ParameterValue={OIDC_CLIENT_ID}' in params
-    assert f'ParameterKey=OidcClientSecretArn,ParameterValue={OIDC_SECRET_ARN}' in params
-    assert 'ParameterKey=OidcRoleClaimType,ParameterValue=cognito:groups' in params
-    joined = ' '.join(captured[0])
-    assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in joined
+    params = {item['ParameterKey']: item['ParameterValue'] for item in stack_parameters(cfg, IMAGE_REF)}
+    assert 'IdentityProvider' not in params
+    assert params['OidcAuthority'] == OIDC_AUTHORITY
+    assert params['OidcClientId'] == OIDC_CLIENT_ID
+    assert params['OidcClientSecretArn'] == OIDC_SECRET_ARN
+    assert params['OidcRoleClaimType'] == 'cognito:groups'
+    cmd = captured[0]
+    sent = {item['ParameterKey']: item['ParameterValue'] for item in json.loads(cmd[cmd.index('--parameters') + 1])}
+    assert sent['OidcAuthority'] == OIDC_AUTHORITY
 
 
 @pytest.mark.parametrize('idp', [
@@ -177,7 +181,80 @@ def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
 def test_cognito_default_omits_oidc_parameters(tmp_path, idp):
     assert resolve_identity_provider(idp, 'us-east-1') == 'Cognito'
     params = stack_parameters(_config(tmp_path, identity_provider=idp), IMAGE_REF)
-    assert all('IdentityProvider' not in item and 'Oidc' not in item for item in params)
+    assert all('IdentityProvider' not in item['ParameterKey'] and 'Oidc' not in item['ParameterKey'] for item in params)
+
+
+def test_explicit_cognito_override_keeps_default_sign_in_when_env_sets_oidc(tmp_path):
+    env = {
+        'HONUA_GATE_IDENTITY_PROVIDER': 'External',
+        'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY,
+        'HONUA_GATE_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
+        'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN,
+    }
+    idp = driver.identity_provider_from_env(env, IdentityProviderConfig(provider='Cognito'))
+    assert resolve_identity_provider(idp, 'us-east-1') == 'Cognito'
+    params = stack_parameters(_config(tmp_path, identity_provider=idp), IMAGE_REF)
+    assert all('Oidc' not in item['ParameterKey'] for item in params)
+
+
+def test_stack_parameters_applies_extra_package_parameters_and_preserves_commas_in_json(tmp_path):
+    captured: list[list[str]] = []
+
+    class PackageConfig:
+        region = 'us-west-2'
+        template_url = TEMPLATE_URL
+        cfn_role_arn = CFN_ROLE_ARN
+        admin_email = 'gate@honua.io'
+        console_bundle_version = ''
+        identity_provider = IdentityProviderConfig(
+            provider='External',
+            oidc_authority=OIDC_AUTHORITY,
+            oidc_client_id=OIDC_CLIENT_ID,
+            oidc_client_secret_arn=OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
+            oidc_role_claim_type='',
+        )
+        extra_parameters = {
+            'Protection': 'Watch',
+            'Size': 'Large',
+            'CpuArchitecture': 'X86_64',
+            'ServerImageUri': '',
+            'AdminEmail': '',
+            'OpsNotificationEmail': 'ops@honua.io',
+            'OptionalFeatures': 'batch,public-data',
+            'AllowedBrowserOrigins': 'https://a.example.org,https://b.example.org',
+            'AdminAllowedCidrs': '203.0.113.0/24;2001:db8::/32',
+        }
+
+    cfg = PackageConfig()
+    raw = stack_parameters(cfg, IMAGE_REF)
+    by_key = {item['ParameterKey']: item['ParameterValue'] for item in raw}
+    assert by_key['Protection'] == 'Watch' and by_key['Size'] == 'Large' and by_key['CpuArchitecture'] == 'X86_64'
+    assert by_key['OpsNotificationEmail'] == 'ops@honua.io'
+    assert by_key['OptionalFeatures'] == 'batch,public-data'
+    assert by_key['AllowedBrowserOrigins'] == 'https://a.example.org,https://b.example.org'
+    assert by_key['AdminAllowedCidrs'] == '203.0.113.0/24;2001:db8::/32'
+    assert 'ServerImageUri' not in by_key and 'AdminEmail' not in by_key and 'OidcRoleClaimType' not in by_key
+    assert sum(item['ParameterKey'] == 'Protection' for item in raw) == 1
+
+    adapter = AwsCliAdapter(
+        cfg, runner=lambda argv, **_kw: (captured.append(argv) or subprocess.CompletedProcess(
+            argv, 0, f'{{"StackId": "{STACK_ID}"}}', '')),
+    )
+    attempt = driver.StackAttempt(tmp_path / 'j.json', STACK, '000000000000', 'us-west-2', 'run-42-attempt-1')
+    with driver.open_attempt(attempt, IMAGE_REF) as owned:
+        adapter.create_stack(owned, IMAGE_REF)
+    idx = captured[0].index('--parameters')
+    assert idx + 2 == len(captured[0]), '--parameters must receive one JSON array argument'
+    encoded = json.loads(captured[0][idx + 1])
+    assert {'ParameterKey': 'OptionalFeatures', 'ParameterValue': 'batch,public-data'} in encoded
+    assert all(isinstance(entry['ParameterValue'], str) for entry in encoded)
+
+    class SmuggledOidcConfig(PackageConfig):
+        identity_provider = IdentityProviderConfig(provider='Cognito')
+        extra_parameters = {'OidcAuthority': OIDC_AUTHORITY}
+
+    with pytest.raises(ObservationError, match='Oidc'):
+        stack_parameters(SmuggledOidcConfig(), IMAGE_REF)
 
 
 @pytest.mark.parametrize('case', [

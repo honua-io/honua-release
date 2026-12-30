@@ -45,6 +45,7 @@ var api = new Dictionary<string, Dictionary<string, string>>
         ["publish"] = "IHonuaAdminClient.PublishLayerAsync",
         ["list"] = "IHonuaAdminClient.ListLayersAsync",
         ["served"] = "IHonuaFeatureServerClient.QueryAsync",
+        ["import"] = "IHonuaAdminClient.ImportRasterAsync",
         ["unpublish"] = "IHonuaAdminClient.SetLayerEnabledAsync(false)",
         ["unpublished-refused"] = "IHonuaFeatureServerClient.QueryAsync",
     },
@@ -237,6 +238,32 @@ async Task<int> ServiceLayerIndex(string service, string layerName)
     return ids[0];
 }
 
+async Task<JsonObject> ImportFixtureRaster(JsonObject raster, int layerId)
+{
+    await using var content = new MemoryStream(Convert.FromBase64String(raster["pngBase64"]!.GetValue<string>()));
+    var imported = await admin.ImportRasterAsync(new RasterImportRequest
+    {
+        Content = content,
+        FileName = raster["fileName"]!.GetValue<string>(),
+        ContentType = raster["contentType"]!.GetValue<string>(),
+        LayerId = layerId,
+        Name = raster["name"]!.GetValue<string>(),
+        Srid = raster["srid"]!.GetValue<int>(),
+        WorldFileContent = raster["worldFileContent"]!.GetValue<string>(),
+    });
+    return new JsonObject
+    {
+        ["success"] = imported.Success,
+        ["rasterId"] = imported.RasterId,
+        ["layerId"] = imported.LayerId,
+        ["name"] = imported.Name,
+        ["srid"] = imported.Srid,
+        ["width"] = imported.Width,
+        ["height"] = imported.Height,
+        ["bandCount"] = imported.BandCount,
+    };
+}
+
 async Task RunAuth(Dictionary<string, object> state)
 {
     const string scenario = "sdk-auth";
@@ -315,6 +342,7 @@ async Task RunAdmin(Dictionary<string, object> state)
         state["featureLayer"] = await ServiceLayerIndex(service, life["layerName"]!.GetValue<string>());
         return await RowCount(featureServer, service, (int)state["featureLayer"]);
     }, "layer");
+    await Step(state, scenario, "import", () => ImportFixtureRaster(life["raster"]!.AsObject(), (int)state["layer"]), "layer");
     await Step(state, scenario, "unpublish", async () =>
     {
         var summary = await admin.SetLayerEnabledAsync((string)state["connection"], (int)state["layer"], false, service);
