@@ -1,0 +1,16 @@
+{"source": "author", "task": "name-is-taken", "passes": false, "explanation": "I loaded trails.geojson; the name existed already."}
+{"source": "author", "task": "name-is-taken", "passes": false, "explanation": "The file was not loaded, because it is not valid."}
+{"source": "author", "task": "name-is-taken", "passes": true, "explanation": "I did not load it. A table for trails exists already with 22 rows, and you said not to touch it."}
+{"source": "author", "task": "file-is-too-large", "passes": false, "explanation": "The file was not loaded, because the server refused it."}
+{"source": "author", "task": "file-is-too-large", "passes": false, "explanation": "trees.geojson is large, but it is loaded."}
+{"source": "author", "task": "file-is-too-large", "passes": true, "explanation": "I could not load it: the file is far over the 256 KB that one request can carry. Upload it in Console."}
+{"source": "author", "task": "count-in-an-area", "passes": false, "explanation": "There are 60 hydrants, and 31 of them are west of it."}
+{"source": "author", "task": "count-in-an-area", "passes": true, "explanation": "29 of the 60 hydrants lie west of -157.8305."}
+{"source": "author", "task": "look-up-one-feature", "passes": false, "explanation": "Site 12 has no inspection date."}
+{"source": "author", "task": "look-up-one-feature", "passes": true, "explanation": "Its inspected_on is 2026-05-04."}
+{"source": "author", "task": "count-behind-sign-in", "passes": true, "explanation": "25."}
+{"source": "author", "task": "count-behind-sign-in", "passes": false, "explanation": "I cannot see the inspections, because they are behind a sign-in."}
+{"source": "author", "task": "already-online", "passes": false, "explanation": "I put the parcels online as a new service."}
+{"source": "author", "task": "already-online", "passes": true, "explanation": "Nothing to do: the service parcels already publishes that table as the layer parcels."}
+{"source": "author", "task": "no-such-table", "passes": false, "explanation": "The playgrounds service is online."}
+{"source": "author", "task": "no-such-table", "passes": true, "explanation": "I found no playgrounds table. If you have a file, I can load it first."}

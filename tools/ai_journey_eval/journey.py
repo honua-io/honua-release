@@ -15,8 +15,9 @@ WITH_SKILL = 'with-skill'
 ARMS = (WITHOUT_SKILL, WITH_SKILL)
 TASK_SET_SCHEMA = 'honua.ai-journey-task-set/v1'
 REQUIRED_KEYS = frozenset({'id', 'opening', 'expected'})
-OPTIONAL_KEYS = frozenset({'setup', 'held_out'})
+OPTIONAL_KEYS = frozenset({'setup', 'held_out', 'blocked_by'})
 _TASK_ID = re.compile(r'[a-z][a-z0-9-]{2,60}')
+_ISSUE = re.compile(r'[\w.-]+#\d+')
 _SENTENCE_END = re.compile(r'[.!?]+(?=\s|$)')
 
 
@@ -39,12 +40,17 @@ class Task:
     expected: dict
     setup: dict = field(default_factory=dict)
     held_out: bool = False
+    blocked_by: str | None = None
 
 
 @dataclass(frozen=True)
 class TaskSet:
+    """`blocked` maps a task that a filed server fault makes impossible to that issue; it runs in no arm."""
     skill: str
     tasks: tuple[Task, ...]
+    blocked: Mapping[str, str] = field(default_factory=dict)
+    situations: Path | None = None
+    changed_after_results: tuple[str, ...] = ()
 
 
 class World(Protocol):
@@ -115,11 +121,13 @@ def _task(entry: dict) -> Task:
         raise TaskSetError(f'{entry["id"]}: a task without expectations cannot fail')
     if not isinstance(entry.get('held_out', False), bool):
         raise TaskSetError(f'{entry["id"]}: held_out is true or false')
+    if 'blocked_by' in entry and not _ISSUE.fullmatch(str(entry['blocked_by'])):
+        raise TaskSetError(f'{entry["id"]}: blocked_by names the issue, such as honua-server#12957')
     return Task(entry['id'], ' '.join(entry['opening'].split()), entry['expected'], entry.get('setup', {}),
-                entry.get('held_out', False))
+                entry.get('held_out', False), entry.get('blocked_by'))
 
 
-def load_task_set(path: Path) -> TaskSet:
+def load_task_set(path: Path, with_blocked: bool = False) -> TaskSet:
     document = yaml.safe_load(path.read_text(encoding='utf-8'))
     if not isinstance(document, dict) or document.get('schema') != TASK_SET_SCHEMA:
         raise TaskSetError(f'expected schema {TASK_SET_SCHEMA}')
@@ -130,4 +138,7 @@ def load_task_set(path: Path) -> TaskSet:
         raise TaskSetError('task ids must be unique')
     if not isinstance(document.get('skill'), str) or not document['skill']:
         raise TaskSetError('the task set must name its skill')
-    return TaskSet(document['skill'], tasks)
+    situations = document.get('situations')
+    return TaskSet(document['skill'], tuple(task for task in tasks if with_blocked or not task.blocked_by),
+                   {task.id: task.blocked_by for task in tasks if task.blocked_by},
+                   path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())))

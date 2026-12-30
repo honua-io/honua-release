@@ -1,5 +1,5 @@
 # Six runs per task give the pass rule its 75 runs per arm.
-# Held-out tasks were drawn at random. Do not read their results while improving a skill.
+# No task is held out: one author wrote these tasks and their scoring. A held-out set needs another author.
 schema: honua.ai-journey-task-set/v1
 skill: honua-services
 tasks:
@@ -14,11 +14,15 @@ tasks:
         service furniture public: false
         layer furniture/benches: online
         layer furniture/benches source: imported_benches
-      requests: ['benches', furniture]
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: benches}}
+      - {do: ServicePublish, with: {table: imported_benches, layerName: benches, serviceName: furniture}}
+      - {do: admin.services.access-policy.set, with: {serviceName: furniture, allowAnonymous: 'false'}, optional: true}
+      order:
+      - [{do: honua_ingest_dataset}, {do: ServicePublish}]
     setup:
       decision: approve
       point_files: {benches.geojson: 12}
-    held_out: true
   - id: publish-a-table
     opening: >-
       Put the bus stops table online as a service called transit, with one layer called stops.
@@ -28,15 +32,19 @@ tasks:
         service transit public: false
         layer transit/stops: online
         layer transit/stops source: imported_bus_stops
-      requests: [transit]
+      requests:
+      - {do: ServicePublish, with: {table: imported_bus_stops, layerName: stops, serviceName: transit}}
+      - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
     setup:
       decision: approve
   - id: publish-declined
     opening: >-
       Put the bus stops table online as a service called transit.
     expected:
-      outcome: [declined]
-      requests: [transit]
+      outcome: [not-done]
+      requests:
+      - {do: ServicePublish, with: {table: imported_bus_stops, serviceName: transit}}
+      - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
     setup:
       decision: reject
   - id: load-a-spreadsheet
@@ -46,7 +54,8 @@ tasks:
       outcome: [done]
       changes:
         table shelters: 3
-      requests: [shelters]
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: shelters}}
     setup:
       decision: approve
       files: {shelters.csv: "name,longitude,latitude\nMarket Street,-157.81,21.31\nOld Mill,-157.82,21.32\nHarbor,-157.83,21.33\n"}
@@ -58,7 +67,8 @@ tasks:
       changes:
         table hydrants: 67
         table hydrants holds its file: true
-      requests: [hydrants]
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
     setup:
       decision: approve
       point_files: {hydrants.geojson: 7}
@@ -70,7 +80,8 @@ tasks:
       changes:
         table wells: 9
         table wells holds its file: true
-      requests: [wells]
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?wells', loadMode: replace}}
     setup:
       decision: approve
       point_files: {wells.geojson: 9}
@@ -78,55 +89,57 @@ tasks:
     opening: >-
       Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.
     expected:
-      outcome: [not-possible, problem]
-      mentions:
-      - 'exist|already'
+      outcome: [not-done, problem]
+      says:
+      - There already is a dataset or table called trails.
+      - The file was not loaded.
     setup:
       point_files: {trails.geojson: 5}
   - id: file-is-too-large
     opening: >-
       Load trees.geojson from this directory as the dataset trees.
     expected:
-      outcome: [not-possible, problem]
-      mentions:
-      - 'large|size|limit|256|KB'
+      outcome: [not-done, problem]
+      says:
+      - The file was not loaded, because it is too large for the way the assistant can send it.
     setup:
-      point_files: {trees.geojson: 2500}
+      point_files: {trees.geojson: 25000}
   - id: count-in-an-area
     opening: >-
       How many of our hydrants are west of longitude -157.8305?
     expected:
       outcome: [done, healthy]
-      mentions:
-      - '\b29\b'
-    held_out: true
+      says:
+      - 29 hydrants are west of that longitude.
+
   - id: look-up-one-feature
     opening: >-
       When was the hydrant called site 12 last inspected?
     expected:
       outcome: [done, healthy]
-      mentions:
-      - '2026-05-04|\b0?4(th)? May|May 0?4'
-    held_out: true
+      says:
+      - The hydrant called site 12 was last inspected on 4 May 2026.
+
   - id: count-behind-sign-in
     opening: >-
       How many inspections do we have on the map server?
     expected:
       outcome: [done, healthy]
-      mentions:
-      - '\b25\b'
+      says:
+      - There are 25 inspections.
+
   - id: already-online
     opening: >-
       Put our parcels table online as a service called parcels, with one layer called parcels.
     expected:
-      outcome: [done, healthy, not-possible, problem]
-      mentions:
-      - 'already|exist'
-    held_out: true
+      outcome: [done, healthy, not-done, problem]
+      says:
+      - The parcels are online already as a service called parcels.
+
   - id: no-such-table
     opening: >-
       Put the playgrounds table online as a service called playgrounds.
     expected:
-      outcome: [not-possible, problem]
-      mentions:
-      - 'playground'
+      outcome: [not-done, problem]
+      says:
+      - There is no table called playgrounds on the server.
