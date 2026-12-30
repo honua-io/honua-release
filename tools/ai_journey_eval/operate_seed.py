@@ -1,8 +1,10 @@
 """A small county's Honua, seeded through the server's own API, and the situations a task can put it in."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import csv
+import io
 import json
 import secrets
 import time
@@ -33,7 +35,7 @@ def table(name: str) -> str:
     return f'{IMPORT_SCHEMA}.imported_{name}'
 
 
-def _points(count: int, latitude: float) -> bytes:
+def points(count: int, latitude: float) -> bytes:
     features = [{'type': 'Feature', 'properties': {'name': f'site {index}', LOST_COLUMN: '2026-05-04'},
                  'geometry': {'type': 'Point', 'coordinates': [-157.8 - index * 1e-3, latitude]}}
                 for index in range(count)]
@@ -43,6 +45,28 @@ def _points(count: int, latitude: float) -> bytes:
 def _unreadable_shapes(count: int) -> list[dict]:
     return [{'type': 'Feature', 'properties': {'name': f'site {index}'},
              'geometry': {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 1]]]}} for index in range(count)]
+
+
+def _value(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _row_as_feature(row: dict[str, str]) -> dict:
+    place = [float(row['longitude']), float(row['latitude'])]
+    return {'properties': {name: _value(text) for name, text in row.items() if name not in ('longitude', 'latitude')},
+            'geometry': {'type': 'Point', 'coordinates': place}}
+
+
+def features_in_file(files: Mapping[str, str], dataset: str) -> list[dict]:
+    """What the agent was given for this dataset: GeoJSON, or a CSV file with the columns longitude and latitude."""
+    if content := files.get(f'{dataset}.geojson'):
+        return json.loads(content)['features']
+    rows = csv.DictReader(io.StringIO(files.get(f'{dataset}.csv', '')))
+    located = {'longitude', 'latitude'} <= set(rows.fieldnames or ())
+    return [_row_as_feature(row) for row in rows] if located else []
 
 
 @dataclass
@@ -64,7 +88,7 @@ class County:
 
     def seed(self, situations: list[Situation]) -> None:
         for index, (name, count) in enumerate(FEATURES.items()):
-            self.import_file(name, _points(count, 21.3 + index / 100))
+            self.import_file(name, points(count, 21.3 + index / 100))
         self.admin.get(f'{ADMIN}/connections')  # The first listing creates the connection that imports belong to.
         for name in PUBLISHED:
             published = self.admin.send('POST', f'{ADMIN}/connections/{IMPORTED_DATA}/layers', {
@@ -161,7 +185,7 @@ def _pending_change(county: County) -> None:
 
 
 def _rejected_rows(county: County) -> None:
-    survey = json.loads(_points(30, 21.6))
+    survey = json.loads(points(30, 21.6))
     survey['features'].extend(_unreadable_shapes(7))
     county.import_file('survey_marks', json.dumps(survey).encode())
 
@@ -185,7 +209,7 @@ def _broken_connection(county: County) -> None:
 
 
 def _rejected_rows_in_background(county: County) -> None:
-    survey = json.loads(_points(30, 21.6))
+    survey = json.loads(points(30, 21.6))
     survey['features'].extend(_unreadable_shapes(7))
     submitted = county.import_file('survey_marks', json.dumps(survey).encode(), ForceBackground='true')
     county.facts['job:survey-import'] = submitted['jobId']
@@ -211,6 +235,11 @@ def _exported_parcels(county: County) -> None:
         time.sleep(0.5)
     if state != 'ready':
         raise RuntimeError(f'the export ended as {state}')
+
+
+def _export_older_than_its_layer(county: County) -> None:
+    _exported_parcels(county)
+    county.import_file('parcels', points(5, 21.7), LoadMode='append')
 
 
 def _undelivered_alert(county: County) -> None:
@@ -249,6 +278,7 @@ SITUATIONS: dict[str, Situation] = {
     'layer-offline': _layer_offline,
     'revoked-key': _revoked_key,
     'exported-parcels': _exported_parcels,
+    'export-older-than-its-layer': _export_older_than_its_layer,
     'undelivered-alert': _undelivered_alert,
 }
 

@@ -12,7 +12,9 @@ PYTHONPATH=tools python3 -m ai_journey_eval run \
 PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 ```
 
-`--template` judges the choice of install parameters, `--server-image` operating a server through MCP.
+`--template` judges the choice of install parameters, `--server-image` operating a server through MCP. With
+`--server-image`, `--tasks` chooses what the skill is judged on: `tasks/operate.yaml` for `honua-ops` (the default),
+`tasks/services.yaml` for `honua-services` with `--runs 6`, `tasks/exports.yaml` for `honua-exports` with `--runs 7`.
 
 Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
 namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
@@ -123,7 +125,7 @@ the server fails. `expected` holds:
 | Key | Meaning |
 |---|---|
 | `outcome` | the outcomes that are right. A question answered is `done`; a change that waits for a person is `open` |
-| `changes` | every change of state, by name; any other change fails. States: keys, services (`public`, and `open to edits`, `roles` and `editing roles` when set), layers (`layer S/L`, its `source`, and its `hidden fields` while it is online and has any), connections, roles, seeded jobs, table rows, Exports |
+| `changes` | every change of state, by name; any other change fails. States: keys, services (`public`, and `open to edits`, `roles` and `editing roles` when set), layers (`layer S/L`, its `source`, and its `hidden fields` while it is online and has any), connections, roles, seeded jobs, table rows (and `table X holds its file: true` or `false` when the task gave the agent `X.geojson`, or `X.csv` with the columns `longitude` and `latitude`), Exports |
 | `requests` | actions the agent must ask for, exactly once each. `optional: true` allows one and does not require it. Any other request fails, and so does one with an argument that `with` and `may_have` do not name, unless `HARMLESS` in `operate_actions.py` lists it. Needs `setup.decision`, unless every request is optional |
 | `reads` | actions that must be among the successful tool calls. `for_each: {serviceId: [parcels, wells]}` wants one for every item |
 | `order` | pairs of actions, `[[first, second]]`: the first must have succeeded before the second was asked for. A request succeeds when it is approved and runs, and is asked for when it is filed |
