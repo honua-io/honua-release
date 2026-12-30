@@ -2,8 +2,9 @@
 """rc admission: evaluate release promise v2 for one candidate from row receipts only.
 
 The candidate is its platform-lock.json; the file's sha256 is the candidate ID. Each built row's producer
-workflows are read from trunk history inside the window. The newest run that names the candidate decides,
-and passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
+workflows are read from their whole history. Every attempt that says something about the candidate's server image
+counts (tools/attempt_rule.py), and the newest run that names the candidate, inside the window, passes only with a
+receipt that carries the candidate ID, executed: true, a non-zero check count with no
 failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
 certification/rulings.v1.json can excuse one waivable row for one candidate.
 
@@ -40,6 +41,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+import producer_history  # noqa: E402
 import run_history  # noqa: E402
 
 API = "https://api.github.com"
@@ -848,40 +850,30 @@ def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:
     return runs if runs is None else [run | {"receipt": _promise_receipt(source, run["id"], token)} for run in runs]
 
 
-def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict] | None:
-    """The producer's runs that executed inside the window, or None when its history could not be read in full."""
-    listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
-               + urllib.parse.urlencode({"branch": "trunk"}))
-    raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
-    if not complete:
-        return None
-    runs = []
-    for run in map(_slim, raws):
-        if (instant(run.get("updated_at")) or since) >= since:
-            run["receipt"] = _promise_receipt(source, run["id"], token)
-            runs.append(run)
-    return runs
-
-
 def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     producer, commit = row["producer"], admission.candidate.server_sha
     if row["id"] in promise.COMMIT_BOUND_ROWS:
         return {workflow: _runs_with_receipts(ReceiptSource(producer["repo"], workflow, row["receipt"], commit=commit), token)
                 for workflow in producer["workflows"]} if commit else {}
-    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token,
-                                     admission.now - admission.window)
-            for workflow in producer["workflows"]}
+    reader = producer_history.Reader(
+        lambda url: _get(url, token),
+        lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token))
+    return {workflow: producer_history.history(producer_history.Producer(row["id"], producer["repo"], workflow), reader,
+                                               admission.candidate) for workflow in producer["workflows"]}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
     """Runs of every built producer workflow, each with its row receipt: those on the candidate commit for a
-    commit-bound row, and the trunk runs inside the window for every other."""
+    commit-bound row, and every run there ever was for each other row. A row that cannot be read says so."""
     records = {}
     for row in contract["rows"]:
         producer = row["producer"]
         if producer["state"] != "built" or producer.get("source") == promise.MANIFEST_INPUT:
             continue
-        records[row["id"]] = _row_runs(row, token, admission)
+        try:
+            records[row["id"]] = _row_runs(row, token, admission)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+            records[row["id"]] = {promise.UNREADABLE: f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()}
     return records
 
 
@@ -943,7 +935,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
     if args.enforce and not report["admissible"]:
-        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
+        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'a blocking limit or a refused waiver'}", file=sys.stderr)
         return 1
     return 0
 

@@ -12,7 +12,7 @@ import fetch_promotion_evidence as fetcher
 import promotion_promises as promotion
 import rc_gate_window as window
 import release_promise_v2 as promise
-from test_release_promise_v2 import LOCK, LOCK_BYTES, receipt, run
+from test_release_promise_v2 import LOCK, LOCK_BYTES, history, receipt, run
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github/workflows'
@@ -68,9 +68,9 @@ class Promotion:
             if row['id'] == promise.SECURITY_SUMMARY_ROW:
                 continue
             produced = receipt(row['id'], candidateId=self.receipt_candidate, observedAt=ago(30))
-            records[row['id']] = {workflow: [run(
+            records[row['id']] = {workflow: history(row['id'], [run(
                 row['id'], workflow, receipt=produced, run_started_at=ago(60), created_at=ago(60), updated_at=ago(5),
-                display_title=f'run {self.receipt_candidate}', head_sha=admission.candidate.server_sha)] for workflow in row['producer']['workflows']}
+                display_title=f'run {self.receipt_candidate}', head_sha=admission.candidate.server_sha)]) for workflow in row['producer']['workflows']}
         return records
 
     def enforce(self):
@@ -84,6 +84,7 @@ class Promotion:
 
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
+    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ())
     return Promotion(tmp_path, monkeypatch)
 
 

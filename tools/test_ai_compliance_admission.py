@@ -14,17 +14,22 @@ import ai_compliance_gate as gate
 import release_promise_v2 as promise
 import round_receipts as rounds
 from test_ai_compliance_gate import _passing_source_map
-from test_release_promise_v2 import ADMISSION, CANDIDATE, CONTRACT, NOW, SERVER_DIGEST, receipt, run
+from test_release_promise_v2 import ADMISSION, CANDIDATE, CONTRACT, NOW, SERVER_DIGEST, history, receipt, run
 
 RC_CANDIDATE = gate.w.Candidate(CANDIDATE.server_sha, SERVER_DIGEST, CANDIDATE.id)
 INPUTS = gate.GateInputs(RC_CANDIDATE, "rc", "2026.1-rc.3", NOW)
 WHITE_HAT_CONTROL = "HONUA-AI-014"
 
 
+@pytest.fixture(autouse=True)
+def every_failure_is_read(monkeypatch):
+    monkeypatch.setattr(promise, "UNREAD_FAILURES", ())
+
+
 def _record(row: dict) -> dict:
     if row["id"] == promise.SECURITY_SUMMARY_ROW:
         return {promise.MANIFEST_INPUT: {"actor": "mikemcdougall", "receipt": receipt(row["id"])}}
-    return {workflow: [run(row["id"], workflow, run_id, head_sha=CANDIDATE.server_sha)]
+    return {workflow: history(row["id"], [run(row["id"], workflow, run_id, head_sha=CANDIDATE.server_sha)])
             for run_id, workflow in enumerate(row["producer"]["workflows"], start=1)}
 
 
