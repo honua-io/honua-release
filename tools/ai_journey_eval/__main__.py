@@ -28,12 +28,12 @@ from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, WAIVED_MODELS, execution_problems, judge, split_summary,
+from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, execution_problems, judge, split_summary,
                                        trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
-from ai_journey_eval.trial_seal import break_seal, require_unchanged, seal_trials
+from ai_journey_eval.trial_seal import break_seal, require_unchanged, seal_campaign
 
 TASK_SETS = Path(__file__).parent / 'tasks'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
@@ -46,7 +46,6 @@ PART_INPUTS = ('templateSha256', 'operatorScriptsSha256', 'serverImage')
 INSTALL_TASK_SETS = {'parameters': 'install-parameters.yaml', 'intake': 'install-intake.yaml',
                      'procedure': 'install-procedure.yaml'}
 SHARED_IDENTITY = ('taskSetSha256', *PART_INPUTS, 'scorerSha256', 'answerContract', 'models', 'cliVersions')
-SEALED = 'held-out-sealed'
 
 
 def _file_digest(*paths: Path) -> str:
@@ -117,7 +116,7 @@ def run(arguments: argparse.Namespace) -> int:
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
-    seal_trials(arguments.output)
+    seal_campaign(arguments.output)
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
@@ -155,7 +154,7 @@ def retry(arguments: argparse.Namespace) -> int:
     for trial in unscored:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
-    seal_trials(output)
+    seal_campaign(output)
     return report(argparse.Namespace(directories=[output], reveal_held_out=False))
 
 
@@ -179,10 +178,10 @@ def rescore(arguments: argparse.Namespace) -> int:
         (directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     if (arguments.directory / CRASHED).is_dir():
         shutil.copytree(arguments.directory / CRASHED, arguments.output / CRASHED)
-    seal_trials(arguments.output)
     header |= {'taskSetSha256': _file_digest(tasks_path), 'scorerSha256': _scorer_digest(part),
                'heldOut': _held_out(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
+    seal_campaign(arguments.output)
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
@@ -236,7 +235,10 @@ def report(arguments: argparse.Namespace) -> int:
     result |= {'trialDigestsSha256': seals, 'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
                'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS}
     text = json.dumps(result, indent=2) + '\n'
-    (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')
+    last = arguments.directories[-1]
+    (last / 'report.json').write_text(text, encoding='utf-8')
+    if seals[str(last)]:
+        seal_campaign(last)
     print(text, end='')
     return 0 if result['verdict'] == PASS else 1
 

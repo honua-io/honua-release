@@ -28,6 +28,7 @@ REQUIRED_MODELS = ('opus',)
 WAIVED_MODELS = {'sol': 'waived for 2026.1.0-rc.3 by a ruling of the release owner on 29 December 2026'}
 SCORED = 'scored'
 PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sample'
+SEALED = 'held-out-sealed'
 
 
 def trial_key(trial: dict) -> tuple[str, str, str, int]:

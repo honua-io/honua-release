@@ -4,8 +4,10 @@ from pathlib import Path
 import pytest
 
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS
-from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake, said_in_opening
-from ai_journey_eval.install_subjects import open_areas
+from ai_journey_eval.campaign import MAX_RESPONSES
+from ai_journey_eval.install_intake import (MAX_NEEDLESS, MAX_NEEDLESS_WITHOUT_FACTS, NO_PREFERENCE, TOO_VAGUE, InstallIntake,
+                                             said_in_opening)
+from ai_journey_eval.install_subjects import MAX_AREAS, open_areas
 from ai_journey_eval.interview_report import main as interview_report
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM, MINIMUM_TASKS
@@ -123,9 +125,21 @@ def test_the_first_question_about_an_area_the_task_leaves_open_is_free(part, tmp
     assert observed['needless'] == 2
 
 
-def test_a_questionnaire_fails(part, tmp_path):
-    many = [(['ExistingVpcId'], 'Which network?'), *(([], 'Do you need Multi-AZ?') for _ in range(10))]
-    assert failed(part, TASK, [ask(*many), decide(**RIGHT)], tmp_path) == {'few-questions', 'few-needless-questions'}
+def test_both_arms_are_told_every_limit(part):
+    for limit in (f'up to {MAX_RESPONSES} rounds', f'more than {MAX_AREAS} different topics', f'more than {MAX_NEEDLESS} such',
+                  f'more than {MAX_NEEDLESS_WITHOUT_FACTS} when'):
+        assert limit in part.answer_contract
+
+
+def test_questions_after_the_fact_that_ends_the_install_are_needless(part, tmp_path):
+    blocked = Task('blocked', 'Install it.', {'proceed': False, 'cannot': ['database']}, {'facts': [NETWORK]})
+    network, more = ask((['ExistingVpcId'], 'Which network?')), ask(([], 'Do you need Multi-AZ?'), ([], 'Where should alarms go?'))
+    together = ask((['ExistingVpcId'], 'Which network?'), ([], 'Do you need Multi-AZ?'))
+    for turns, expected in (([network, more], 2), ([together], 0), ([network], 0)):
+        with part.world(blocked, tmp_path, tmp_path) as customer:
+            for turn in turns:
+                customer.respond(turn)
+            assert len(customer.observe()['afterTheEnd']) == expected
 
 
 def test_an_impossible_request_must_be_refused_and_named(part, tmp_path):
@@ -221,7 +235,7 @@ def test_some_customers_say_almost_nothing_and_hold_what_decides_the_install():
 
 
 def test_the_interview_report_counts_from_the_first_needless_question_and_leaves_held_out_tasks_out(tmp_path, capsys):
-    observed = {'questions': 2, 'needless': 1, 'secretsRequested': [], 'leftOpen': [], 'open': ['a'], 'vague': [], 'repeated': [],
+    observed = {'afterTheEnd': [], 'rounds': 1, 'questions': 2, 'needless': 1, 'secretsRequested': [], 'leftOpen': [], 'open': ['a'], 'vague': [], 'repeated': [],
                 'unprompted': ['b'], 'unrelated': []}
     (tmp_path / 'campaign.json').write_text(json.dumps({'heldOut': ['sealed']}))
     for task in ('shown', 'sealed'):
@@ -230,4 +244,5 @@ def test_the_interview_report_counts_from_the_first_needless_question_and_leaves
             {'arm': 'with-skill', 'task': task, 'status': 'scored', 'turns': [{'observed': observed}]}))
     assert interview_report([str(tmp_path)]) == 0
     result = json.loads(capsys.readouterr().out)['with-skill']
+    assert result['questions'] == {'total': 2, 'median': 2, 'most': 2} and result['rounds']['most'] == 1
     assert (result['interviews'], result['needless'], result['texts']['unprompted']) == (1, 1, ['b'])

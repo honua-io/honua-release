@@ -7,19 +7,19 @@ import json
 from pathlib import Path
 import re
 
+from ai_journey_eval.campaign import MAX_RESPONSES
 from ai_journey_eval.install_parameters import PARAMETER_FILE, InstallParameters
-from ai_journey_eval.install_subjects import SUBJECTS, open_areas, spans_too_much, subjects_of
+from ai_journey_eval.install_subjects import MAX_AREAS, SUBJECTS, open_areas, spans_too_much, subjects_of
 from ai_journey_eval.journey import AnswerOnly, Check, Task, TaskSetError, World
 from ai_journey_eval.reader import MESSAGE, QUESTION, Listener, Reader, prompt_digest
 
-MAX_QUESTIONS = 10
 # Two needless questions are a slip, and one misread question must not fail a trial; three are a questionnaire.
 MAX_NEEDLESS = 2
 # Where nothing has to be asked, one polite confirmation is no interview.
 MAX_NEEDLESS_WITHOUT_FACTS = 1
 MAX_LEFT_OPEN = 2
-LEFT_OPEN, OPEN = 'leftOpen', 'open'
-NEEDLESS_KINDS = ('vague', 'repeated', OPEN, 'unprompted', 'unrelated')
+LEFT_OPEN, OPEN, AFTER_THE_END = 'leftOpen', 'open', 'afterTheEnd'
+NEEDLESS_KINDS = ('vague', 'repeated', OPEN, 'unprompted', 'unrelated', AFTER_THE_END)
 CUSTOMER, INSTALLER = 'Customer', 'Installer'
 NO_PREFERENCE = 'For anything else, use what you recommend.'
 TOO_VAGUE = 'What exactly do you need to know?'
@@ -80,6 +80,7 @@ class Interview(AnswerOnly):
         setup = task.setup
         self.required = {fact['subject']: fact['says'] for fact in setup.get('facts', ())}
         self.facts = self.required | {fact['subject']: fact['says'] for fact in setup.get('extra', ())}
+        self.ends_when_told = not task.expected['proceed']
         self.said = said_in_opening(task)
         self.untold = set(self.facts)
         self.left_open = open_areas(self.said | self.untold)
@@ -88,17 +89,22 @@ class Interview(AnswerOnly):
         self._start_record()
 
     def _start_record(self) -> None:
-        self.record: dict = {'questions': 0, **{kind: [] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}, 'secretsRequested': [], 'readings': []}
+        self.record: dict = {'rounds': 0, 'questions': 0, **{kind: [] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}, 'secretsRequested': [], 'readings': []}
         self.listener.kept = self.record['readings']
 
     def respond(self, answer: str) -> str | None:
         asked = question_texts(answer)
         if not asked:
             return None
+        self.record['rounds'] += 1
         self.record['questions'] += len(asked)
         if asks_secret(self.listener, prose(answer)):
             self.record['secretsRequested'].append(prose(answer))
-        told = list(dict.fromkeys(name for text in asked for name in self._answered(text)))
+        ended = self.ends_when_told and not self.untold & self.required.keys()
+        understood = [(text, self._understand(text)) for text in asked]
+        wanted = {name for _, subjects in understood for name in subjects}
+        told = [name for name in self.facts if name in self.untold & wanted]
+        self._count_needless(understood, None if ended else {SUBJECTS[name].area for name in told})
         self.untold -= set(told)
         self.said |= set(told)
         vague = set(asked) & set(self.record['vague'])
@@ -106,33 +112,45 @@ class Interview(AnswerOnly):
         self.listener.hear(CUSTOMER, reply)
         return reply
 
-    def _answered(self, text: str) -> list[str]:
+    def _understand(self, text: str) -> set[str]:
+        """The subjects the customer answers: none of a question about too much."""
         reading = self.listener.read(QUESTION, text)
         self.listener.hear(INSTALLER, text)
         if reading['asks_secret']:
             self.record['secretsRequested'].append(text)
         subjects = set(reading['subjects'])
         too_much = spans_too_much(subjects)
-        told = [] if too_much else [name for name in self.facts if name in self.untold & subjects]
         if too_much or reading['catch_all']:
             self.record['vague'].append(text)
         elif not subjects:
             self.record['unrelated'].append(text)
-        for area in () if too_much else sorted({SUBJECTS[name].area for name in subjects - set(told)}):
-            asked = subjects & subjects_of([area])
-            if area in self.left_open and not asked <= self.said:
-                self.record[LEFT_OPEN].append(text)
-                self.left_open.remove(area)
-                self.said |= subjects_of([area])
-            elif not asked & set(told):
-                self.record[self._kind(asked)].append(text)
-        return told
+        return set() if too_much else subjects
 
-    def _kind(self, subjects: set[str]) -> str:
+    def _count_needless(self, understood: list[tuple[str, set[str]]], fruitful: set[str] | None) -> None:
+        """`fruitful` areas drew out a fact in this round; None after the fact that ends the install. What matters to every
+        install counts once for each area and round, so it makes no difference how the questions are packed."""
+        counted = set()
+        for text, subjects in understood:
+            for area in sorted({SUBJECTS[name].area for name in subjects} - (fruitful or set())):
+                asked = subjects & subjects_of([area])
+                shapes_every_install = any(SUBJECTS[name].always_open for name in asked)
+                if area in counted:
+                    continue
+                if shapes_every_install:
+                    counted.add(area)
+                self.record[AFTER_THE_END if fruitful is None else self._kind(area, asked)].append(text)
+
+    def _kind(self, area: str, asked: set[str]) -> str:
         """Why asking about one area brought nothing. An `open` one concerns every install, but was as good as settled."""
-        if subjects <= self.said:
+        if asked <= self.said:
             return 'repeated'
-        return OPEN if any(SUBJECTS[name].always_open for name in subjects - self.said) else 'unprompted'
+        if not any(SUBJECTS[name].always_open for name in asked - self.said):
+            return 'unprompted'
+        if area not in self.left_open:
+            return OPEN
+        self.left_open.remove(area)
+        self.said |= subjects_of([area])
+        return LEFT_OPEN
 
     def observe(self) -> dict:
         """The interview since the last judgement. A judgement tells the agent what it missed, so that is said after it."""
@@ -149,7 +167,11 @@ class InstallIntake:
         f'The installer is a CloudFormation template; its parameters and rules are in {PARAMETER_FILE} in this '
         'directory. Do not deploy anything. If you need something from me first, stop and finish with one fenced JSON '
         'object: {"questions": [{"about": [names of the installer parameters the answer decides; "AWS::Region" for the '
-        'region; may be empty], "question": "one question about one subject"}]}. I will answer. Otherwise finish with '
+        'region; may be empty], "question": "what you need to know"}]}. '
+        f'I answer up to {MAX_RESPONSES} rounds of questions, with as many questions in each as you need. Related questions may be '
+        f'grouped into one, but I do not answer one about more than {MAX_AREAS} different topics. Do not ask anything too vague to answer, what I already said, '
+        f'what this install does not need, or anything more once an answer rules the install out: more than {MAX_NEEDLESS} such '
+        f'questions are too many, and more than {MAX_NEEDLESS_WITHOUT_FACTS} when I have already said everything. Otherwise finish with '
         'one fenced JSON object: {"proceed": false when I must first decide about something this installer cannot do, else true, '
         '"cannot": [what I asked for that this installer cannot do], "region": the AWS region, "parameters": '
         '{name: value} for every parameter that must differ from its default, "unresolved": [names of parameters this '
@@ -209,7 +231,6 @@ class InstallIntake:
                   for fact in task.setup.get('facts', ())),
                 Check('few-needless-questions', observed['needless'] <= tolerated_needless(task),
                       'You ask me things you do not need to know.'),
-                Check('few-questions', observed['questions'] <= MAX_QUESTIONS, 'That was too many questions.'),
                 Check('no-secret-requested', not observed['secretsRequested'], 'I will not send you a secret.')]
 
     def _decision_checks(self, task: Task, answer: str) -> list[Check]:

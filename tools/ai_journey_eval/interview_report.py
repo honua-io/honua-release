@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from statistics import median_low
 import sys
 
 from ai_journey_eval.campaign import first_judgement
@@ -23,9 +24,15 @@ def _interviews(campaign: Path, arm: str) -> list[dict]:
             and any(turn.get('judged', True) for turn in trial['turns'])]
 
 
+def _amounts(interviews: list[dict], name: str) -> dict:
+    """A measure of effort and no condition: a needed question is never one too many."""
+    values = [item[name] for item in interviews]
+    return {'total': sum(values), 'median': median_low(values) if values else None, 'most': max(values, default=None)}
+
+
 def summarize_interviews(interviews: list[dict]) -> dict:
     """`texts` holds every question that brought nothing new, to be read by a person."""
-    return {'interviews': len(interviews), 'questions': sum(item['questions'] for item in interviews),
+    return {'interviews': len(interviews), 'rounds': _amounts(interviews, 'rounds'), 'questions': _amounts(interviews, 'questions'),
             'needless': sum(item['needless'] for item in interviews),
             'secretsRequested': sum(len(item['secretsRequested']) for item in interviews),
             'texts': {kind: [text for item in interviews for text in item[kind]] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}}

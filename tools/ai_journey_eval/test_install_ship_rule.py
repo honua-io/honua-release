@@ -1,10 +1,13 @@
 import json
+import shutil
 
 import pytest
 
 from ai_journey_eval import install_ship_rule
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.install_ship_rule import FAIL, INCOMPLETE, PARTS, REQUIRED_MODELS, WAIVED_MODELS, decide, main, ship_problems
+from ai_journey_eval.journey import ARMS, WITH_SKILL
+from ai_journey_eval.trial_seal import SEAL, seal_campaign
 
 
 def report(verdict='pass', gain=True, models=REQUIRED_MODELS):
@@ -28,16 +31,55 @@ def test_no_part_carries_another(part, verdict):
     assert ship_problems(GOOD | {part: report(verdict)})
 
 
-@pytest.mark.parametrize('skill,status', [('same', 0), ('other', 1)])
-def test_the_parts_must_have_tested_one_skill(tmp_path, capsys, skill, status):
-    arguments = []
+@pytest.fixture
+def campaigns(tmp_path):
+    """Three campaigns as the harness leaves them, in which the agent without the skill never succeeds."""
+    planned = [{'model': 'opus', 'arm': arm, 'task': f'task-{task}', 'run': run}
+               for arm in ARMS for task in range(15) for run in range(1, 6)]
     for part in PARTS:
-        (tmp_path / part).mkdir()
-        header = {'skillSha256': skill if part == 'intake' else 'same', 'templateSha256': 't', 'models': {'opus': 'x'}}
-        (tmp_path / part / 'campaign.json').write_text(json.dumps(header))
-        (tmp_path / part / 'report.json').write_text(json.dumps(GOOD[part]))
-        arguments += [f'--{part}', str(tmp_path / part)]
-    assert main(arguments) == status
+        for index, trial in enumerate(planned):
+            helped = trial['arm'] == WITH_SKILL
+            (tmp_path / part / f'trials/{index}').mkdir(parents=True)
+            (tmp_path / part / f'trials/{index}/trial.json').write_text(json.dumps(
+                trial | {'status': 'scored', 'success': helped, 'sentencesToDone': 3 if helped else None, 'seconds': 1.0}))
+        write(tmp_path / part, 'campaign.json', {'skillSha256': 's', 'templateSha256': 't', 'models': {'opus': 'x'}, 'planned': planned})
+        write(tmp_path / part, 'report.json', {'verdict': 'pass'})
+    return tmp_path
+
+
+def write(campaign, name, content):
+    (campaign / name).write_text(json.dumps(content))
+    seal_campaign(campaign)
+
+
+def verdict(campaigns, capsys):
+    status = main([word for part in PARTS for word in (f'--{part}', str(campaigns / part))])
+    decision = json.loads(capsys.readouterr().out)
+    assert (status == 0) == (decision['verdict'] == 'pass')
+    return decision['verdict']
+
+
+def test_the_parts_must_have_tested_one_skill(campaigns, capsys):
+    assert verdict(campaigns, capsys) == 'pass'
+    plan = json.loads((campaigns / 'intake/campaign.json').read_text())
+    write(campaigns / 'intake', 'campaign.json', plan | {'skillSha256': 'other'})
+    assert verdict(campaigns, capsys) == 'fail'
+
+
+def test_the_trials_decide_and_not_the_report(campaigns, capsys):
+    shutil.rmtree(campaigns / 'intake/trials')
+    with pytest.raises(SystemExit, match='changed after the trials ended'):
+        verdict(campaigns, capsys)
+    seal_campaign(campaigns / 'intake')
+    assert verdict(campaigns, capsys) == 'fail'
+    (campaigns / 'intake' / SEAL).unlink()
+    with pytest.raises(SystemExit, match='no digest list'):
+        verdict(campaigns, capsys)
+
+
+def test_held_out_tasks_must_have_been_revealed(campaigns, capsys):
+    write(campaigns / 'intake', 'report.json', {'verdict': 'held-out-sealed'})
+    assert verdict(campaigns, capsys) == 'fail'
 
 
 HEADERS = {part: {'skillSha256': 's'} for part in PARTS}

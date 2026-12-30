@@ -1,6 +1,6 @@
 """The setup skill ships only as a whole: each part it claims must gain by itself on every required model, and no part
 may get worse. Without a required model, or with too few runs, the answer is `incomplete`, never `pass`.
-`pass_rule` says which models are required and why another is not.
+`pass_rule` says which models are required and why another is not. The trials decide, not what a report says of them.
 
   PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake DIR --procedure DIR --parameters DIR
 """
@@ -12,7 +12,8 @@ from pathlib import Path
 import sys
 
 from ai_journey_eval.agents import AGENTS
-from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, PASS, REQUIRED_MODELS, WAIVED_MODELS
+from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, judge
+from ai_journey_eval.trial_seal import PLAN, REPORT, require_unchanged
 
 CLAIMED_PARTS = ('intake', 'procedure')
 PARTS = (*CLAIMED_PARTS, 'parameters')
@@ -55,13 +56,23 @@ def input_problems(headers: dict[str, dict]) -> list[str]:
             if any(headers[part].get(name) != headers[PARTS[0]].get(name) for part in PARTS)]
 
 
+def judged_again(campaign: Path) -> dict:
+    """The verdict of the sealed trials, once a revealed report exists: only then may the held-out tasks count."""
+    if require_unchanged(campaign) is None:
+        raise SystemExit(f'{campaign}: has no digest list, so its trials never finished or were not run by the harness')
+    if json.loads((campaign / REPORT).read_bytes())['verdict'] == SEALED:
+        return {'verdict': SEALED}
+    trials = [json.loads(path.read_bytes()) for path in sorted(campaign.glob('trials/*/trial.json'))]
+    return judge(json.loads((campaign / PLAN).read_bytes())['planned'], trials)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for part in PARTS:
         parser.add_argument(f'--{part}', type=Path, required=True, help='campaign directory with a revealed report')
     directories = vars(parser.parse_args(argv))
-    headers, reports = ({part: json.loads((directories[part] / name).read_bytes()) for part in PARTS}
-                        for name in ('campaign.json', 'report.json'))
+    reports = {part: judged_again(directories[part]) for part in PARTS}
+    headers = {part: json.loads((directories[part] / PLAN).read_bytes()) for part in PARTS}
     decision = decide(headers, reports)
     print(json.dumps(decision, indent=2))
     return 0 if decision['verdict'] == PASS else 1

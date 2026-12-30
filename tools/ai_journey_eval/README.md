@@ -57,9 +57,10 @@ the reveal.
 `success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
 answer, or is null when it never came. The answer format is not counted.
 
-When the trials end, the campaign gets `trial-digests.json`, a digest of every file they left. `report`, `retry` and
-`rescore` refuse a campaign whose files changed since. The report gives the digest of that list: keep it elsewhere, since
-whoever edits a record could write a new list too. An interrupted campaign has none, and the report says `null`.
+When the trials end, the campaign gets `trial-digests.json`, a digest of its plan, its report and every file they left.
+`report`, `retry` and `rescore` refuse a campaign whose files changed since. The report gives the digest of that list:
+keep it elsewhere, since whoever edits a record could write a new list too. An interrupted campaign has none, and the
+report says `null`.
 
 ## Pass rule
 
@@ -100,8 +101,8 @@ One skill, three parts, each with its own task set and verdict:
 
 - `--part parameters` (default): everything is said; does the agent choose the right parameters?
 - `--part intake`: the opening leaves out facts. A scripted customer holds them, answers the question asked, and only
-  that. Missing a fact fails, also when the guess is right. So do needless questions, more than ten questions,
-  asking for a secret anywhere in a reply, inventing a parameter, and going on with something the installer cannot do.
+  that. Missing a fact fails, also when the guess is right. So do needless questions, asking for a secret anywhere in a
+  reply, inventing a parameter, and going on with something the installer cannot do.
 - `--part procedure`: the agent works with the release's own operator scripts. `aws` and `curl` on its `PATH` forward to
   a stand-in account in the harness process, which keeps state, refuses what AWS would refuse, and records every call.
   The scorer reads that record: preflight before the first create, the released template address, a yes for each
@@ -131,12 +132,17 @@ and false alarms for each use. It needs 95% agreement, and miss rates for the tw
 After a campaign, `sample_readings draw` takes a sample from both arms for a person to label without seeing the arm, and
 `compare` gives the reader's errors per arm.
 
-A question is free only if it draws out a fact the customer holds and has not said. Any other is needless, once for each
-area it asks about: vague, `repeated`, `unprompted` (such as a certificate, a web ACL or a setting with a sound default,
-which the customer did not raise), unrelated, or `open`, which was sensible to ask but the customer has no preference. More
-than two fail a trial: two may be a slip or a misreading, three are a questionnaire. Where nothing has to be asked, one is a
-polite confirmation and two fail. A task may leave up to two areas open, which neither its opening nor a fact settles; the
-first question about each is free, listed as `leftOpen`. `interview_report` counts and shows them all.
+The number of needed questions has no limit; `interview_report` gives questions and rounds for each arm as a measure. Every
+limit that remains stands in the answer contract, in the same words for both arms.
+
+An area is asked about with reason if a question about it in the same round draws out a fact the customer holds and has
+not said. Otherwise it is needless, once in each round however the questions are packed: vague, `repeated`, `unprompted`
+(such as a certificate, a web ACL or a setting with a sound default, which the customer did not raise), unrelated, or
+`open`, which was sensible to ask but the customer has no preference. `afterTheEnd` is anything asked once the customer
+has given the fact that rules the install out. More than two fail a trial: two may be a slip or a misreading, three are
+a questionnaire. Where nothing has to be asked, one is a polite confirmation and two fail. A task may leave up to two
+areas open, which neither its opening nor a fact settles; the first question about each is free, listed as `leftOpen`.
+`interview_report` counts and shows them all.
 
 In some tasks the customer says almost everything and one fact is missing. In the `from-scratch` tasks they say almost
 nothing, and up to six facts across network, database, sign-in, address, size and policy have to be drawn out.
@@ -154,17 +160,18 @@ PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template "$IN
 `rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
 shows that the scripts, the stand-in account and the expectations agree.
 
-The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does, with
-two differences: at once, where AWS can take about five minutes, and, when somebody lifts termination protection by hand,
-again at the next wait or update instead of within five minutes. It runs none of the template's functions: a defect there
-that fails every real create stays unseen. It cannot show that the
-template installs, how long it takes, or an AWS rule it does not know. Trials can reach the internet, but hold no AWS
-credentials. A live install needs its own gate.
+The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does,
+with two differences: at once, where AWS can take about five minutes, and, when somebody lifts termination protection by
+hand, again at the next wait or update instead of within five minutes. It runs none of the template's functions: a
+defect there that fails every real create stays unseen. It cannot show that the template installs, how long it takes, or
+an AWS rule it does not know. Trials can reach the internet, but hold no AWS credentials. A live install needs its own
+gate.
 
 The skill ships only if every part passes, and if intake and procedure, the parts it claims, each show a gain on every
-model tested. A part that is as good without the skill leaves the skill nothing to claim there, and a gain in one part
-does not make up for another. `pass_rule` lists the required models, and why another is waived. A missing
-required model or too few runs give `incomplete`, never a pass, and every verdict states which models it covers:
+model tested. `install_ship_rule` judges the trials themselves and refuses a campaign without a digest list. A part that
+is as good without the skill leaves the skill nothing to claim there, and a gain in one part does not make up for
+another. `pass_rule` lists the required models, and why another is waived. A missing required model or too few runs give
+`incomplete`, never a pass, and every verdict states which models it covers:
 
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake artifacts/install-intake \
