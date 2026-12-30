@@ -194,7 +194,14 @@ class RosterTests(unittest.TestCase):
     def test_roster_failure_overrides_blocked_stages_in_receipt(self):
         receipt = build(roster={"status": "fail", "problems": ["drift"]})
         self.assertEqual(receipt["status"], "fail")
+        gate.validate_receipt(receipt, HERE / "receipt.schema.json")
+        self.assertIsNone(receipt["failure"]["number"])
+        self.assertEqual(receipt["failure"]["stage"], "control-plane-roster")
         self.assertEqual(receipt["failure"]["check"], "control-plane-roster")
+        self.assertIn("drift", receipt["failure"]["detail"])
+        blank_problem = build(roster={"status": "fail", "problems": [""]})
+        gate.validate_receipt(blank_problem, HERE / "receipt.schema.json")
+        self.assertEqual(blank_problem["failure"]["detail"], "control-plane roster failed")
 
 
 class JourneyContractTests(unittest.TestCase):
@@ -968,6 +975,13 @@ class NpmInstallEnvironmentTests(unittest.TestCase):
         self.assertEqual(captured["env"]["PATH"], "/usr/bin")
         for value in stripped.values():
             self.assertNotIn(value, captured["env"].values())
+
+
+def load_tests(loader, standard_tests, _pattern):
+    import test_roster_failure_receipt
+
+    standard_tests.addTests(loader.loadTestsFromModule(test_roster_failure_receipt))
+    return standard_tests
 
 
 if __name__ == "__main__":
