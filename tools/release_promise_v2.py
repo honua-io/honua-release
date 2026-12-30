@@ -28,6 +28,8 @@ import planned_testers
 from attempt_rule import (  # noqa: E402
     HISTORY_LIMITS, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
 
+GATE_PLAN = 'certification/release-gates.v1.json'
+
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
 CONTRACT_SCHEMA = "honua.release-promise-contract/v2"
