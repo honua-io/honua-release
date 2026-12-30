@@ -61,7 +61,7 @@ class TargetContext:
             STACK_NAME_TAG_KEY: self.stack_name,
             STACK_ROLE_TAG_KEY: EPHEMERAL_STACK_ROLE_TAG_VALUE,
             LIFECYCLE_TAG_KEY: LIFECYCLE_EPHEMERAL_TAG_VALUE,
-            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
+            STACK_VARIANT_TAG_KEY: self.stack_variant.template_value,
         }
 
     def required_fis_target_tags(self, spec: CaseSpec | None = None) -> dict[str, str]:
@@ -71,19 +71,22 @@ class TargetContext:
             STACK_NAME_TAG_KEY: self.stack_name,
         }
         if spec is not None and spec.required_stack_variant is not None:
-            tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.value
+            tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.template_value
         return tags
 
     def required_fis_template_tags(self, spec: CaseSpec) -> dict[str, str]:
         """Only tags the experiments stack itself does not set differently: a stack's tag replaces a template's own."""
         return {
             **self.required_fis_target_tags(),
-            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
+            STACK_VARIANT_TAG_KEY: self.stack_variant.template_value,
             CHAOS_CASE_TAG_KEY: spec.case_id,
         }
 
 
 def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
+    if stack_variant is StackVariant.HARD_KILL and spec.required_stack_variant is not StackVariant.HARD_KILL:
+        raise InjectionGuardError(
+            f"Case '{spec.case_id}' may not run on the '{stack_variant.value}' install: its task is not a customer's")
     if spec.required_stack_variant is not None and stack_variant is not spec.required_stack_variant:
         raise InjectionGuardError(
             f"Case '{spec.case_id}' requires stack variant '{spec.required_stack_variant.value}', "
@@ -213,7 +216,7 @@ def build_fis_start_command(
             (GATE_TAG_KEY, GATE_TAG_VALUE),
             (CHAOS_TARGET_TAG_KEY, CHAOS_TARGET_TAG_VALUE),
             (STACK_NAME_TAG_KEY, context.stack_name),
-            (STACK_VARIANT_TAG_KEY, context.stack_variant.value),
+            (STACK_VARIANT_TAG_KEY, context.stack_variant.template_value),
             (CHAOS_CASE_TAG_KEY, spec.case_id),
         )
     )
@@ -326,9 +329,9 @@ def verify_target_before_injection(
     required = {**spec.injection.target_scope, **context.required_stack_tags()}
     validate_stack_tags(stack, required)
     expected_variant = (
-        spec.required_stack_variant.value
+        spec.required_stack_variant.template_value
         if spec.required_stack_variant is not None
-        else context.stack_variant.value
+        else context.stack_variant.template_value
     )
     _validate_stack_variant_parameter(stack, expected_variant)
     return stack

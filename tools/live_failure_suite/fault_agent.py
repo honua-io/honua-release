@@ -1,0 +1,154 @@
+"""Adds the AWS agent to the gate's copy of the template, so that AWS FIS can kill the server without warning.
+
+FIS reaches a process in a Fargate task only through an agent container in that task. A customer's template has none, so
+only the install of the hard-kill case is made from this copy."""
+
+from __future__ import annotations
+
+import copy
+from fnmatch import fnmatchcase
+import json
+from pathlib import Path
+from typing import Any, Iterator
+
+AGENT_CONTAINER = "fault-agent"
+SERVER_CONTAINER = "honua"
+AGENT_REPOSITORY = "public.ecr.aws/amazon-ssm-agent/amazon-ssm-agent"
+# Version 3.3.5828.0, which AWS publishes for ARM64 too.
+AGENT_IMAGE = f"{AGENT_REPOSITORY}@sha256:386d849ecb26b5257cb9a562f575d083c1d7ca5368cc79b4bca18ca07d047beb"
+AGENT_SCRIPT = Path(__file__).with_suffix(".sh")
+AGENT_STOP_SECONDS = 120
+AGENT_ROLE_NAME = "HonuaGateFaultAgent"
+SHARED_BOUNDARY = "HonuaGateWorkloadBoundary"
+HARD_KILL_BOUNDARY = "HonuaGateFaultWorkloadBoundary"
+VARIANT_TAG = {"honua:gate-variant": "hard-kill"}
+ACTIVATE = "ssm:CreateActivation"
+TASK_DEFINITION = "AWS::ECS::TaskDefinition"
+ROLE = "AWS::IAM::Role"
+POLICY_TYPES = frozenset({ROLE, "AWS::IAM::ManagedPolicy", "AWS::IAM::Policy", "AWS::IAM::RolePolicy"})
+
+DIFFERENCES_FROM_CUSTOMER = (
+    f"A second container, {AGENT_CONTAINER}, runs as root and shares the task's CPU and memory.",
+    "All containers of the task share one process list: the server's first process is not number 1, and the agent can "
+    "see the server's processes, their memory and their environment.",
+    "Fault injection is turned on in the task definition.",
+    f"The task's role may also create and tag an activation, and pass {AGENT_ROLE_NAME} to Systems Manager.",
+    "The roles of the install have a second permissions boundary, which allows those three rights and no Batch jobs.",
+    "The task registers with Systems Manager when it starts, and downloads packages for that.",
+)
+
+
+class FaultAgentError(ValueError):
+    """The template cannot take the agent, or carries what only the gate's copy may carry."""
+
+
+def add_fault_agent(template: dict[str, Any], stack_name: str) -> dict[str, Any]:
+    """A copy of the gate's template in which the server's task carries the agent for this one stack."""
+    found = kill_access(template)
+    if found:
+        raise FaultAgentError(f"the template already has {'; '.join(found)}")
+    changed = copy.deepcopy(template)
+    resources = changed["Resources"]
+    task = resources["ServerTask"]["Properties"]
+    [server] = [item for item in task["ContainerDefinitions"] if item["Name"] == SERVER_CONTAINER]
+    task.update(PidMode="task", EnableFaultInjection=True)
+    task["ContainerDefinitions"].append(_agent_container(server, stack_name))
+    resources["TaskRole"]["Properties"]["Policies"].append(_agent_rights(stack_name))
+    for name, role in _of_type(resources, {ROLE}):
+        role["Properties"]["PermissionsBoundary"] = _hard_kill_boundary(name, role)
+    return changed
+
+
+def _agent_container(server: dict[str, Any], stack_name: str) -> dict[str, Any]:
+    log = copy.deepcopy(server["LogConfiguration"])
+    log["Options"]["awslogs-stream-prefix"] = AGENT_CONTAINER
+    return {
+        "Name": AGENT_CONTAINER, "Image": AGENT_IMAGE, "Essential": False, "User": "0:0",
+        "StopTimeout": AGENT_STOP_SECONDS, "LogConfiguration": log,
+        "EntryPoint": ["/bin/bash", "-c"], "Command": [AGENT_SCRIPT.read_text(encoding="utf-8")],
+        "Environment": [{"Name": "AGENT_ROLE_NAME", "Value": AGENT_ROLE_NAME},
+                        {"Name": "GATE_STACK_NAME", "Value": stack_name}]}
+
+
+def _agent_rights(stack_name: str) -> dict[str, Any]:
+    pass_role = {
+        "Effect": "Allow", "Action": "iam:PassRole",
+        "Resource": {"Fn::Sub": f"arn:${{AWS::Partition}}:iam::${{AWS::AccountId}}:role/{AGENT_ROLE_NAME}"},
+        "Condition": {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}}
+    activate = {
+        "Effect": "Allow", "Action": [ACTIVATE, "ssm:AddTagsToResource"], "Resource": "*",
+        "Condition": {"StringEquals": {
+            "aws:RequestTag/HonuaGate": "true", "aws:RequestTag/honua:stack-name": stack_name}}}
+    return {"PolicyName": AGENT_CONTAINER,
+            "PolicyDocument": {"Version": "2012-10-17", "Statement": [pass_role, activate]}}
+
+
+def _hard_kill_boundary(name: str, role: dict[str, Any]) -> Any:
+    boundary = json.dumps(role["Properties"].get("PermissionsBoundary"))
+    if boundary.count(f"/{SHARED_BOUNDARY}\"") != 1:
+        raise FaultAgentError(f"role {name} does not have the gate's shared permissions boundary")
+    return json.loads(boundary.replace(SHARED_BOUNDARY, HARD_KILL_BOUNDARY))
+
+
+def kill_access(template: dict[str, Any]) -> list[str]:
+    """Everything in a template that would let someone reach a process of a task from outside; empty for customers."""
+    found = []
+    for name, task in _of_type(template["Resources"], {TASK_DEFINITION}):
+        properties = task["Properties"]
+        found += [f"{name}: {key}" for key in ("PidMode", "EnableFaultInjection") if properties.get(key)]
+        found += [f"{name}: an agent container" for item in properties["ContainerDefinitions"]
+                  if "ssm-agent" in json.dumps(item)]
+    for name, resource in _of_type(template["Resources"], POLICY_TYPES):
+        if any(_allows_activation(statement) for statement in _statements(resource["Properties"])):
+            found.append(f"{name}: the right {ACTIVATE}")
+    return found
+
+
+def _of_type(resources: dict[str, Any], types: set[str] | frozenset[str]) -> list[tuple[str, dict[str, Any]]]:
+    return [(name, item) for name, item in resources.items() if item.get("Type") in types]
+
+
+def _statements(node: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(node, dict):
+        if "Effect" in node:
+            yield node
+        for value in node.values():
+            yield from _statements(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _statements(value)
+
+
+def _allows_activation(statement: dict[str, Any]) -> bool:
+    if statement["Effect"] != "Allow":
+        return False
+    if "NotAction" in statement:
+        return not _names_activation(statement["NotAction"])
+    return _names_activation(statement.get("Action"))
+
+
+def _names_activation(actions: Any) -> bool:
+    listed = actions if isinstance(actions, list) else [actions]
+    return any(isinstance(action, str) and fnmatchcase(ACTIVATE.lower(), action.lower()) for action in listed)
+
+
+def refuse_outside_secrets(parameters: dict[str, str]) -> None:
+    """The agent runs as root beside the server, so the server may hold no secret that is worth more than this install."""
+    given = sorted(name for name, value in parameters.items() if "Secret" in name and value)
+    if given:
+        raise FaultAgentError(f"this install takes no secret from outside its stack, but got {', '.join(given)}")
+    if "batch" in parameters.get("OptionalFeatures", "").split(","):
+        raise FaultAgentError("this install has no rights for Batch jobs, so it cannot take the feature batch")
+
+
+def server_secrets(template: dict[str, Any]) -> list[str]:
+    """The names of the secrets every install gives its server; the others need a secret from outside, which is refused."""
+    [server] = [item for item in template["Resources"]["ServerTask"]["Properties"]["ContainerDefinitions"]
+                if item["Name"] == SERVER_CONTAINER]
+    return sorted(item["Name"] for item in server.get("Secrets", []) if "Name" in item)
+
+
+def evidence(template: dict[str, Any]) -> dict[str, Any]:
+    """How the tested task differs from a customer's, for the record of the install."""
+    return {"image": AGENT_IMAGE, "pulledFrom": AGENT_REPOSITORY.split("/")[0],
+            "differencesFromCustomer": list(DIFFERENCES_FROM_CUSTOMER), "serverSecrets": server_secrets(template)}

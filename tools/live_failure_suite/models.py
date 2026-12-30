@@ -49,6 +49,13 @@ CAUSE_EVIDENCE_ASSERTION = "cause_evidence"
 class StackVariant(str, Enum):
     STANDARD = STANDARD_VARIANT_TAG_VALUE
     HIGH_AVAILABILITY = HIGH_AVAILABILITY_VARIANT_TAG_VALUE
+    # A standard install whose server task also carries the agent that can kill the server.
+    HARD_KILL = "hard-kill"
+
+    @property
+    def template_value(self) -> str:
+        """The variant as the installer's templates know it."""
+        return StackVariant.STANDARD.value if self is StackVariant.HARD_KILL else self.value
 
 
 class CaseKind(str, Enum):

@@ -116,6 +116,19 @@ def test_a_customer_template_bound_to_another_package_is_refused(packages, capsy
     assert reason in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('properties,named', [
+    ({'PidMode': 'task'}, 'PidMode'), ({'EnableFaultInjection': True}, 'EnableFaultInjection'),
+    ({'ContainerDefinitions': [{'Name': 'extra', 'Image': 'registry.example/amazon-ssm-agent:1'}]}, 'an agent container'),
+])
+def test_a_customer_template_that_lets_a_fault_reach_its_tasks_is_refused(packages, capsys, properties, named):
+    task = {'Type': 'AWS::ECS::TaskDefinition', 'Properties': {'ContainerDefinitions': [], **properties}}
+    customer, copy = _template(), _gate_copy()
+    for template in (customer, copy):
+        template['Resources']['ServerTask'] = task
+    assert packages(copy, customer_template=customer) == 1
+    assert f'what only a gate install may have: ServerTask: {named}' in capsys.readouterr().err
+
+
 def test_an_installer_commit_without_the_scripts_is_refused(tmp_path, capsys):
     customer = _package(tmp_path / 'customer', _template())
     copy = _package(tmp_path / 'copy', _gate_copy(), {'version': f'{VERSION}-qualification'})
