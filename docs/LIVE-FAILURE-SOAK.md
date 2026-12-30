@@ -95,9 +95,19 @@ the recovery, nobody knows whether the server would have healed. Only a new comm
 found. `soak_explanations`, `ATTEMPT=TEXT`, adds the cause someone found; without it the verdict says that none was given.
 Neither changes a result.
 
-After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
-verdict then still fails; ask for one that knows the excuse. An attempt is named as in the name of its report,
-`<run id><two digits of the part>-<attempt>`:
+### Repeat a part after a refused call
+
+1. **Fix the permission before you re-run.** A second refusal uses up the one excuse of that part.
+2. Use "Re-run failed jobs" on the same run. It keeps the suite commit and the inputs. "Re-run all jobs" repeats good
+   parts as well, which fails the verdict. A new run starts from the newest trunk, so it is no repeat once trunk has moved.
+3. Do it within 30 days of the run. GitHub allows no re-run after that.
+4. Ask for a verdict that knows the excuse, as below. The run's own verdict still fails, because a run keeps its inputs.
+
+A fix that needs a change in this repository cannot be repeated this way, because the re-run does not contain it. Then,
+and after a refusal during a fault, the server commit stays red. An empty server commit does not clear that: the later
+verdict lists the red attempts of the earlier commit. So find missing permissions with a short run before a long soak.
+
+An attempt is named as in the name of its report, `<run id><two digits of the part>-<attempt>`:
 
 ```bash
 gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f server_image=<repository>@sha256:<digest> \

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime as dt
 import re
-from typing import Any
+from typing import Any, Iterator
 
 from .aws_calls import AwsCall, all_pages
 from .injectors import InjectionGuardError
@@ -245,36 +245,38 @@ class GateStack:
 
     def health_problems(self) -> list[str]:
         """Every reason the install is not healthy and settled; empty when it is."""
-        problems = self._stack_problems() + self._service_problems()
+        return list(self.each_health_problem())
+
+    def each_health_problem(self) -> Iterator[str]:
+        """Each one before the next read, so that a read that fails takes none away."""
+        yield from self._stack_problems()
+        yield from self._service_problems()
         status = self.database().get("DBInstanceStatus")
         if status != "available":
-            problems.append(f"database is {status}")
-        return problems
+            yield f"database is {status}"
 
     def alarm_problems(self) -> list[str]:
         states = self.alarm_states(self.guarded_alarms())
         return [f"alarm {name.rsplit('-ops-', 1)[-1]} is {state}" for name, state in states.items() if state != "OK"]
 
-    def _stack_problems(self) -> list[str]:
-        statuses = {
-            "test stack": self.stack_status(),
-            "install stack": self._describe(self.installation.install_id)["StackStatus"],
-        }
-        return [f"{name} is {status}" for name, status in statuses.items() if status not in SETTLED_STACK_STATUSES]
+    def _stack_problems(self) -> Iterator[str]:
+        reads = {"test stack": self.stack_status,
+                 "install stack": lambda: self._describe(self.installation.install_id)["StackStatus"]}
+        for name, read in reads.items():
+            if (status := read()) not in SETTLED_STACK_STATUSES:
+                yield f"{name} is {status}"
 
-    def _service_problems(self) -> list[str]:
+    def _service_problems(self) -> Iterator[str]:
         service = self.service()
         desired, running = service.get("desiredCount", 0), service.get("runningCount", 0)
-        problems = []
         if desired < 1 or running != desired:
-            problems.append(f"service runs {running} of {desired} tasks")
+            yield f"service runs {running} of {desired} tasks"
         rollouts = [item.get("rolloutState") for item in service.get("deployments") or []]
         if rollouts != ["COMPLETED"]:
-            problems.append(f"service deployments are {rollouts}")
+            yield f"service deployments are {rollouts}"
         healthy = len(self.healthy_targets())
         if healthy < max(desired, 1):
-            problems.append(f"load balancer sees {healthy} healthy of {desired} tasks")
-        return problems
+            yield f"load balancer sees {healthy} healthy of {desired} tasks"
 
     def healthy_targets(self) -> list[str]:
         """The address of every task the load balancer finds healthy."""

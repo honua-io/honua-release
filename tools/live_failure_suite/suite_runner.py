@@ -155,15 +155,27 @@ class CaseRunner:
         self._harness.phases.enter(PREPARING)
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
         self._procedure.prepare()
-        problems = self._harness.stack.health_problems() + self._harness.stack.alarm_problems()
-        if problems:
-            raise RuntimeError(f"nothing was injected, because the install is not healthy: {'; '.join(problems)}")
+        self._require_healthy()
         self._session.write_baseline()
         self._harness.phases.enter(INJECTING)
         self._procedure.inject()
         self._session.injected = self._harness.clock.moment()
         self._harness.phases.enter(CONFIRMING_FAULT)
         self._procedure.confirm_fault()
+
+    def _require_healthy(self) -> None:
+        """What was already found unhealthy is reported also when the next read fails."""
+        found: list[str] = []
+        try:
+            for problem in self._harness.stack.each_health_problem():
+                found.append(problem)
+            found += self._harness.stack.alarm_problems()
+        except Exception as error:  # noqa: BLE001
+            if not found:
+                raise
+            found.append(describe(error))
+        if found:
+            raise RuntimeError(f"nothing was injected, because the install is not healthy: {'; '.join(found)}")
 
     def _measure(self) -> None:
         phases, measured = self._harness.phases, self._measured

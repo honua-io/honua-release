@@ -231,6 +231,31 @@ def test_a_fault_that_aws_refused_to_start_put_nothing_under_test(fault, operati
     assert verdict_after_a_good_repeat(summary) == "pass"
 
 
+@pytest.mark.parametrize("operation", [
+    ("cloudwatch", "describe-alarms"), ("rds", "describe-db-instances"), ("elbv2", "describe-target-health")])
+@pytest.mark.parametrize("running, verdict", [(0, "fail"), (1, "pass")])
+def test_an_install_found_unhealthy_just_before_a_fault_stays_a_finding(monkeypatch, operation, running, verdict):
+    """Both the lost task and the refusal are over a moment later, so only this one look can tell."""
+    subject = soak_lab()
+    prepare = DatabaseStopped.prepare
+
+    def refuse_once(*_):
+        subject.aws.overrides.clear()
+        refuse(*operation, "AccessDenied")()
+
+    def prepare_then_lose_a_task(self):
+        prepare(self)
+        [service] = subject.aws("ecs", "describe-services")["services"]
+        subject.aws.overrides["ecs", "describe-services"] = lambda *_: {
+            "services": [{**service, "runningCount": running}]}
+        subject.aws.overrides[operation] = refuse_once
+
+    monkeypatch.setattr(DatabaseStopped, "prepare", prepare_then_lose_a_task)
+    summary = subject.soak("database_stopped").summary()
+    assert summary["refusedCalls"] and ("service runs 0 of 1 tasks" in summary["reasons"][0]) is (verdict == "fail")
+    assert verdict_after_a_good_repeat(summary) == verdict
+
+
 def test_a_start_refused_after_its_first_answer_was_lost_may_have_started_the_fault():
     subject = soak_lab()
     refused = refuse("fis", "start-experiment", "AccessDenied")
