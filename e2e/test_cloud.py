@@ -2892,7 +2892,7 @@ def _seed_cell_against(handler_answers):
             self.end_headers()
             self.wfile.write(body)
 
-        do_POST = do_PUT = _answer
+        do_GET = do_POST = do_PUT = _answer
 
         def log_message(self, *args):
             pass
@@ -2910,11 +2910,12 @@ def _seed_cell_against(handler_answers):
     try:
         with tempfile.TemporaryDirectory() as out:
             error = cloud_driver.seed_cell(f"http://127.0.0.1:{server.server_address[1]}", target=Cell(), out=out)
-            wrote = (Path(out) / "seed-manifest.json").exists()
+            manifest_path = Path(out) / "seed-manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else None
     finally:
         server.shutdown()
         server.server_close()
-    return error, calls, wrote
+    return error, calls, manifest
 
 
 def test_seed_failure_names_the_call_status_instance_and_a_masked_body():
@@ -2938,6 +2939,26 @@ def test_seed_failure_names_the_call_status_instance_and_a_masked_body():
                                       ("POST", f"/api/v1/admin/connections/{cid}/layers")]
 
 
+def _seed_answers(publish_data, fs_body=None, metadata_index=0):
+    published = 0
+
+    def answers(method, path):
+        nonlocal published
+        if path == "/api/v1/admin/connections/": return 201, b'{"data":{"connectionId":"c1"}}', "task-a"
+        if method == "POST":
+            published += 1
+            return 201, json.dumps({"data": publish_data(published)}).encode(), "task-a"
+        if method == "GET" and fs_body is not None and path.endswith("/FeatureServer?f=json"):
+            svc = path[len("/rest/services/"):-len("/FeatureServer?f=json")]
+            return 200, json.dumps(fs_body(svc) if callable(fs_body) else fs_body).encode(), "task-a"
+        if method == "PUT" and (path.endswith("/access-policy") or
+                                (metadata_index is not None and path.endswith(f"/layers/{metadata_index}/metadata"))):
+            return 200, b"{}", "task-a"
+        return 404, b'{"message":"Layer not found"}', "task-a"
+
+    return answers
+
+
 @pytest.mark.parametrize("acknowledgement", [
     {"storageMode": "managed", "capabilities": ["Query", "Create", "Update", "Delete"]},
     {},
@@ -2947,23 +2968,12 @@ def test_seed_failure_names_the_call_status_instance_and_a_masked_body():
 # honua-server 5edec5d4 renamed the publish handle storageLayerId; older candidates sent layerId.
 @pytest.mark.parametrize("id_field", ["storageLayerId", "layerId"])
 def test_cloud_editing_fixture_requires_actual_managed_publication(acknowledgement, id_field):
-    published = 0
-
-    def answers(method, path):
-        nonlocal published
-        if path == "/api/v1/admin/connections/":
-            return 201, b'{"data":{"connectionId":"c1"}}', "task-a"
-        if method == "POST":
-            published += 1
-            data = {id_field: published}
-            if published == 7:
-                data.update(acknowledgement)
-            return 201, json.dumps({"data": data}).encode(), "task-a"
-        return 200, b'{}', "task-a"
-
-    error, calls, wrote = _seed_cell_against(answers)
+    error, calls, manifest = _seed_cell_against(_seed_answers(
+        lambda n: {id_field: n, **({"serviceLayerIndex": 0} if id_field == "storageLayerId" else {}),
+                   **(acknowledgement if n == 7 else {})},
+        fs_body=lambda svc: {"layers": [{"id": 0, "name": svc}]}))
     accepted = acknowledgement.get("storageMode") == "managed" and "Update" in acknowledgement.get("capabilities", [])
-    assert wrote is accepted
+    assert (manifest is not None) is accepted
     assert (error is None) is accepted
     layers = [call[2] for call in calls if call[0] == "POST" and call[1].endswith("/layers")]
     editable = [layer for layer in layers if "storageMode" in layer]
@@ -2972,6 +2982,40 @@ def test_cloud_editing_fixture_requires_actual_managed_publication(acknowledgeme
     assert editable[0]["capabilities"] == ["Query", "Create", "Update", "Delete"]
     if not accepted:
         assert not any(call[0] == "PUT" and "/maui-inspections/" in call[1] for call in calls)
+
+
+_MANAGED_ACK = {"storageMode": "managed", "capabilities": ["Query", "Create", "Update", "Delete"]}
+
+
+@pytest.mark.parametrize("id_field,service_index,fs_layers", [
+    ("storageLayerId", 0, None), ("storageLayerId", 2, None),
+    ("storageLayerId", None, lambda svc: {"layers": [{"id": 99, "name": "other"}, {"id": 0, "name": svc}]}),
+    ("layerId", None, lambda svc: {"layers": [{"id": 99, "name": "other"}, {"id": 0, "name": svc}]}),
+])
+def test_cloud_seed_uses_service_layer_index_for_layer_metadata(id_field, service_index, fs_layers):
+    expected_index = 0 if service_index is None else service_index
+    extra = {} if service_index is None else {"serviceLayerIndex": service_index}
+    error, calls, manifest = _seed_cell_against(_seed_answers(
+        lambda n: {id_field: n + 6, **extra, **(_MANAGED_ACK if n == 7 else {})},
+        fs_body=fs_layers, metadata_index=expected_index))
+    assert error is None and manifest["demo"]["maui-parcels"] == {"service": "maui-parcels", "layerId": 7}
+    assert manifest["slice1"]["e2e_src_fs"] == {"service": "e2e", "layerId": 15}
+    meta = [p for m, p, _, _ in calls if m == "PUT" and p.endswith("/metadata")]
+    assert len(meta) == 8 and all(p.endswith(f"/layers/{expected_index}/metadata") for p in meta)
+    assert sum(1 for m, _, _, _ in calls if m == "GET") == (0 if fs_layers is None else 8)
+
+
+@pytest.mark.parametrize("publish_extra,fs_body", [
+    ({"serviceLayerIndex": True}, None), ({"serviceLayerIndex": -1}, None), ({"serviceLayerIndex": "0"}, None),
+    ({}, {"layers": []}), ({}, {"layers": [{"id": 0, "name": "wrong-layer"}]}),
+    ({}, {"layers": [{"id": 0, "name": "maui-parcels"}, {"id": 1, "name": "maui-parcels"}]}),
+    ({}, {"layers": [{"id": True, "name": "maui-parcels"}]}),
+])
+def test_cloud_seed_fails_when_service_layer_index_cannot_be_resolved(publish_extra, fs_body):
+    error, calls, manifest = _seed_cell_against(
+        _seed_answers(lambda _: {"storageLayerId": 7, **publish_extra}, fs_body=fs_body, metadata_index=None))
+    assert error == "ValueError" and manifest is None
+    assert not any(m == "PUT" and p.endswith("/metadata") for m, p, _, _ in calls)
 
 
 def test_seed_failure_on_a_non_json_body_is_bounded_and_unnamed_instances_are_said():

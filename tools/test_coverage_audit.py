@@ -178,3 +178,38 @@ def test_source_artifact_drift_cannot_pass(tmp_path, mutation):
         findings['deeper_source_review']['source_artifacts'][0]['path'] = '../review.json'
     with pytest.raises((ValueError, OSError)):
         audit.validate_source_artifacts(tmp_path, findings)
+
+
+@pytest.mark.parametrize('mutation', ['changed', 'missing', 'escape'])
+def test_supplemental_review_artifact_drift_cannot_pass(tmp_path, mutation):
+    supplement = tmp_path / 'certification/coverage-inputs/protocol-data-supplement.v1.json'
+    supplement.parent.mkdir(parents=True)
+    supplement.write_bytes(b'{}')
+    findings = {'workstreams': [{'supplemental_review': {
+        'artifact': 'certification/coverage-inputs/protocol-data-supplement.v1.json',
+        'sha256': audit.hashlib.sha256(b'{}').hexdigest(),
+    }}]}
+    if mutation == 'changed':
+        supplement.write_bytes(b'{"changed":true}')
+    elif mutation == 'missing':
+        supplement.unlink()
+    else:
+        findings['workstreams'][0]['supplemental_review']['artifact'] = '../protocol-data-supplement.v1.json'
+    with pytest.raises((ValueError, OSError)):
+        audit.validate_source_artifacts(tmp_path, findings)
+
+
+def test_supplemental_review_artifact_missing_digest_fails(tmp_path):
+    supplement = tmp_path / 'certification/coverage-inputs/protocol-data-supplement.v1.json'
+    supplement.parent.mkdir(parents=True)
+    supplement.write_bytes(b'{}')
+    findings = {'workstreams': [{'supplemental_review': {
+        'artifact': 'certification/coverage-inputs/protocol-data-supplement.v1.json',
+    }}]}
+    with pytest.raises(ValueError, match='missing sha256'):
+        audit.validate_source_artifacts(tmp_path, findings)
+
+
+def test_committed_supplement_artifact_is_in_deeper_source_review(inputs):
+    paths = {row['path'] for row in inputs[2]['deeper_source_review']['source_artifacts']}
+    assert 'certification/coverage-inputs/protocol-data-supplement.v1.json' in paths

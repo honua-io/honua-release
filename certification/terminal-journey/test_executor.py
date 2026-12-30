@@ -382,6 +382,26 @@ def test_render_fault_is_a_real_candidate_call_and_only_a_candidate_refusal_mark
     assert not engine.evidence["actions"]
 
 
+def test_render_fault_exception_does_not_leak_submitted_state_to_later_calls():
+    transport = mock.Mock()
+    engine = engine_for(transport)
+    engine.observation.setup_discovery["tools"].append(
+        {"name": "honua_apply_style_preset", "inputSchema": {"type": "object"}}
+    )
+    engine.state["armedError"] = {"id": "fault-1", "stageNumber": 4, "status": "armed"}
+    transport.tool.side_effect = [
+        ExecutionError("honua_render_map", "transport timeout"),
+        {"isError": True, "structuredContent": {"code": "invalid_argument"}},
+    ]
+    with pytest.raises(ExecutionError, match="transport timeout"):
+        engine.execute(4, {"kind": "tool_call", "tool": "honua_render_map", "arguments": {"width": 20}})
+    assert engine.state["armedError"]["status"] != "submitted"
+    with pytest.raises(ExecutionError, match="invalid_argument"):
+        engine.execute(4, {"kind": "tool_call", "tool": "honua_apply_style_preset", "arguments": {"styleId": "s1"}})
+    assert engine.state["armedError"]["status"] != "observed"
+    assert engine.state["armedError"]["status"] != "submitted"
+
+
 def test_missing_replica_cannot_be_a_same_process_reopen_pass():
     transport = mock.Mock()
     transport.base_url = "http://127.0.0.1:8123"
