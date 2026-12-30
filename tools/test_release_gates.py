@@ -526,20 +526,39 @@ def test_missing_condition_coverage_in_parameter_packages_fails_closed(run, tmp_
     assert created == []
 
 
-def test_other_conformance_suites_producer_is_built_and_wired_into_verdict():
+def test_other_conformance_suites_workflow_wiring_and_planned_status():
     import other_conformance_suites as ocs
 
     producer = PLAN['producers']['other-conformance-suites']
-    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': False}
-    verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
-    downloads = [step['with'] for step in verdict_steps
-                 if str(step.get('uses', '')).startswith('actions/download-artifact@')]
-    assert {'name': 'other-conformance-suites', 'path': 'evidence/other-conformance-suites'} in downloads
+    assert producer['state'] == gates.PLANNED and producer['evidence'] == 'case-results' and producer['liveAws'] is False
+    assert 'cloud-raster.get-tile.tiff' in producer['missing']
+    assert 'other-conformance-suites' not in artifacts.load(DRIVER)['jobs']
 
-    wf = artifacts.load(artifacts.WORKFLOWS / 'other-conformance-suites.yml')
+    wf_path = artifacts.WORKFLOWS / 'other-conformance-suites.yml'
+    raw = wf_path.read_text(encoding='utf-8')
+    assert "github.event_name == 'workflow_call'" not in raw
+    assert 'github.event_name == "workflow_call"' not in raw
+
+    wf = artifacts.load(wf_path)
     assert {'workflow_call', 'workflow_dispatch'} <= set(artifacts.triggers(wf))
     jobs = wf['jobs']
     assert set(ocs.SUITE_IDS) <= jobs.keys()
+
+    prepare = jobs['prepare']
+    assert prepare['if'] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
+    checkout = next(step for step in prepare['steps'] if str(step.get('uses', '')).startswith('actions/checkout@'))
+    assert checkout['with']['fetch-depth'] == 0
+    download = next(step for step in prepare['steps'] if str(step.get('uses', '')).startswith('actions/download-artifact@'))
+    assert download['if'] == "inputs.candidate_lock == ''" and download['with']['name'] == 'candidate-lock'
+    verify = next(step for step in prepare['steps'] if 'candidate_lock_file.py verify' in step.get('run', ''))
+    assert verify['if'] == "inputs.candidate_lock != ''"
+    upload = next(step for step in prepare['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@'))
+    assert upload['if'] == "inputs.candidate_lock != ''" and upload['with']['name'] == 'candidate-lock'
+
+    for suite_id in ocs.SUITE_IDS:
+        uses = [step.get('uses', '') for step in jobs[suite_id]['steps']]
+        assert './.github/actions/pull-locked-server-image' in uses
+
     normalize = jobs['normalize']
     assert normalize['if'] == 'always()' and set(normalize['needs']) == {'prepare', *ocs.SUITE_IDS}
     uploads = [step['with'] for step in normalize['steps']

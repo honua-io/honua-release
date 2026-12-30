@@ -110,13 +110,16 @@ each package runs in its own matrix job with its own 1-hour chained AWS session 
 `merge` writes one fail-closed `case-results.json`. The customer package is checked by digest only, as the release
 promise says.
 
-The `other-conformance` case runs the six remaining conformance suites (`edr`, `coveragejson`, `geotiff`, `cng`,
-`ogc-api-building-block`, and `ogc-api-maps`) against the locked candidate server digest through
-`.github/workflows/other-conformance-suites.yml` and normalizes their disparate outputs in
-`tools/other_conformance_suites.py` into one fail-closed `honua.gate-case-results/v1` artifact bound to
-`candidateLockSha256`. It uses local Docker containers without live AWS or cloud credentials, and can also be
-dispatched directly with `-F candidate_lock=@candidate-lock.json`. Any missing, failed, or mismatched-candidate suite
-fails `other-conformance`.
+The `other-conformance` case has its candidate-bound producer in `.github/workflows/other-conformance-suites.yml` and
+fail-closed normalizer in `tools/other_conformance_suites.py`, covering the six remaining conformance suites (`edr`,
+`coveragejson`, `geotiff`, `cng`, `ogc-api-building-block`, and `ogc-api-maps`) in local Docker containers without
+live AWS or cloud credentials and emitting one `honua.gate-case-results/v1` artifact bound to `candidateLockSha256`.
+It can be dispatched directly with `-F candidate_lock=@candidate-lock.json`, and any missing, failed, or
+mismatched-candidate suite fails `other-conformance`. It remains `planned` (and not yet wired into
+`release-gates.yml`) while `honua-server`'s `/api/v1/cloud-rasters/{id}/tiles/{tms}/{z}/{x}/{y}.tif` returns HTTP 400
+(`Unsupported tile format 'tif'`) for the GeoTIFF suite's applicable `cloud-raster.get-tile.tiff` operation; once
+`honua-server` resolves that gap and a live dispatch passes, wire `other-conformance-suites` into `release-gates.yml`
+and mark it `built`.
 
 ### Parameter-packages `gate` environment variables and standing AWS resources
 

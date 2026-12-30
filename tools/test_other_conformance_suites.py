@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
-from candidate_lock_file import canonical_bytes, sha256
+from candidate_lock_file import MANIFEST, ReleaseRepository, canonical_bytes, sha256
 import other_conformance_suites as ocs
 
 SOURCE_SHA = 'a' * 40
@@ -18,8 +19,11 @@ IMAGE_REF = f'ghcr.io/honua-io/honua-server@{IMAGE_DIGEST}'
 RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/9001'
 
 
-def make_candidate_lock(source_sha: str = SOURCE_SHA, digest: str = IMAGE_DIGEST) -> bytes:
-    return canonical_bytes({
+def make_candidate_lock(
+    source_sha: str = SOURCE_SHA, digest: str = IMAGE_DIGEST,
+    source_commit: str | None = None, manifest_sha256: str | None = None,
+) -> bytes:
+    doc: dict = {
         'platformRelease': '2026.1-rc.4',
         'previousRelease': {'tag': '2026.1-rc.3'},
         'components': {
@@ -33,7 +37,10 @@ def make_candidate_lock(source_sha: str = SOURCE_SHA, digest: str = IMAGE_DIGEST
                 }],
             },
         },
-    })
+    }
+    if source_commit is not None and manifest_sha256 is not None:
+        doc['source'] = {'repository': 'honua-io/honua-release', 'commit': source_commit, 'manifestSha256': manifest_sha256}
+    return canonical_bytes(doc)
 
 
 def _write_json(path: Path, doc: dict) -> None:
@@ -245,20 +252,67 @@ def _spoil_maps_lock(root: Path) -> None:
     _write_json(path, doc)
 
 
+def _spoil_edr_skipped(root: Path) -> None:
+    path = root / 'edr/cite-edr-diagnostic.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['totals'].update(passed=11, skipped=1)
+    _write_json(path, doc)
+
+
+def _spoil_covjson_raw_sha(root: Path) -> None:
+    path = root / 'coveragejson/coveragejson-raw-results.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['total_tests'] = 99
+    _write_json(path, doc)
+
+
+def _spoil_geotiff_ets_sha(root: Path) -> None:
+    path = root / 'geotiff/evidence.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['ets']['observedCommitSha'] = OTHER_SHA
+    _write_json(path, doc)
+
+
+def _spoil_geotiff_op_failed(root: Path) -> None:
+    path = root / 'geotiff/evidence.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['operations'][0]['verdict'] = 'fail'
+    _write_json(path, doc)
+
+
+def _spoil_maps_duplicate_validator(root: Path) -> None:
+    (root / 'ogc-api-maps/validator-status.tsv').write_text('maps\t0\nmaps\t0\n', encoding='utf-8')
+
+
 SPOILERS = {
     'edr diagnostic-red': ('edr', _spoil_edr_status),
     'edr wrong image digest': ('edr', _spoil_edr_digest),
+    'edr skipped test': ('edr', _spoil_edr_skipped),
     'coveragejson failed receipt': ('coveragejson', _spoil_covjson_digest),
     'coveragejson tampered digest': ('coveragejson', _spoil_covjson_tamper),
+    'coveragejson raw_results_sha256 mismatch': ('coveragejson', _spoil_covjson_raw_sha),
     'geotiff not all applicable passed': ('geotiff', _spoil_geotiff_fail),
     'geotiff wrong server image': ('geotiff', _spoil_geotiff_image),
+    'geotiff ets commit mismatch': ('geotiff', _spoil_geotiff_ets_sha),
+    'geotiff operation failed with allApplicablePassed true': ('geotiff', _spoil_geotiff_op_failed),
     'cng hard-gated cell skipped': ('cng', _spoil_cng_hard_gated),
     'cng wrong image digest': ('cng', _spoil_cng_digest),
     'building-block validator failed': ('ogc-api-building-block', _spoil_bb_validator),
     'building-block validator omitted': ('ogc-api-building-block', _spoil_bb_missing_validator),
     'maps validator failed': ('ogc-api-maps', _spoil_maps_validator),
+    'maps duplicate validator row': ('ogc-api-maps', _spoil_maps_duplicate_validator),
     'maps wrong candidate lock': ('ogc-api-maps', _spoil_maps_lock),
 }
+
+
+def test_failed_prepare_job_fails_closed(tmp_path):
+    lock_bytes = make_candidate_lock()
+    populate_passing_suites(tmp_path, lock_bytes)
+    jobs = all_jobs_success()
+    jobs['prepare'] = 'failure'
+    result = ocs.normalize_suite_results(lock_bytes, RUN_URL, ocs.NormalizeInputs(tmp_path, jobs))
+    assert result['cases'][0]['status'] == ocs.FAILED
+    assert 'prepare: job finished failure' in result['cases'][0]['detail']
 
 
 @pytest.mark.parametrize(('expected_suite', 'spoil'), SPOILERS.values(), ids=SPOILERS.keys())
@@ -271,8 +325,33 @@ def test_failing_or_mismatched_suite_fails_other_conformance(tmp_path, expected_
     assert expected_suite in result['cases'][0]['detail']
 
 
+def test_extract_candidate_cut_at_reads_manifest_and_fails_closed():
+    class FakeRepo:
+        def __init__(self, content: bytes):
+            self._content = content
+
+        def file(self, commit: str, path: str) -> bytes:
+            assert commit == SOURCE_SHA and path == MANIFEST
+            return self._content
+
+    good_manifest = b'protocolCertification:\n  candidateCutAt: "2026-12-27T04:18:56Z"\n'
+    good_lock = make_candidate_lock(source_commit=SOURCE_SHA, manifest_sha256=sha256(good_manifest))
+    assert ocs.extract_candidate_cut_at(good_lock, FakeRepo(good_manifest)) == '2026-12-27T04:18:56Z'
+    with pytest.raises(ValueError, match='source metadata'):
+        ocs.extract_candidate_cut_at(make_candidate_lock(), FakeRepo(good_manifest))
+    with pytest.raises(ValueError, match='manifestSha256'):
+        ocs.extract_candidate_cut_at(good_lock, FakeRepo(b'protocolCertification:\n  candidateCutAt: "2026-12-28T00:00:00Z"\n'))
+    naive = b'protocolCertification:\n  candidateCutAt: "2026-12-27T04:18:56"\n'
+    with pytest.raises(ValueError, match='candidateCutAt'):
+        ocs.extract_candidate_cut_at(make_candidate_lock(source_commit=SOURCE_SHA, manifest_sha256=sha256(naive)), FakeRepo(naive))
+
+
 def test_cli_extract_and_write_provenance(tmp_path):
-    lock_bytes = make_candidate_lock()
+    repo = ReleaseRepository()
+    head = repo.commit('HEAD')
+    manifest_bytes = repo.file(head, MANIFEST)
+    expected_cut_at = yaml.safe_load(manifest_bytes)['protocolCertification']['candidateCutAt']
+    lock_bytes = make_candidate_lock(source_commit=head, manifest_sha256=sha256(manifest_bytes))
     lock_path = tmp_path / 'candidate-lock.json'
     lock_path.write_bytes(lock_bytes)
     gh_out = tmp_path / 'github_output.txt'
@@ -280,6 +359,7 @@ def test_cli_extract_and_write_provenance(tmp_path):
     lines = dict(line.split('=', 1) for line in gh_out.read_text(encoding='utf-8').splitlines())
     assert lines['candidate_lock_sha256'] == sha256(lock_bytes)
     assert lines['server_image_ref'] == IMAGE_REF and lines['server_source_sha'] == SOURCE_SHA
+    assert lines['candidate_cut_at'] == expected_cut_at
 
     prov_path = tmp_path / 'prov.json'
     assert ocs.main([

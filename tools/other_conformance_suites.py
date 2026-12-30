@@ -12,7 +12,7 @@ import argparse
 import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -20,28 +20,25 @@ import re
 import sys
 from typing import Callable
 
+import yaml
+
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from candidate_lock_file import sha256
+from candidate_lock_file import MANIFEST, ReleaseRepository, sha256
 from launch_stack_observations import one
 from parameter_package_results import CASE_RESULTS_SCHEMA, FAILED, PASSED, read_optional_json, write_json
 
-PRODUCER = 'other-conformance-suites'
-CASE_ID = 'other-conformance'
+PRODUCER, CASE_ID = 'other-conformance-suites', 'other-conformance'
 SUITE_PROVENANCE_SCHEMA = 'honua.other-conformance-provenance/v1'
 SUITE_IDS = ('edr', 'coveragejson', 'geotiff', 'cng', 'ogc-api-building-block', 'ogc-api-maps')
 ARTIFACT_PREFIX = 'other-conformance-'
-BUILDING_BLOCK_VALIDATORS = ('cql2', 'mvt', 'maps', 'schemathesis')
-MAPS_VALIDATORS = ('maps',)
-COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
-DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
+BUILDING_BLOCK_VALIDATORS, MAPS_VALIDATORS = ('cql2', 'mvt', 'maps', 'schemathesis'), ('maps',)
+COMMIT_RE, DIGEST_RE = re.compile(r'^[0-9a-f]{40}$'), re.compile(r'^sha256:[0-9a-f]{64}$')
 EDR_SCHEMA = 'honua.cite-diagnostic/v1'
-COVJSON_SCHEMA = 'honua.coveragejson-evidence/v1'
-COVJSON_RECEIPT_SCHEMA = 'honua.certification-evidence-receipt/v2'
-GEOTIFF_SCHEMA = 'honua.geotiff11-cite-evidence/v1'
-CNG_SCHEMA = 'honua.protocol-certification-fragment/v1'
+COVJSON_SCHEMA, COVJSON_RECEIPT_SCHEMA = 'honua.coveragejson-evidence/v1', 'honua.certification-evidence-receipt/v2'
+GEOTIFF_SCHEMA, CNG_SCHEMA = 'honua.geotiff11-cite-evidence/v1', 'honua.protocol-certification-fragment/v1'
 
 
 @dataclass(frozen=True)
@@ -51,34 +48,28 @@ class CandidatePin:
     image_digest: str
     image_ref: str
 
-
 @dataclass(frozen=True)
 class ObservedImage:
     image_ref: str
     digest: str
     revision: str
 
-
 @dataclass(frozen=True)
 class NormalizeInputs:
     results_dir: Path
     jobs: Mapping[str, str] | None = None
-
 
 @dataclass(frozen=True)
 class OgcSuiteSpec:
     suite_id: str
     required_validators: tuple[str, ...]
 
-
 def _is_int(value: object) -> bool:
     return type(value) is int
 
 
 def _canonical_compact_bytes(document: object) -> bytes:
-    return json.dumps(
-        document, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False,
-    ).encode('utf-8')
+    return json.dumps(document, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
 
 
 def extract_candidate_pin(lock_bytes: bytes) -> CandidatePin:
@@ -100,13 +91,28 @@ def extract_candidate_pin(lock_bytes: bytes) -> CandidatePin:
     return CandidatePin(sha256(lock_bytes), source_sha, digest, f'{repo}@{digest}')
 
 
+def extract_candidate_cut_at(lock_bytes: bytes, repository: ReleaseRepository | None = None) -> str:
+    source = json.loads(lock_bytes).get('source')
+    if not isinstance(source, dict):
+        raise ValueError('Candidate lock is missing source metadata')
+    commit, expected = str(source.get('commit') or ''), str(source.get('manifestSha256') or '')
+    if not COMMIT_RE.fullmatch(commit) or not DIGEST_RE.fullmatch(expected):
+        raise ValueError('Candidate lock source.commit or source.manifestSha256 is invalid')
+    manifest_bytes = (repository or ReleaseRepository()).file(commit, MANIFEST)
+    if sha256(manifest_bytes) != expected:
+        raise ValueError('platform-manifest.yaml at source.commit does not match source.manifestSha256')
+    manifest = yaml.safe_load(manifest_bytes)
+    cut_at = (manifest.get('protocolCertification') or {}).get('candidateCutAt') if isinstance(manifest, dict) else None
+    if not isinstance(cut_at, str) or not cut_at.strip() or datetime.fromisoformat(cut_at.replace('Z', '+00:00')).tzinfo is None:
+        raise ValueError(f'Invalid or missing protocolCertification.candidateCutAt: {cut_at!r}')
+    return cut_at
+
+
 def write_suite_provenance(pin: CandidatePin, suite: str, observed: ObservedImage) -> dict:
     if suite not in SUITE_IDS:
         raise ValueError(f'Unknown conformance suite: {suite}')
-    if observed.digest != pin.image_digest:
-        raise ValueError(f'{suite}: observed digest {observed.digest} differs from locked {pin.image_digest}')
-    if observed.revision != pin.source_sha:
-        raise ValueError(f'{suite}: observed revision {observed.revision} differs from locked {pin.source_sha}')
+    if observed.digest != pin.image_digest or observed.revision != pin.source_sha:
+        raise ValueError(f'{suite}: observed {observed.digest}@{observed.revision} differs from locked {pin.image_digest}@{pin.source_sha}')
     if not observed.image_ref.endswith(f'@{pin.image_digest}'):
         raise ValueError(f'{suite}: image ref {observed.image_ref!r} does not pin {pin.image_digest}')
     return {
@@ -338,35 +344,31 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     for name, flags in (
-        ('extract-lock', (('--lock', Path, True), ('--github-output', Path, False))),
-        ('write-provenance', (
-            ('--lock', Path, True), ('--suite', SUITE_IDS, True), ('--image-ref', str, True),
-            ('--observed-digest', str, True), ('--observed-revision', str, True), ('--out', Path, True),
-        )),
-        ('normalize', (
-            ('--lock', Path, True), ('--results-dir', Path, True), ('--run-url', str, True),
-            ('--jobs-json', str, False), ('--out', Path, True),
-        )),
+        ('extract-lock', (('--lock', Path, True), ('--github-output', Path, False), ('--repo-root', Path, False))),
+        ('write-provenance', (('--lock', Path, True), ('--suite', SUITE_IDS, True), ('--image-ref', str, True),
+                              ('--observed-digest', str, True), ('--observed-revision', str, True), ('--out', Path, True))),
+        ('normalize', (('--lock', Path, True), ('--results-dir', Path, True), ('--run-url', str, True),
+                       ('--jobs-json', str, False), ('--out', Path, True))),
     ):
         cmd = sub.add_parser(name)
         for flag, kind, required in flags:
-            kwargs = {'choices': kind} if isinstance(kind, tuple) else {'type': kind}
-            cmd.add_argument(flag, required=required, **kwargs)
+            cmd.add_argument(flag, required=required, **({'choices': kind} if isinstance(kind, tuple) else {'type': kind}))
     return parser
 
 
 def _cmd_extract_lock(args: argparse.Namespace) -> int:
-    pin = extract_candidate_pin(args.lock.read_bytes())
-    cut_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    lock_bytes = args.lock.read_bytes()
+    pin = extract_candidate_pin(lock_bytes)
+    repo = ReleaseRepository(root=args.repo_root) if args.repo_root is not None else ReleaseRepository()
     payload = {
         'candidate_lock_sha256': pin.lock_sha256, 'server_source_sha': pin.source_sha,
-        'server_image_digest': pin.image_digest, 'server_image_ref': pin.image_ref, 'candidate_cut_at': cut_at,
+        'server_image_digest': pin.image_digest, 'server_image_ref': pin.image_ref,
+        'candidate_cut_at': extract_candidate_cut_at(lock_bytes, repo),
     }
     output_path = args.github_output or (Path(os.environ['GITHUB_OUTPUT']) if os.environ.get('GITHUB_OUTPUT') else None)
     if output_path is not None:
         with output_path.open('a', encoding='utf-8') as stream:
-            for key, value in payload.items():
-                stream.write(f'{key}={value}\n')
+            stream.writelines(f'{key}={value}\n' for key, value in payload.items())
     print(json.dumps(payload, indent=2))
     return 0
 

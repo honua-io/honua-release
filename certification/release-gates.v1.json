@@ -17,9 +17,10 @@
       "liveAws": false
     },
     "other-conformance-suites": {
-      "state": "built",
+      "state": "planned",
       "evidence": "case-results",
-      "liveAws": false
+      "liveAws": false,
+      "missing": "other-conformance-suites.yml runs all six suites and normalizes them into candidate-bound case-results.json, but honua-server's /api/v1/cloud-rasters/{id}/tiles/{tms}/{z}/{x}/{y}.tif returns HTTP 400 (ParsePublicFormat accepts only png, jpg, webp) while scripts/conformance/geotiff/config.json marks cloud-raster.get-tile.tiff applicable; wire into release-gates.yml and mark built once honua-server resolves that gap and a live dispatch passes"
     },
     "pinned-console-journey": {
       "state": "planned",
