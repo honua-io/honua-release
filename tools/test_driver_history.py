@@ -96,13 +96,16 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     command = ['earlier', '--platform-lock', str(lock), '--run-id', str(OWN_RUN), '--run-number', str(OWN_RUN), '--out', str(out)]
     monkeypatch.setenv('GH_TOKEN', 'token')
     github['runs'] = [OLDER, driver_run(8)]
-    assert history.main(command) == 0 and len(json.loads(out.read_text())['runs']) == 1
+    assert history.main(command) == 0
+    written = json.loads(out.read_text())
+    assert len(written['runs']) == 1 and written['sourceCommittedAt'] == '2027-01-05T00:00:00Z'
 
     def refuse(url, token):
         raise HTTPError(url, 403, 'rate limit exceeded', None, None)
     monkeypatch.setattr(history.window, '_get', refuse)
     assert history.main(command) == 1
     [gap] = json.loads(out.read_text())['gaps']
+    assert 'sourceCommittedAt' not in json.loads(out.read_text())
     assert '403: rate limit exceeded' in gap and f'/{history.DRIVER}/runs' in gap
 
 

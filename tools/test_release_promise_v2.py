@@ -1,7 +1,8 @@
-"""Release promise v2 admits a candidate only from executed, candidate-bound receipts and recorded rulings."""
+"""Release promise v2 admits a candidate only from executed, candidate-bound receipts."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime as dt
 import json
 
@@ -85,8 +86,6 @@ def verdict(row_id: str, runs: list[dict] | None = None, **receipt_changes) -> d
 
 def test_committed_contract_has_the_fifteen_founder_rows():
     assert tuple(ROWS) == promise.ROW_IDS and len(ROWS) == 15
-    assert promise.NON_WAIVABLE == {"install", "journey-installed", "clients-through-waf", "live-regression",
-                                    "exploratory", "security-open-high"}
     removed = {"tenant-isolation-parity", "postgis-upgrade-recovery", "security-whitehat", "chaos",
                "operates-8-upgrade", "ai-operate", "ai-publish", "ai-build", "ai-migrate", "ai-injection"}
     assert not removed & set(ROWS)
@@ -213,8 +212,7 @@ def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
     assert result["status"] == "PASS" and result["retries"] == [{
         "workflow": "gate-rc2-aot-soak.yml", "failedRun": "https://github.com/run/1", "problem": "run conclusion failure",
         "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
-    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [],
-                                      "refusedWaivers": []})
+    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": []})
     assert "https://github.com/run/1" in report and FAULT in report
     assert "one full retry is allowed" in verdict("aot-soak", [lost_soak(1, 9)])["reason"]
     assert verdict("aot-soak", [lost_soak(3, 8), lost_soak(1, 9), soak(2, 10)])["status"] == "FAIL"
@@ -272,7 +270,7 @@ def test_a_run_that_never_began_is_listed_but_is_no_attempt():
     result = verdict("aot-soak", [idle, lost_soak(1, 8), soak(2, 10)])
     assert result["status"] == "PASS" and result["notCounted"] == listed
     assert "https://github.com/run/3 by someone, its inputs were refused" in promise.render_markdown(
-        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [], "refusedWaivers": []})
+        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": []})
     alone = verdict("aot-soak", [idle])
     assert alone["status"] == "FAIL" and alone["notCounted"] == listed
 
@@ -284,8 +282,57 @@ def test_a_failure_on_another_branch_is_listed():
     assert result["status"] == "PASS" and result["notCounted"][0]["reason"] == "it ran on feature, not trunk"
 
 
-def test_a_pass_older_than_the_window_does_not_count():
-    assert "outside the admission window" in verdict("aot-soak", [soak(1, 1)])["reason"]
+def aged(row_id: str, ended: dt.datetime) -> list[dict]:
+    """A passing run of each of the row's workflows, that ended at this moment."""
+    observed, started = (f"{ended - dt.timedelta(minutes=back):%Y-%m-%dT%H:%M:%SZ}" for back in (10, 60))
+    return [run(row_id, workflow, run_started_at=started, updated_at=f"{ended:%Y-%m-%dT%H:%M:%SZ}", head_sha=CANDIDATE.server_sha,
+                receipt=receipt(row_id, observedAt=observed)) for workflow in built_row(row_id)["producer"]["workflows"]]
+
+
+def aged_verdict(row_id: str, days: float, narrowed: dt.timedelta | None = None) -> dict:
+    row = built_row(row_id)
+    record = {found["path"].rsplit("/", 1)[1]: history(row_id, [found]) for found in aged(row_id, NOW - dt.timedelta(days=days))}
+    return promise.evaluate_row(row, record, dataclasses.replace(ADMISSION, narrowed=narrowed))
+
+
+DECLARED = {"install": 7, "journey-installed": 7, "clients-through-waf": 7, "runs-itself": 7, "live-regression": 7,
+            "exploratory": 7, "full-ci": "sourceCommit", "cite": "serverDigest", "aot-regression": "serverDigest",
+            "aot-soak": "serverDigest", "security-regression": "serverDigest", "agent-default-deny": "serverDigest",
+            "sdk-contract": 7, "supply": 2, "security-open-high": 2}
+
+
+def test_every_row_declares_how_long_its_evidence_counts():
+    assert {name: row["producer"].get("expiresAfterDays") or row["producer"]["boundTo"] for name, row in ROWS.items()} == DECLARED
+
+
+@pytest.mark.parametrize("row_id", [name for name in DECLARED if name != promise.SECURITY_SUMMARY_ROW])
+def test_evidence_expires_after_the_days_its_row_declares_and_bound_evidence_never_does(row_id):
+    if isinstance(DECLARED[row_id], str):
+        assert aged_verdict(row_id, 100)["status"] == "PASS"
+        assert aged_verdict(row_id, 100, dt.timedelta(days=1))["status"] == "PASS"
+        return
+    assert aged_verdict(row_id, DECLARED[row_id] - 0.1)["status"] == "PASS"
+    assert "older than the row allows" in aged_verdict(row_id, DECLARED[row_id] + 0.1)["reason"]
+    assert "older than the row allows" in aged_verdict(row_id, 1.1, dt.timedelta(days=1))["reason"]
+    assert "older than the row allows" in aged_verdict(row_id, DECLARED[row_id] + 0.1, dt.timedelta(days=30))["reason"]
+
+
+@pytest.mark.parametrize(("days", "status"), [(1.9, "PASS"), (2.1, "FAIL"), (-0.1, "FAIL")])
+def test_the_count_of_open_findings_expires_after_two_days_and_cannot_be_from_the_future(days, status):
+    supplied = receipt(promise.SECURITY_SUMMARY_ROW, observedAt=f"{NOW - dt.timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}")
+    [actor] = promise.SECURITY_SUMMARY_ACTORS
+    record = {promise.MANIFEST_INPUT: {"actor": actor, "receipt": supplied}}
+    assert promise.evaluate_row(ROWS[promise.SECURITY_SUMMARY_ROW], record, ADMISSION)["status"] == status
+
+
+@pytest.mark.parametrize("age", [{}, {"expiresAfterDays": 7, "boundTo": "serverDigest"}, {"expiresAfterDays": 0},
+                                 {"expiresAfterDays": True}, {"boundTo": "forever"}, {"boundTo": None}])
+def test_a_row_that_does_not_say_how_long_its_evidence_counts_is_refused(age):
+    contract = copy.deepcopy(promise.load_contract())
+    producer = contract["rows"][0]["producer"]
+    del producer["expiresAfterDays"]
+    producer.update(age)
+    assert any(problem.startswith("row install: ") for problem in promise.contract_problems(contract))
 
 
 def test_a_run_outside_trunk_or_the_window_fails():
@@ -295,7 +342,7 @@ def test_a_run_outside_trunk_or_the_window_fails():
     assert "trusted trunk run" in verdict("install", [fork])["reason"]
     old = run("install", workflow, run_started_at="2026-11-01T10:00:00Z", updated_at="2026-11-01T11:00:00Z",
               receipt=receipt("install", observedAt="2026-11-01T10:30:00Z"))
-    assert "outside the admission window" in verdict("install", [old])["reason"]
+    assert "older than the row allows" in verdict("install", [old])["reason"]
 
 
 def test_every_producer_of_a_multi_workflow_row_must_pass():
@@ -324,59 +371,37 @@ def test_security_summary_needs_a_trusted_actor_and_zero_findings():
     assert "not zero" in promise.evaluate_row(row, {promise.MANIFEST_INPUT: found}, ADMISSION)["reason"]
 
 
-def waiver(row_id: str, candidate: str = CANDIDATE.id) -> dict:
-    return {"row": row_id, "candidateId": candidate, "reason": "Ruled acceptable for this candidate.",
-            "ruledOn": "2026-12-10"}
+CONTRACT_SPOILERS = {
+    "a row can be waived": lambda contract: contract["rows"][0].update(waiver={"reason": "accepted"}),
+    "a row's producer is excused": lambda contract: contract["rows"][0]["producer"].update(excused=True),
+    "the contract carries rulings": lambda contract: contract.update(rulings=[]),
+}
 
 
-def report(waivers: list[dict]) -> dict:
-    admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7),
-                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers}, ())
-    return promise.evaluate(CONTRACT, {}, admission)
+@pytest.mark.parametrize("spoil", CONTRACT_SPOILERS.values(), ids=CONTRACT_SPOILERS.keys())
+def test_a_contract_with_a_field_nobody_defined_is_refused(spoil, tmp_path):
+    contract = copy.deepcopy(CONTRACT)
+    spoil(contract)
+    path = tmp_path / "promise.json"
+    path.write_text(json.dumps(contract))
+    with pytest.raises(ValueError, match="unknown fields"):
+        promise.load_contract(path)
 
 
-def test_the_committed_rulings_file_is_valid_and_empty():
-    doc = json.loads(promise.RULINGS.read_text())
-    assert promise.rulings_problems(doc) == [] and doc["waivers"] == []
+def test_a_passing_receipt_that_reports_a_problem_is_refused():
+    assert "reports ['a write was lost']" in verdict("aot-soak", problems=["a write was lost"])["reason"]
 
 
-def test_a_waiver_for_journey_installed_is_rejected():
-    assert any("journey-installed cannot be waived" in problem
-               for problem in promise.rulings_problems({"schema": promise.RULINGS_SCHEMA,
-                                                        "waivers": [waiver("journey-installed")]}))
-    result = report([waiver("journey-installed")])
-    row = next(row for row in result["rows"] if row["id"] == "journey-installed")
-    assert row["status"] == "FAIL" and result["refusedWaivers"] and not result["admissible"]
+def test_a_passing_row_is_dated_by_its_oldest_receipt():
+    row = built_row("supply")
+    observed = dict(zip(row["producer"]["workflows"], ("2026-12-10T10:20:00Z", "2026-12-10T10:10:00Z"), strict=True))
+    record = {workflow: history("supply", [run("supply", workflow, receipt=receipt("supply", observedAt=at))]) for workflow, at in observed.items()}
+    result = promise.evaluate_row(row, record, ADMISSION)
+    assert (result["status"], result["observedAt"]) == ("PASS", "2026-12-10T10:10:00Z")
 
 
-def test_a_waiver_for_another_candidate_is_ignored():
-    result = report([waiver("aot-soak", "sha256:" + "e" * 64)])
-    row = next(row for row in result["rows"] if row["id"] == "aot-soak")
-    assert row["status"] == "FAIL" and result["waivers"] == [] and result["refusedWaivers"] == []
-
-
-def test_a_valid_waiver_marks_one_row_waived_and_is_listed():
-    result = report([waiver("aot-soak")])
-    row = next(row for row in result["rows"] if row["id"] == "aot-soak")
-    assert row["status"] == "WAIVED" and result["waivers"] == [waiver("aot-soak")]
-    assert "aot-soak" not in result["red"]
-    assert "Waived `aot-soak`" in promise.render_markdown(result)
-
-
-@pytest.mark.parametrize("bad", [
-    {"row": "aot-soak", "candidateId": "latest", "reason": "x", "ruledOn": "2026-12-10"},
-    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": " ", "ruledOn": "2026-12-10"},
-    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "soon"},
-    {"row": "no-such-row", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "2026-12-10"},
-    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "2026-12-10", "extra": 1},
-])
-def test_malformed_waivers_are_rulings_problems(bad):
-    assert promise.rulings_problems({"schema": promise.RULINGS_SCHEMA, "waivers": [bad]})
-
-
-def test_a_row_and_candidate_may_be_waived_once():
-    doc = {"schema": promise.RULINGS_SCHEMA, "waivers": [waiver("aot-soak"), waiver("aot-soak")]}
-    assert "rulings: a row and candidate may be waived only once" in promise.rulings_problems(doc)
+def test_an_admission_is_blocked_unless_somebody_showed_that_the_testers_were_checked():
+    assert promise.Admission(CANDIDATE, NOW).blocking_limits == (promise.UNCHECKED_TESTERS,)
 
 
 def test_contract_rejects_a_missing_row_or_a_row_without_observed_identities():
@@ -444,7 +469,7 @@ def test_a_green_candidate_run_still_needs_a_valid_receipt_from_a_trusted_run(ch
 
 def test_full_ci_fails_when_the_history_or_the_commit_is_unknown():
     row = built_row("full-ci")
-    unknown = promise.Admission(promise.Candidate(CANDIDATE.id, CANDIDATE.identities, None), NOW, ADMISSION.window)
+    unknown = promise.Admission(promise.Candidate(CANDIDATE.id, CANDIDATE.identities, None), NOW)
     assert promise.evaluate_row(row, {"ci.yml": None}, ADMISSION)["status"] == "FAIL"
     assert promise.evaluate_row(row, {"ci.yml": [full_ci(head_sha=None)]}, unknown)["status"] == "FAIL"
 
@@ -467,15 +492,28 @@ def test_main_admits_nothing_without_receipts(tmp_path, monkeypatch):
                                     "platform_lock": CANDIDATE.id}
 
 
-def test_main_refuses_invalid_rulings(tmp_path, monkeypatch):
+def test_no_other_file_changes_a_failed_row(tmp_path, monkeypatch):
+    """The waiver file that an older checkout or a branch may still hold."""
+    (tmp_path / "certification").mkdir()
+    (tmp_path / "certification" / "rulings.v1.json").write_text(json.dumps({"schema": "honua.release-rulings/v1", "waivers": [
+        {"row": "aot-soak", "candidateId": CANDIDATE.id, "reason": "accepted", "ruledOn": "2026-12-10"}]}))
+    monkeypatch.setattr(promise, "ROOT", tmp_path)
+    report = promise.evaluate(CONTRACT, {}, ADMISSION)
+    assert "aot-soak" in report["red"] and not report["admissible"]
+    assert {row["status"] for row in report["rows"]} <= {"FAIL", promise.NOT_RUN}
+
+
+def test_a_dispatch_cannot_widen_the_window(tmp_path, monkeypatch):
     lock = tmp_path / "platform-lock.json"
     lock.write_bytes(LOCK_BYTES)
-    rulings = tmp_path / "rulings.json"
-    rulings.write_text(json.dumps({"schema": promise.RULINGS_SCHEMA, "waivers": [waiver("install")]}))
     monkeypatch.setenv("GH_TOKEN", "test-token")
-    code = gate.main(["--platform-lock-file", str(lock), "--rulings", str(rulings),
-                      "--out", str(tmp_path / "out.json")])
-    assert code == 2 and not (tmp_path / "out.json").exists()
+    narrowed = []
+    monkeypatch.setattr(gate, "fetch_promise_records", lambda contract, token, admission: narrowed.append(admission.narrowed) or {})
+    out = tmp_path / "out.json"
+    command = ["--platform-lock-file", str(lock), "--out", str(out), "--window-days"]
+    assert gate.main([*command, "8"]) == 2 and not out.exists()
+    assert gate.main([*command, "3"]) == 0 and out.exists()
+    assert gate.main(command[:-1]) == 0 and narrowed == [dt.timedelta(days=3), None]
 
 
 def test_main_requires_the_lock_file(tmp_path):

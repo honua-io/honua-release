@@ -12,6 +12,7 @@ from launch_stack_aws import DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVID
 from launch_stack_https import HttpsObservationError, observe_readiness_https
 from leftover_account_fake import LeftoverAccount
 from native_ecs_lifecycle import ReadinessWait
+import parameter_package_results as results
 import parameter_packages as pp
 import run_launch_stack_qualification as qual
 from test_cfn_template import hardened_template
@@ -389,3 +390,11 @@ def test_cleanup_subcommand_deletes_started_stack_without_fetching_package(tmp_p
         deps=pp.PackageDeps(adapter_factory=factory),
     )
     assert rc == 0 and aws.deleted == [resolved.stack_name]
+
+
+@pytest.mark.parametrize(('dates', 'observed'), [
+    (('2026-12-10T10:00:00Z', '2026-12-09T10:00:00Z'), '2026-12-09T10:00:00Z'), (('2026-12-10T10:00:00Z', None), None)])
+def test_the_case_is_dated_by_the_package_that_was_tested_first(dates, observed):
+    catalog = make_mini_packages()[:2]
+    docs = {package.name: {'observedAt': date} for package, date in zip(catalog, dates, strict=True)}
+    assert results._first_observed(results.MergeInput('success', 'success', {}, docs, catalog)) == observed

@@ -1,4 +1,4 @@
-"""Release promise checks in validate: the v2 contract and rulings, and
+"""Release promise checks in validate: the v2 contract, and
 producer liveness with an injectable run history."""
 import datetime as dt
 
@@ -46,7 +46,7 @@ def _promise_findings(history):
     return f.errors
 
 
-def test_committed_release_promise_and_rulings_are_valid_offline():
+def test_committed_release_promise_is_valid_offline():
     assert _promise_findings(None) == []
 
 

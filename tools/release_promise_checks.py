@@ -1,8 +1,7 @@
-"""Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract, rulings and producer liveness."""
+"""Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract and producer liveness."""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 from pathlib import Path
 
@@ -124,17 +123,14 @@ def unlisted_testers(contract: dict, root: Path = REPO_ROOT) -> list[str]:
 
 
 def check_release_promise(f, last_trunk_success=None, now: dt.datetime | None = None) -> None:
-    """The v2 contract and rulings are well formed, and every built row's producer exists and passed recently.
+    """The v2 contract is well formed, and every built row's producer exists and passed recently.
 
     Without `last_trunk_success` only local producer workflows are checked for existence."""
     try:
         contract = promise.load_contract()
-        rulings = json.loads(promise.RULINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         f.error(f"release promise: {exc}")
         return
-    for problem in promise.rulings_problems(rulings):
-        f.error(f"release promise: {problem}")
     for problem in unlisted_testers(contract):
         f.error(f"release promise: {problem}")
     moment = now or dt.datetime.now(dt.timezone.utc)

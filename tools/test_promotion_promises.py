@@ -57,6 +57,7 @@ class Promotion:
         monkeypatch.setenv('GH_TOKEN', 'test-token')
         monkeypatch.setattr(window, 'fetch_promise_records', self.records)
         monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: ())
+        monkeypatch.setattr(window.accepted_exceptions, 'blocking_limits', lambda *_: ())
         monkeypatch.setattr(window, '_completed_history', lambda *_: (self.history, True))
         monkeypatch.setattr(window, '_promise_receipt', lambda source, run_id, token: self.reports.get(run_id))
 
@@ -92,6 +93,12 @@ def test_nothing_is_promoted_until_the_list_of_testers_is_checked(bundle, monkey
     monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: (promise.UNCHECKED_TESTERS,))
     assert bundle.enforce() == 1 and bundle.red() == []
     assert promise.UNCHECKED_TESTERS in bundle.out.with_suffix('.md').read_text()
+
+
+def test_nothing_is_promoted_while_an_accepted_finding_is_hidden_and_the_error_says_so(bundle, monkeypatch, capsys):
+    monkeypatch.setattr(window.accepted_exceptions, 'blocking_limits', lambda *_: ('accepted-risk exceptions in use: 5',))
+    assert bundle.enforce() == 1 and bundle.red() == []
+    assert 'red: none; blocking limits: accepted-risk exceptions in use: 5' in capsys.readouterr().err
 
 
 def test_receipts_on_the_qualification_lock_admit_the_published_lock(bundle):
@@ -153,7 +160,7 @@ def test_a_later_re_run_of_an_earlier_dispatch_replaces_the_newer_dispatch(bundl
 
 
 def test_a_dispatch_before_the_window_counts_when_it_was_re_run_inside_it(bundle):
-    days = promise.load_contract()['windowDays'] + 1
+    days = window.evidence_age.longest_days(promise.load_contract()) + 1
     bundle.history = [gate_run(1, minutes=days * 24 * 60, run_started_at=ago(10), updated_at=ago(9))]
     assert bundle.enforce() == 0
     bundle.history = [gate_run(1, minutes=days * 24 * 60)]

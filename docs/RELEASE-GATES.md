@@ -60,6 +60,7 @@ commits are never looked at.
 - No full run on that commit is not proven.
 - `full-ci` also needs the run to have been dispatched with this candidate's ID, because only then does it write a
   receipt. `ci.yml` writes one only for a run on the head of trunk.
+- `commit-evidence` cases are dated by the start of their first job. They do not expire, because they test the exact commit.
 - Dispatch it with `full_ci=true`. A dispatch without it can call itself full and still skip jobs that the cases need.
 
 `commit-evidence` reads the jobs of those runs. The lock is what ties the commit to the candidate image.
@@ -134,10 +135,32 @@ composite actions or workflows of other repositories. After a rename, keep both 
 nothing about a candidate. **No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
 days and on the same release promise. The verdict shows this as a blocking limit.
 
+The same holds while an entry in `.trivyignore.yaml` or `.trivyignore`, or an ignore comment in a file of this repository,
+hides a finding from the security scan of the `supply` row
+(`tools/accepted_exceptions.py`). The verdict says how many exceptions are in use. It takes the largest number over all scans that name the
+candidate, so once the list is empty, write a new lock.
+
 Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
 re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.
 
 If GitHub refuses a read, the verdict is red and says which address could not be read.
+
+### How long evidence counts
+
+Each producer declares this in the contract, in exactly one of two fields. A contract in which a producer has neither, or
+both, is refused, and no verdict is green.
+
+| Field | Meaning | Who uses it |
+|---|---|---|
+| `"expiresAfterDays": 2` | Counts for two days | The rows `supply` and `security-open-high`: new vulnerabilities appear while the image stays the same |
+| `"expiresAfterDays": 7` | Counts for seven days | Live AWS cases, `sdk-contract`, `exploratory` and the agent and SDK evaluations |
+| `"boundTo": "serverDigest"` or `"sourceCommit"` | Does not expire, because it tested the exact image or commit | `cite`, `aot-regression`, `aot-soak`, `security-regression`, `agent-default-deny`, `other-conformance`, `full-ci` and all `commit-evidence` cases |
+
+Rows of the release promise declare it in `certification/release-promise.v2.json`, all other producers in
+`certification/release-gates.v1.json`. The age counts for the whole `supply` row, so its SBOM is made again with the scan.
+
+Evidence of either kind must have a date that is not in the future and not before the server's source commit. The
+`window_days` input can only shorten `expiresAfterDays`.
 
 ## Read the verdict
 
@@ -228,16 +251,19 @@ produces it. A `planned` producer says what is missing and is never counted, wha
      "schema": "honua.gate-case-results/v1",
      "producer": "live-failure-suite",
      "candidateLockSha256": "sha256:<the lock job's candidate_lock_sha256>",
-     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "", "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>"}]
+     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "",
+               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z"}]
    }
    ```
 
-   Report exactly the planned cases, each with the link of the workflow run that measured it. A producer that only
+   Report exactly the planned cases, each with the link of the workflow run that measured it. `observedAt` says when.
+   This holds for every producer: a result that is not dated, in the future, or from before the candidate's server source
+   commit was made is red. So is one that expired, see [How long evidence counts](#how-long-evidence-counts). So is a field not shown here or under the retry rule. A producer that only
    reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only
    passing status: a live failure case that ends in `expected_fail` has not kept the promise. The verdict does not open
    the link, so the producer answers for it. It must also check that the installed stack runs the locked server image
    and template before it names the lock.
-3. Set the producer's state to `built`, remove `missing`, and write a new lock. Dropping or moving a case also
+3. Declare [how long its evidence counts](#how-long-evidence-counts). Set the producer's state to `built`, remove `missing`, and write a new lock. Dropping or moving a case also
    means editing the case list in `tools/test_release_gates.py`, so nobody weakens a gate in passing.
 
 Each gate result and each case has a `receipt` field. It is null until gates sign receipts.
