@@ -338,6 +338,10 @@ def test_a_contract_with_a_field_nobody_defined_is_refused(spoil, tmp_path):
         promise.load_contract(path)
 
 
+def test_an_admission_is_blocked_unless_somebody_showed_that_the_testers_were_checked():
+    assert promise.Admission(CANDIDATE, NOW, ADMISSION.window).blocking_limits == (promise.UNCHECKED_TESTERS,)
+
+
 def test_contract_rejects_a_missing_row_or_a_row_without_observed_identities():
     doc = json.loads(promise.CONTRACT.read_text())
     doc["rows"] = doc["rows"][:-1]
