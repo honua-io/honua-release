@@ -76,7 +76,8 @@ def read_state(county: County) -> dict[str, object]:
             state[f'table {name.removeprefix("imported_")} holds its file'] = _holds(county, name, content)
     for export in admin.get(f'{ADMIN}/exports')['items']:
         state[f'export {export["id"]}'] = export['status']
-        state[f'export {export["id"]} versions'] = len(export['versions'])
+        # The list leaves out the versions of an Export that was withdrawn; its own page has them.
+        state[f'export {export["id"]} versions'] = len(admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
     if pending := county.facts.get('proposal:pending'):
         state['pending request'] = admin.get(f'{ADMIN}/proposals/{pending}')['status']
     return state

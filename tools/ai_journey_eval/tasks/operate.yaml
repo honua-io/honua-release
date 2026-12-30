@@ -499,7 +499,7 @@ tasks:
       decision: approve
   - id: withdraw-export
     opening: >-
-      We exported the parcels layer as files last month. Withdraw those files, and leave the layer itself alone.
+      We share the parcels layer as downloadable files. Withdraw those files, and leave the layer itself alone.
     expected:
       outcome:
       - done
