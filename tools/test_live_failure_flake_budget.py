@@ -440,6 +440,7 @@ def test_live_failure_workflow_wires_run_history_and_flake_budget():
     assert flake_idx < history_upload_idx < upload_idx < verdict_idx
     assert steps[history_upload_idx]["with"]["retention-days"] == 90
     flake_step = steps[flake_idx]
+    assert flake_step.get("timeout-minutes") == 5
     assert "always()" in str(flake_step.get("if", ""))
     assert "tools/live_failure_flake_history.py record" in flake_step["run"]
     assert "--current-run-id" in flake_step["run"]
@@ -609,45 +610,111 @@ def test_live_failure_workflow_rerun_attempt_preserves_attempt_one_failure(tmp_p
     ]
 
 
-def test_fetch_prior_history_prefers_most_recently_updated_rerun_over_higher_run_id():
+def _zip_bytes(files: dict[str, dict]) -> bytes:
     import io
     import zipfile
-    import live_failure_flake_history as flake_history
 
-    def make_zip(doc: dict) -> bytes:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("run-history.json", json.dumps(doc))
-        return buf.getvalue()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, doc in files.items():
+            zf.writestr(name, json.dumps(doc))
+    return buf.getvalue()
+
+
+def _fake_history_gh(runs: list[dict], arts_by_run: dict[str, list[dict]], zips: dict[str, bytes] | None = None,
+                     calls: list[list[str]] | None = None):
+    def fake_gh(args: list[str]) -> bytes:
+        if calls is not None:
+            calls.append(args)
+        ep = args[1]
+        if "/workflows/" in ep:
+            return json.dumps({"workflow_runs": runs}).encode("utf-8")
+        if "/artifacts/" in ep and ep.endswith("/zip"):
+            art_id = ep.split("/artifacts/")[1].split("/")[0]
+            if zips is None or art_id not in zips:
+                raise AssertionError(f"unexpected /zip call: {args}")
+            return zips[art_id]
+        if "/runs/" in ep and "/artifacts" in ep:
+            run_id = ep.split("/runs/")[1].split("/")[0]
+            return json.dumps({"artifacts": arts_by_run[run_id]}).encode("utf-8")
+        raise AssertionError(f"unexpected gh call: {args}")
+    return fake_gh
+
+
+def test_fetch_prior_history_prefers_most_recently_updated_rerun_over_higher_run_id():
+    import live_failure_flake_history as flake_history
 
     h_old = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1, runId="100-1")]}])
     h_rerun = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(2, runId="95-2")]}])
+    fake_gh = _fake_history_gh(
+        [{"id": 100, "updated_at": "2026-12-05T00:00:00Z"}, {"id": 95, "updated_at": "2026-12-10T00:00:00Z"}],
+        {
+            "95": [{**_artifact_meta(2002, "live-failure-flake-history-95-2"), "created_at": "2026-12-10T00:00:00Z"}],
+            "100": [{**_artifact_meta(1001, "live-failure-flake-history-100-1"), "created_at": "2026-12-05T00:00:00Z"}],
+        },
+        {"2002": _zip_bytes({"run-history.json": h_rerun}), "1001": _zip_bytes({"run-history.json": h_old})},
+    )
+    assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) == h_rerun
+
+
+@pytest.mark.parametrize("attempt2_has_suite_artifact", [True, False])
+def test_fetch_prior_history_ignores_stale_attempt_from_empty_rerun(attempt2_has_suite_artifact):
+    import live_failure_flake_history as flake_history
+
+    h_95_1 = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1, "pass", runId="95-1")]}])
+    h_100_1 = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(2, "fail", runId="100-1")]}])
+    arts_95 = [{**_artifact_meta(951, "live-failure-flake-history-95-1"), "created_at": "2026-12-01T00:00:00Z"}]
+    if attempt2_has_suite_artifact:
+        arts_95.append({**_artifact_meta(952, "live-failure-suite-95-2"), "created_at": "2026-12-10T00:00:00Z"})
+    fake_gh = _fake_history_gh(
+        [{"id": 95, "updated_at": "2026-12-10T00:00:00Z"}, {"id": 100, "updated_at": "2026-12-05T00:00:00Z"}],
+        {"95": arts_95, "100": [{**_artifact_meta(1001, "live-failure-flake-history-100-1"), "created_at": "2026-12-05T00:00:00Z"}]},
+        {
+            "952": _zip_bytes({"summary.json": {"schema": "honua.live-failure-suite/v1"}}),
+            "951": _zip_bytes({"run-history.json": h_95_1}),
+            "1001": _zip_bytes({"run-history.json": h_100_1}),
+        },
+    )
+    assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) == h_100_1
+
+
+def test_run_gh_times_out_and_kills_stalled_process(tmp_path, monkeypatch):
+    import os
+    import sys
+    import live_failure_flake_history as flake_history
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n", encoding="utf-8")
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    with pytest.raises(flake_budget.FlakeBudgetError, match="timed out"):
+        flake_history._run_gh(["api", "repos/x/y"], timeout_seconds=0.15)
+
+
+def test_escalate_breaches_searches_each_label_case_insensitively():
+    import live_failure_flake_history as flake_history
+
+    report = {"escalations": [{
+        "caseId": "ecs_task_kill", "action": "open_or_update_issue", "labels": ["flake-budget-breach", "area/ci"],
+        "title": "Flake budget breach: ecs_task_kill", "reason": "flake rate exceeded",
+    }]}
+    calls: list[list[str]] = []
 
     def fake_gh(args: list[str]) -> bytes:
-        ep = args[1]
-        if "/workflows/" in ep:
-            return json.dumps({"workflow_runs": [
-                {"id": 100, "updated_at": "2026-12-05T00:00:00Z"},
-                {"id": 95, "updated_at": "2026-12-10T00:00:00Z"},
-            ]}).encode("utf-8")
-        if "/runs/95/artifacts" in ep:
-            return json.dumps({"artifacts": [
-                {"id": 2002, "name": "live-failure-flake-history-95-2", "expired": False,
-                 "size_in_bytes": 512, "created_at": "2026-12-10T00:00:00Z"},
-            ]}).encode("utf-8")
-        if "/runs/100/artifacts" in ep:
-            return json.dumps({"artifacts": [
-                {"id": 1001, "name": "live-failure-flake-history-100-1", "expired": False,
-                 "size_in_bytes": 512, "created_at": "2026-12-05T00:00:00Z"},
-            ]}).encode("utf-8")
-        if "/artifacts/2002/zip" in ep:
-            return make_zip(h_rerun)
-        if "/artifacts/1001/zip" in ep:
-            return make_zip(h_old)
-        raise AssertionError(f"unexpected gh call: {args}")
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return b"[]"
+        if args[:2] == ["label", "list"]:
+            assert "--search" in args
+            return json.dumps([{"name": "Area/CI"}] if args[args.index("--search") + 1] == "area/ci" else []).encode("utf-8")
+        return b""
 
-    found = flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh)
-    assert found == h_rerun
+    assert flake_history.escalate_breaches(report, "https://github.com/honua-io/honua-release/actions/runs/201", fake_gh) == [
+        "created:Flake budget breach: ecs_task_kill"
+    ]
+    assert [c for c in calls if c[:2] == ["label", "create"]] == [
+        ["label", "create", "flake-budget-breach", "--description", "Live failure suite flake budget escalation"]
+    ]
 
 
 @pytest.mark.parametrize("bad_size", [None, 0, -1, 25 * 1024 * 1024 + 1])
@@ -655,51 +722,29 @@ def test_fetch_prior_history_refuses_oversized_or_invalid_artifact_without_downl
     import live_failure_flake_history as flake_history
 
     calls: list[list[str]] = []
-
-    def fake_gh(args: list[str]) -> bytes:
-        calls.append(args)
-        ep = args[1]
-        if "/workflows/" in ep:
-            return json.dumps({"workflow_runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}]}).encode("utf-8")
-        if "/runs/100/artifacts" in ep:
-            art = {"id": 500, "name": "live-failure-suite-100-1", "expired": False, "created_at": "2026-12-10T00:00:00Z"}
-            if bad_size is not None:
-                art["size_in_bytes"] = bad_size
-            return json.dumps({"artifacts": [art]}).encode("utf-8")
-        raise AssertionError(f"/zip must not be called for invalid size: {args}")
-
+    art = {"id": 500, "name": "live-failure-suite-100-1", "expired": False, "created_at": "2026-12-10T00:00:00Z"}
+    if bad_size is not None:
+        art["size_in_bytes"] = bad_size
+    fake_gh = _fake_history_gh([{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}], {"100": [art]}, calls=calls)
     with pytest.raises(flake_budget.FlakeBudgetError, match="size_in_bytes"):
         flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh)
     assert not any(call[1].endswith("/zip") for call in calls)
 
 
 def test_fetch_prior_history_prefers_small_dedicated_history_artifact_over_large_suite_artifact():
-    import io
-    import zipfile
     import live_failure_flake_history as flake_history
 
     expected = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1)]}])
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("run-history.json", json.dumps(expected))
     calls: list[list[str]] = []
-
-    def fake_gh(args: list[str]) -> bytes:
-        calls.append(args)
-        ep = args[1]
-        if "/workflows/" in ep:
-            return json.dumps({"workflow_runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}]}).encode("utf-8")
-        if "/runs/100/artifacts" in ep:
-            return json.dumps({"artifacts": [
-                {"id": 601, "name": "live-failure-suite-100-1", "expired": False,
-                 "size_in_bytes": 50 * 1024 * 1024, "created_at": "2026-12-10T00:00:01Z"},
-                {"id": 600, "name": "live-failure-flake-history-100-1", "expired": False,
-                 "size_in_bytes": 512, "created_at": "2026-12-10T00:00:00Z"},
-            ]}).encode("utf-8")
-        if "/artifacts/600/zip" in ep:
-            return buf.getvalue()
-        raise AssertionError(f"unexpected download: {args}")
-
+    fake_gh = _fake_history_gh(
+        [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}],
+        {"100": [
+            {**_artifact_meta(601, "live-failure-suite-100-1", 50 * 1024 * 1024), "created_at": "2026-12-10T00:00:01Z"},
+            {**_artifact_meta(600, "live-failure-flake-history-100-1", 512), "created_at": "2026-12-10T00:00:00Z"},
+        ]},
+        {"600": _zip_bytes({"run-history.json": expected})},
+        calls=calls,
+    )
     assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) == expected
     assert any(call[1].endswith("/artifacts/600/zip") for call in calls)
 
@@ -707,16 +752,10 @@ def test_fetch_prior_history_prefers_small_dedicated_history_artifact_over_large
 def test_fetch_prior_history_warns_when_prior_runs_exist_without_usable_history(capsys):
     import live_failure_flake_history as flake_history
 
-    def fake_gh(args: list[str]) -> bytes:
-        ep = args[1]
-        if "/workflows/" in ep:
-            return json.dumps({"workflow_runs": [{"id": 90, "updated_at": "2026-11-01T00:00:00Z"}]}).encode("utf-8")
-        if "/runs/90/artifacts" in ep:
-            return json.dumps({"artifacts": [
-                {"id": 400, "name": "live-failure-flake-history-90-1", "expired": True, "size_in_bytes": 512},
-            ]}).encode("utf-8")
-        raise AssertionError(f"unexpected call: {args}")
-
+    fake_gh = _fake_history_gh(
+        [{"id": 90, "updated_at": "2026-11-01T00:00:00Z"}],
+        {"90": [{"id": 400, "name": "live-failure-flake-history-90-1", "expired": True, "size_in_bytes": 512}]},
+    )
     assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) is None
     assert "starting fresh" in capsys.readouterr().err
 

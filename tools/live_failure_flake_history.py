@@ -2,19 +2,11 @@
 """Persist live failure-suite run history and escalate flake-budget breaches."""
 from __future__ import annotations
 
-import argparse
+import argparse, datetime as dt, hashlib, io, json, math, os, selectors, subprocess, sys, time, zipfile
 from dataclasses import asdict, dataclass
-import datetime as dt
 from enum import Enum
-import hashlib
-import io
-import json
-import math
 from pathlib import Path
-import subprocess
-import sys
 from typing import Any, Callable
-import zipfile
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +24,7 @@ MIN_RETAINED_RUNS = 50
 WORKFLOW_FILENAME = "live-failure-suite.yml"
 HISTORY_ARTIFACT_PREFIX = "live-failure-flake-history-"
 SUITE_ARTIFACT_PREFIX = "live-failure-suite-"
+GH_TIMEOUT_SECONDS = 60.0
 
 GhRunner = Callable[[list[str]], bytes]
 
@@ -42,13 +35,11 @@ class RecordOptions:
     recorded_at: str
     config: FlakeBudgetConfig
 
-
 @dataclass(frozen=True)
 class HistoryQuery:
     repo: str
     current_run_id: str = ""
     current_attempt: int = 1
-
 
 @dataclass(frozen=True)
 class _GhContext:
@@ -83,18 +74,14 @@ def _data_loss_from_assertions(assertions: Any) -> bool | None:
             continue
         if item.get("executed") is not True:
             return None
-        if item.get("passed") is True:
-            return False
         detail = str(item.get("detail") or "").lower()
-        return True if ("data loss" in detail or "checksum mismatch" in detail) else None
+        return False if item.get("passed") is True else (True if ("data loss" in detail or "checksum mismatch" in detail) else None)
     return None
 
 
 def _recovery_seconds(case: dict[str, Any]) -> float | None:
     value = case.get("recoverySeconds")
-    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
-        return float(value)
-    return None
+    return float(value) if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
 def _build_case_run(case: Any, idx: int, options: RecordOptions) -> tuple[str, str, dict[str, Any]]:
@@ -106,24 +93,19 @@ def _build_case_run(case: Any, idx: int, options: RecordOptions) -> tuple[str, s
         "runId": options.run_id, "recordedAt": options.recorded_at,
         "verdict": _verdict_from_status(status), "definitionSha256": definition_sha,
     }
-    recovery = _recovery_seconds(row)
-    if recovery is not None:
+    if (recovery := _recovery_seconds(row)) is not None:
         run_entry["recoverySeconds"] = recovery
-    data_loss = _data_loss_from_assertions(row.get("assertions"))
-    if data_loss is not None:
+    if (data_loss := _data_loss_from_assertions(row.get("assertions"))) is not None:
         run_entry["dataLossDetected"] = data_loss
     return case_id, definition_sha, run_entry
 
 
 def summary_to_case_runs(summary: Any, options: RecordOptions) -> dict[str, tuple[str, dict[str, Any]]]:
     raw = require_mapping(summary, "summary", FlakeBudgetError)
-    if raw.get("schema") != SUITE_SUMMARY_SCHEMA:
-        raise FlakeBudgetError(f"summary.schema: expected {SUITE_SUMMARY_SCHEMA}")
-    raw_cases = raw.get("cases")
-    if not isinstance(raw_cases, list) or not raw_cases:
-        raise FlakeBudgetError("summary.cases: expected nonempty list")
+    if raw.get("schema") != SUITE_SUMMARY_SCHEMA or not isinstance(raw.get("cases"), list) or not raw["cases"]:
+        raise FlakeBudgetError(f"summary: expected schema {SUITE_SUMMARY_SCHEMA} with nonempty cases list")
     entries: dict[str, tuple[str, dict[str, Any]]] = {}
-    for idx, case in enumerate(raw_cases):
+    for idx, case in enumerate(raw["cases"]):
         case_id, definition_sha, run_entry = _build_case_run(case, idx, options)
         if case_id in entries:
             raise FlakeBudgetError(f"summary.cases[{idx}].caseId: duplicate case {case_id}")
@@ -135,13 +117,10 @@ def _index_prior_cases(prior_history: Any) -> dict[str, dict[str, Any]]:
     if prior_history is None:
         return {}
     raw = require_mapping(prior_history, "prior_history", FlakeBudgetError)
-    if raw.get("schema") != HISTORY_SCHEMA:
-        raise FlakeBudgetError(f"prior_history.schema: expected {HISTORY_SCHEMA}")
-    raw_cases = raw.get("cases")
-    if not isinstance(raw_cases, list):
-        raise FlakeBudgetError("prior_history.cases: expected list")
+    if raw.get("schema") != HISTORY_SCHEMA or not isinstance(raw.get("cases"), list):
+        raise FlakeBudgetError(f"prior_history: expected schema {HISTORY_SCHEMA} with cases list")
     indexed: dict[str, dict[str, Any]] = {}
-    for idx, item in enumerate(raw_cases):
+    for idx, item in enumerate(raw["cases"]):
         entry = require_mapping(item, f"prior_history.cases[{idx}]", FlakeBudgetError)
         case_id = require_nonempty_str(entry.get("caseId"), f"prior_history.cases[{idx}].caseId", FlakeBudgetError)
         if case_id in indexed:
@@ -157,21 +136,18 @@ def _index_prior_cases(prior_history: Any) -> dict[str, dict[str, Any]]:
 
 
 def _finalize_case(entry: dict[str, Any], idx: int, config: FlakeBudgetConfig) -> dict[str, Any]:
-    path = f"history.cases[{idx}]"
-    current_sha, prior_gating = entry["currentDefinitionSha256"], entry.get("admittedGating", False)
+    path, current_sha, prior_gating = f"history.cases[{idx}]", entry["currentDefinitionSha256"], entry.get("admittedGating", False)
     if type(prior_gating) is not bool:
         raise FlakeBudgetError(f"{path}.admittedGating: expected boolean")
-    parsed_runs = parse_case_runs(entry["runs"], path)
-    admitted_sha = entry.get("admittedDefinitionSha256")
+    parsed_runs, admitted_sha = parse_case_runs(entry["runs"], path), entry.get("admittedDefinitionSha256")
     prior_matches = prior_gating and (
         admitted_sha == current_sha if isinstance(admitted_sha, str) and admitted_sha.strip()
         else all(run.definition_sha256 == current_sha for run in parsed_runs)
     )
     admitted = prior_matches or max_consecutive_greens(parsed_runs, current_sha, config) >= config.entry_consecutive_greens
-    keep = max(config.rolling_window_runs, MIN_RETAINED_RUNS)
     finalized: dict[str, Any] = {
         "caseId": entry["caseId"], "currentDefinitionSha256": current_sha,
-        "admittedGating": admitted, "runs": entry["runs"][-keep:],
+        "admittedGating": admitted, "runs": entry["runs"][-max(config.rolling_window_runs, MIN_RETAINED_RUNS):],
     }
     if admitted:
         finalized["admittedDefinitionSha256"] = current_sha
@@ -189,19 +165,55 @@ def append_run_history(prior_history: Any, summary: Any, options: RecordOptions)
     return {"schema": HISTORY_SCHEMA, "cases": [_finalize_case(e, i, options.config) for i, e in enumerate(cases_by_id.values())]}
 
 
-def _run_gh(args: list[str]) -> bytes:
+def _read_pipe_chunk(sel: selectors.BaseSelector, key: selectors.SelectorKey) -> bool:
+    buf, limit, abort = key.data
+    chunk = os.read(key.fd, 65536)
+    if not chunk:
+        sel.unregister(key.fileobj)
+        return False
+    if len(buf) < limit:
+        buf.extend(chunk[:limit - len(buf)])
+    return abort and len(buf) > MAX_HISTORY_ZIP_BYTES
+
+
+def _drain_selector(sel: selectors.BaseSelector, deadline: float) -> bool:
+    while sel.get_map():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        if any(_read_pipe_chunk(sel, key) for key, _ in sel.select(remaining)):
+            return False
+    return False
+
+
+def _abort_gh(proc: subprocess.Popen[bytes], message: str) -> None:
+    proc.kill()
+    proc.wait()
+    raise FlakeBudgetError(message) from None
+
+
+def _run_gh(args: list[str], timeout_seconds: float = GH_TIMEOUT_SECONDS) -> bytes:
     proc = subprocess.Popen(["gh", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None and proc.stderr is not None
-    out = proc.stdout.read(MAX_HISTORY_ZIP_BYTES + 1)
-    if len(out) > MAX_HISTORY_ZIP_BYTES:
-        proc.kill()
-        proc.wait()
-        raise FlakeBudgetError(f"gh {' '.join(args[:2])} output exceeds size limit")
-    err = proc.stderr.read(65536)
-    if proc.wait() != 0:
-        detail = err.decode("utf-8", errors="replace").strip()
-        raise FlakeBudgetError(f"gh {' '.join(args[:2])} failed: {detail or proc.returncode}")
-    return out
+    label, out, err, deadline = " ".join(args[:2]), bytearray(), bytearray(), time.monotonic() + timeout_seconds
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ, (out, MAX_HISTORY_ZIP_BYTES + 1, True))
+            sel.register(proc.stderr, selectors.EVENT_READ, (err, 65536, False))
+            timed_out = _drain_selector(sel, deadline)
+        if timed_out:
+            _abort_gh(proc, f"gh {label} timed out after {timeout_seconds:g}s")
+        if len(out) > MAX_HISTORY_ZIP_BYTES:
+            _abort_gh(proc, f"gh {label} output exceeds size limit")
+        rc = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        _abort_gh(proc, f"gh {label} timed out after {timeout_seconds:g}s")
+    finally:
+        proc.stdout.close()
+        proc.stderr.close()
+    if rc != 0:
+        raise FlakeBudgetError(f"gh {label} failed: {err.decode('utf-8', errors='replace').strip() or rc}")
+    return bytes(out)
 
 
 def _read_history_member(archive: zipfile.ZipFile) -> dict[str, Any] | None:
@@ -242,10 +254,9 @@ def _run_artifacts(ctx: _GhContext, run_id: str, max_attempt: int | None = None)
         parsed = None if item.get("expired") else _artifact_attempt(str(item.get("name", "")), run_id)
         if parsed is None or (max_attempt is not None and parsed[0] >= max_attempt):
             continue
-        attempt, dedicated = parsed
-        rank = (dedicated, int(item.get("id") or 0))
-        if attempt not in by_attempt or rank > by_attempt[attempt][:2]:
-            by_attempt[attempt] = (dedicated, rank[1], item)
+        rank = (parsed[1], int(item.get("id") or 0))
+        if parsed[0] not in by_attempt or rank > by_attempt[parsed[0]][:2]:
+            by_attempt[parsed[0]] = (rank[0], rank[1], item)
     return [by_attempt[att][2] for att in sorted(by_attempt, reverse=True)]
 
 
@@ -256,15 +267,11 @@ def _load_artifact_history(ctx: _GhContext, artifact: dict[str, Any]) -> dict[st
     return _extract_history_from_zip(ctx.gh_call(["api", f"repos/{ctx.repo}/actions/artifacts/{artifact['id']}/zip"]))
 
 
-def _try_artifacts(ctx: _GhContext, artifacts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    return next((h for art in artifacts if (h := _load_artifact_history(ctx, art)) is not None), None)
-
-
-def _pop_newer_history(ctx: _GhContext, own: list[dict[str, Any]], cutoff: tuple[str, int]) -> dict[str, Any] | None:
-    while own and _artifact_recency(own[0]) >= cutoff:
-        if (history := _load_artifact_history(ctx, own.pop(0))) is not None:
-            return history
-    return None
+def _next_candidate_beats_run(candidates: list[dict[str, Any]], next_run: dict[str, Any] | None) -> bool:
+    if not candidates:
+        return False
+    run_updated = "" if next_run is None else str(next_run.get("updated_at") or "")
+    return next_run is None or (bool(run_updated) and _artifact_recency(candidates[0])[0] > run_updated)
 
 
 def _completed_runs(query: HistoryQuery, gh_call: GhRunner) -> list[dict[str, Any]]:
@@ -280,32 +287,29 @@ def _completed_runs(query: HistoryQuery, gh_call: GhRunner) -> list[dict[str, An
 
 def fetch_prior_history(query: HistoryQuery, gh_call: GhRunner = _run_gh) -> dict[str, Any] | None:
     ctx, runs = _GhContext(query.repo, gh_call), _completed_runs(query, gh_call)
-    own = _run_artifacts(ctx, query.current_run_id, query.current_attempt) if query.current_run_id and query.current_attempt > 1 else []
-    for run in runs:
-        run_id, run_updated = str(run["id"]), str(run.get("updated_at") or "")
-        if run_updated and (history := _pop_newer_history(ctx, own, (run_updated, 0))) is not None:
+    candidates = _run_artifacts(ctx, query.current_run_id, query.current_attempt) if query.current_run_id and query.current_attempt > 1 else []
+    candidates.sort(key=_artifact_recency, reverse=True)
+    run_idx = 0
+    while candidates or run_idx < len(runs):
+        next_run = runs[run_idx] if run_idx < len(runs) else None
+        if not _next_candidate_beats_run(candidates, next_run):
+            candidates.extend(_run_artifacts(ctx, str(runs[run_idx]["id"])))
+            candidates.sort(key=_artifact_recency, reverse=True)
+            run_idx += 1
+            continue
+        art = candidates.pop(0)
+        if (history := _load_artifact_history(ctx, art)) is not None:
             return history
-        candidates = _run_artifacts(ctx, run_id)
-        if candidates and (history := _pop_newer_history(ctx, own, _artifact_recency(candidates[0]))) is not None:
-            return history
-        if (history := _try_artifacts(ctx, candidates)) is not None:
-            return history
-        if candidates:
-            print(f"::warning::Prior live-failure-suite run {run_id} had no {HISTORY_FILENAME}; skipping it", file=sys.stderr)
-    if (history := _try_artifacts(ctx, own)) is not None:
-        return history
+        print(f"::warning::Prior artifact {art.get('name')} had no {HISTORY_FILENAME}; skipping it", file=sys.stderr)
     if runs or query.current_attempt > 1:
         print(f"::warning::Prior live-failure-suite runs exist on trunk, but none retained a usable {HISTORY_FILENAME}; starting fresh", file=sys.stderr)
     return None
 
 
 def _issue_body(escalation: dict[str, Any], run_url: str) -> str:
-    return (
-        f"Live failure-suite case `{escalation['caseId']}` breached the configured flake budget.\n\n"
-        f"- Reason: {escalation['reason']}\n"
-        f"- Workflow run: {run_url}\n"
-        "- Contract: `contracts/live-failure-flake-budget.json`\n"
-    )
+    return (f"Live failure-suite case `{escalation['caseId']}` breached the configured flake budget.\n\n"
+            f"- Reason: {escalation['reason']}\n- Workflow run: {run_url}\n"
+            "- Contract: `contracts/live-failure-flake-budget.json`\n")
 
 
 def _find_open_issue(title: str, gh_call: GhRunner) -> int | None:
@@ -314,11 +318,9 @@ def _find_open_issue(title: str, gh_call: GhRunner) -> int | None:
 
 
 def _ensure_missing_labels(labels: list[str], gh_call: GhRunner) -> None:
-    if not labels:
-        return
-    existing = {str(item.get("name", "")) for item in json.loads(gh_call(["label", "list", "--limit", "100", "--json", "name"]).decode("utf-8"))}
     for label in labels:
-        if label not in existing:
+        raw = gh_call(["label", "list", "--search", label, "--limit", "100", "--json", "name"]).decode("utf-8")
+        if not any(str(item.get("name", "")).lower() == label.lower() for item in json.loads(raw)):
             gh_call(["label", "create", label, "--description", "Live failure suite flake budget escalation"])
 
 
@@ -332,10 +334,7 @@ def _escalate_one(esc: dict[str, Any], run_url: str, gh_call: GhRunner) -> str:
         return f"commented:#{existing}"
     labels = [str(label) for label in esc.get("labels") or []]
     _ensure_missing_labels(labels, gh_call)
-    create_args = ["issue", "create", "--title", title, "--body", body]
-    for label in labels:
-        create_args.extend(["--label", label])
-    gh_call(create_args)
+    gh_call(["issue", "create", "--title", title, "--body", body, *(a for label in labels for a in ("--label", label))])
     return f"created:{title}"
 
 
@@ -347,18 +346,13 @@ def escalate_breaches(report: Any, run_url: str, gh_call: GhRunner = _run_gh) ->
             for idx, item in enumerate(escalations)]
 
 
-def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _cmd_record(args: argparse.Namespace) -> int:
     config = load_config(json.loads(args.config.read_text(encoding="utf-8")))
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
-    if args.prior_history is not None:
-        prior = json.loads(args.prior_history.read_text(encoding="utf-8"))
-    else:
-        prior = fetch_prior_history(HistoryQuery(args.fetch_github_repo, args.current_run_id or "", args.current_attempt)) if args.fetch_github_repo else None
-    options = RecordOptions(run_id=args.run_id, recorded_at=args.recorded_at or _utc_now(), config=config)
+    prior = (json.loads(args.prior_history.read_text(encoding="utf-8")) if args.prior_history is not None
+             else fetch_prior_history(HistoryQuery(args.fetch_github_repo, args.current_run_id or "", args.current_attempt)) if args.fetch_github_repo else None)
+    recorded_at = args.recorded_at or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    options = RecordOptions(run_id=args.run_id, recorded_at=recorded_at, config=config)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(append_run_history(prior, summary, options), indent=2) + "\n", encoding="utf-8")
     return 0

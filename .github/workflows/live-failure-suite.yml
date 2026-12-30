@@ -299,6 +299,7 @@ jobs:
       - name: Record run history and evaluate flake budget
         id: flake_budget
         if: always() && steps.execute.outcome != 'skipped'
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
