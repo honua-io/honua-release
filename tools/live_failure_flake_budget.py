@@ -107,7 +107,7 @@ def load_config(data: Any) -> FlakeBudgetConfig:
     )
 
 
-def _parse_case_runs(raw_runs: Any, case_path: str) -> list[CaseRun]:
+def parse_case_runs(raw_runs: Any, case_path: str) -> list[CaseRun]:
     if not isinstance(raw_runs, list) or not raw_runs:
         raise FlakeBudgetError(f"{case_path}.runs: expected nonempty list")
     parsed: list[CaseRun] = []
@@ -166,7 +166,7 @@ def _count_consecutive_greens(runs: list[CaseRun], current_sha: str, config: Fla
     return streak, blockers
 
 
-def _max_consecutive_greens(runs: list[CaseRun], current_sha: str, config: FlakeBudgetConfig) -> int:
+def max_consecutive_greens(runs: list[CaseRun], current_sha: str, config: FlakeBudgetConfig) -> int:
     best = current = 0
     for run in runs:
         if run.definition_sha256 != current_sha or _run_satisfies_entry_checks(run, config):
@@ -214,7 +214,7 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
     case_id = _require_str(case.get("caseId"), f"{path}.caseId")
     current_sha = _require_str(case.get("currentDefinitionSha256"), f"{path}.currentDefinitionSha256")
     prior_gating = _require_bool(case.get("admittedGating", False), f"{path}.admittedGating")
-    runs = _parse_case_runs(case.get("runs"), path)
+    runs = parse_case_runs(case.get("runs"), path)
     matching_runs = [run for run in runs if run.definition_sha256 == current_sha]
     window = matching_runs[-config.rolling_window_runs:]
     passes = sum(1 for run in window if not _run_satisfies_entry_checks(run, config))
@@ -222,7 +222,7 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
     pass_rate = passes / len(window) if window else 0.0
     flake_rate = failures / len(window) if window else 0.0
     streak, blockers = _count_consecutive_greens(runs, current_sha, config)
-    ever_admitted = _max_consecutive_greens(runs, current_sha, config) >= config.entry_consecutive_greens
+    ever_admitted = max_consecutive_greens(runs, current_sha, config) >= config.entry_consecutive_greens
     admitted_sha = case.get("admittedDefinitionSha256")
     prior_matches_current = prior_gating and (
         admitted_sha == current_sha

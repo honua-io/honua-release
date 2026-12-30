@@ -113,7 +113,7 @@ class PythonTileDriverTests(unittest.TestCase):
         # Only import placeholders: the SDK client boundary below records the calls. These
         # controls do not substitute for the installed-wheel/candidate pixel proof.
         modules = {name: mock.Mock() for name in
-                   ("honua_admin", "honua_admin._models", "honua_sdk", "honua_sdk.auth")}
+                   ("honua_admin", "honua_admin._models", "honua_admin.raw", "honua_sdk", "honua_sdk.auth")}
         env = {"SDKREG_API_KEY": "test-key", "SDKREG_BEARER": "test-bearer", "SDKREG_DB_PASSWORD": "test-db"}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env):
             path = Path(tmp) / "plan.json"

@@ -284,6 +284,28 @@ def artifact_digest(client, job_id, artifact, maximum):
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
+def _get_until_deadline(client, path, budget):
+    deadline, sleep, clock = budget
+    while True:
+        try:
+            return client.request("GET", path)
+        except ServerRefusal:
+            raise
+        except DeploymentError as exc:
+            if clock() >= deadline:
+                raise DeploymentError(f"Smoke deadline exceeded; job may still be running and requires inspection (last error: {exc})")
+        sleep(2)
+
+
+def _job_completed(job, job_id):
+    if job.get("jobId") != job_id:
+        raise DeploymentError("Polled job identity changed")
+    status = str(job.get("status", "")).lower()
+    if status in {"failed", "cancelled", "canceled", "dismissed"}:
+        raise DeploymentError("Smoke job terminated without success; inspect authorized job diagnostics")
+    return status in {"completed", "succeeded", "successful"}
+
+
 def smoke(client, lock, binding, fixture, key, *, timeout=600, sleep=time.sleep, clock=time.monotonic,
           read_artifact=artifact_digest, record_job=None):
     process = lock["process"]["name"]
@@ -294,28 +316,19 @@ def smoke(client, lock, binding, fixture, key, *, timeout=600, sleep=time.sleep,
         raise DeploymentError("Submission did not return a valid job identity")
     if record_job is not None:
         record_job(job_id)
-    path = "/api/v1/admin/jobs/" + job_id
-    deadline = clock() + timeout
-    while True:
-        job = client.request("GET", path)
-        if job.get("jobId") != job_id:
-            raise DeploymentError("Polled job identity changed")
-        status = str(job.get("status", "")).lower()
-        if status in {"completed", "succeeded", "successful"}:
-            break
-        if status in {"failed", "cancelled", "canceled", "dismissed"}:
-            raise DeploymentError("Smoke job terminated without success; inspect authorized job diagnostics")
-        if clock() >= deadline:
+    path, budget = "/api/v1/admin/jobs/" + job_id, (clock() + timeout, sleep, clock)
+    while not _job_completed(_get_until_deadline(client, path, budget), job_id):
+        if clock() >= budget[0]:
             raise DeploymentError("Smoke deadline exceeded; job may still be running and requires inspection")
         sleep(2)
-    diagnostics = client.request("GET", path + "/diagnostics")
+    diagnostics = _get_until_deadline(client, path + "/diagnostics", budget)
     release = diagnostics.get("release", {})
     if (diagnostics.get("jobId") != job_id or release.get("lockDigest") != gate.digest(lock)
             or release.get("sourceRef") != lock["source"]["sha"]
             or release.get("processRelease") != process
             or str(release.get("bindingVersion")) != str(binding["bindingVersion"])):
         raise DeploymentError("Smoke job did not execute the activated release/source/version")
-    page = client.request("GET", path + "/artifacts?limit=100")
+    page = _get_until_deadline(client, path + "/artifacts?limit=100", budget)
     if page.get("jobId") != job_id or page.get("nextCursor"):
         raise DeploymentError("Smoke artifact list is incomplete or belongs to another job")
     checked = []
