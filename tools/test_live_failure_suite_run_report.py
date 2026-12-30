@@ -17,9 +17,10 @@ from tools.live_failure_fakes import ACCOUNT, INSTALL_RESOURCES
 from tools.live_failure_lab import HA, Lab, lab, red, refuse, refuse_the_log, small_import  # noqa: F401
 from tools.live_failure_suite import cli
 from tools.live_failure_suite.assertions import observation_from_dict
+from tools.live_failure_suite.cases import get_case
 from tools.live_failure_suite.cause_evidence import LOG_ACCESS
-from tools.live_failure_suite.evaluator import render_summary_markdown
-from tools.live_failure_suite.models import OutcomeStatus
+from tools.live_failure_suite.evaluator import evaluate_case, render_summary_markdown
+from tools.live_failure_suite.models import CaseObservation, OutcomeStatus
 from tools.live_failure_suite.suite_runner import SuiteRun
 
 
@@ -40,6 +41,20 @@ def refuse_the_new_password(subject: Lab) -> None:
 
 PASSWORD_REFUSED = ("AWS refused the suite's own role secretsmanager:PutSecretValue "
                     "on secret:ApplicationDatabaseCredenti-*")
+
+
+def test_each_case_says_when_it_was_observed_in_the_form_a_release_gate_reads():
+    subject = lab()
+    started = subject.world.time.clock().moment().utc
+    killed, upgraded = subject.run("ecs_task_kill", "upgrade_good_config").to_dict()["cases"]
+    for case in (killed, upgraded):
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", case["observedAt"])
+    assert started[:19] < killed["observedAt"][:19] < upgraded["observedAt"][:19] <= subject.world.time.clock().moment().utc[:19]
+
+
+def test_a_case_that_never_ran_has_no_time():
+    never_ran = CaseObservation("ecs_task_kill", executed=False)
+    assert evaluate_case(get_case("ecs_task_kill"), never_ran).to_dict()["observedAt"] is None
 
 
 def test_a_call_refused_after_the_fault_was_marked_and_before_it_was_injected_is_a_rig_fault():
