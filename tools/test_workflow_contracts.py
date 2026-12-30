@@ -1422,3 +1422,12 @@ def test_local_workflow_callers_only_pass_declared_inputs():
         required = {name for name, spec in declared.items() if isinstance(spec, dict) and spec.get("required")}
         missing = sorted(required - set(passed))
         assert not missing, f"{caller}:{job_id} omits required inputs for {callee_name}: {missing}"
+
+
+def test_bom_verification_pins_exact_promote_trunk_identity():
+    for rel_path in ("bom/README.md", ".github/workflows/promote.yml"):
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, rel_path
+        assert "promote.yml@.*" not in text, rel_path
+        assert "--certificate-identity" in text, rel_path
+        assert "promote.yml@refs/heads/trunk" in text, rel_path

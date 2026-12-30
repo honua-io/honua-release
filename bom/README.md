@@ -20,7 +20,7 @@ transparency-log material). Verify it with:
 ```bash
 cosign verify-blob bom.cdx.json \
   --bundle bom.cdx.json.bundle \
-  --certificate-identity-regexp 'https://github.com/honua-io/honua-release/.github/workflows/promote.yml@.*' \
+  --certificate-identity 'https://github.com/honua-io/honua-release/.github/workflows/promote.yml@refs/heads/trunk' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
