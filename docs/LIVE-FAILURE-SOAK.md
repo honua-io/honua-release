@@ -40,10 +40,10 @@ python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 
 
 ## Why it cannot reach another install
 
-Every injection checks all of these against AWS:
+The run reads the stack from AWS and refuses to start unless all of these hold:
 
-- the stack's name is `honua-gate-` and the number of this workflow run;
+- the stack's name is `honua-gate-` and a number;
 - the stack carries every tag that marks a disposable chaos target, and the `HonuaGateAttempt` tag of this very run;
-- its template has the `QualificationFault` parameter, which only the qualification package adds.
+- the install's template has the `QualificationFault` parameter, which only the qualification package adds.
 
-The role that injects faults can be assumed only by this workflow on trunk, and may change only such stacks.
+The name and the chaos tags are checked again before every injection. The role that injects faults can be assumed only by this workflow on trunk, and may change only such stacks.
