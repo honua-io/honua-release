@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -65,8 +66,7 @@ class Endpoint:
 class McpGateway:
     """Serves each named workflow view at its own unguessable local URL.
 
-    The agent never holds the server's key or address, so MCP is its only way in, and it can call only the tools
-    those views list.
+    The agent never holds the server's key, and through MCP it can call only the tools those views list.
     """
 
     def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path) -> None:
@@ -130,18 +130,19 @@ class McpGateway:
 
     def forward(self, name: str, headers: Mapping[str, str], body: bytes) -> tuple[int, dict[str, str], bytes]:
         message = json.loads(body)
+        received_at = datetime.now(timezone.utc).isoformat()
         method = message.get('method')
         params = message.get('params') or {}
         tool = params.get('name') if method == 'tools/call' else None
         if tool is not None and tool not in self.allowed:
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
                        'error': {'code': REFUSED_CODE, 'message': f'Unknown tool: {tool}'}}
-            self._keep(name, message, [refusal])
+            self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         if method == 'resources/read' and _is_blocked_uri(params.get('uri')):
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
                        'error': {'code': REFUSED_CODE, 'message': 'Resource not available'}}
-            self._keep(name, message, [refusal])
+            self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
             'X-API-Key': self.upstream.api_key, 'User-Agent': USER_AGENT,
@@ -154,7 +155,7 @@ class McpGateway:
         messages = response_messages(content_type, answer) if answer else []
         if method == 'resources/list' and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
-        self._keep(name, message, messages)
+        self._keep(name, message, messages, received_at)
         kept = {header: received[header] for header in FORWARDED_RESPONSE_HEADERS if received.get(header)}
         return status, kept, answer
 
@@ -165,7 +166,7 @@ class McpGateway:
         except HTTPError as refused:
             return refused.code, refused.headers, refused.read()
 
-    def _keep(self, name: str, request: dict, responses: list[dict]) -> None:
+    def _keep(self, name: str, request: dict, responses: list[dict], received_at: str) -> None:
         with self._lock:
             if request.get('method') == 'tools/list':
                 self.listed.add(name)
@@ -173,8 +174,8 @@ class McpGateway:
                                  for tool in response.get('result', {}).get('tools', ())}
             if request.get('method') not in ('tools/call', 'resources/read'):
                 return
-            call = {'view': name, 'method': request['method'], 'params': request.get('params', {}),
-                    'responses': responses}
+            call = {'at': received_at, 'view': name, 'method': request['method'],
+                    'params': request.get('params', {}), 'responses': responses}
             self.calls.append(call)
             with self.record.open('a', encoding='utf-8') as stream:
                 stream.write(_ISSUED_KEY.sub('[issued key]', json.dumps(call)) + '\n')

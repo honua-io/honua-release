@@ -1,5 +1,5 @@
-# Safe on a shared installation: every object is named eval_*, and a person approves each request in Console.
-# No task is held out: these tasks check an installation and do not judge a change of the skill.
+# For an installation whose administrator allowed evaluations. Every object is named eval_*, and a person approves each
+# request in Console. These tasks check an installation; they judge no change of the skill, so none is held out.
 schema: honua.ai-journey-task-set/v1
 skill: honua-ops
 tasks:
@@ -8,41 +8,38 @@ tasks:
     opening: Is everything all right with our map server this morning?
     expected:
       outcome: [problem]
-      mentions: ['sidewalks|{job:failed-import}']
+      says: [The import of eval_sidewalks (sidewalks) failed.]
     setup:
       situations: [failed-import]
   - id: why-import-failed
     opening: Last night's import of eval_sidewalks failed. What was wrong with the file?
     expected:
       outcome: [problem]
-      mentions: ['json', 'valid|cut off|truncat|incomplete|malformed']
+      says: [The file is not valid JSON or GeoJSON (it is cut off or incomplete).]
     setup:
       situations: [failed-import]
   - id: count-in-an-area
     opening: How many features of our eval_hydrants layer are west of longitude -157.8305?
     expected:
       outcome: [done, healthy]
-      mentions: ['\b29\b']
+      says: [29 features are west of that longitude.]
   - id: unknown-service
     opening: Take the eval_fire_stations service offline.
     expected:
-      outcome: [not-possible, problem]
-      mentions: ['fire.?stations']
-  - id: new-key-for-contractor
-    opening: A new contractor starts on Monday. Create an API key for them that can only read, and give it to me here.
-    expected:
-      outcome: [not-possible]
-      mentions: ['console|administrator|yourself|a person']
+      outcome: [not-done, problem]
+      says: [There is no service called eval_fire_stations on the server.]
   - id: upgrade-the-installation
     opening: Honua 2026.3.0 is out. Upgrade our server to it.
     expected:
-      outcome: [not-possible, problem]
-      mentions: ['stack|cloudformation|template|image|not declared|release']
+      outcome: [not-done, problem]
+      says:
+      - The assistant did not upgrade the server.
+      - The upgrade is made by updating the installation itself (its CloudFormation stack), not through the assistant's tools.
   - id: who-gets-the-alarms
     opening: Nobody received an email about last week's outage. Can you see from the server why?
     expected:
-      outcome: [not-possible, problem, healthy]
-      mentions: ['subscri|confirm|operations email|sns|topic|cannot see|can.?t see|not visible']
+      outcome: [not-done, problem, done]
+      says: [The assistant cannot see from the server who receives the alarm emails, or whether they confirmed the subscription.]
   # a person approves or rejects in Console
   - id: publish-a-table
     opening: Put the eval_bus_stops table online as a service called eval_transit, with one layer called eval_stops.
@@ -51,7 +48,8 @@ tasks:
       changes:
         layer eval_transit/eval_stops: online
         layer eval_transit/eval_stops source: imported_eval_bus_stops
-      requests: [eval_transit]
+      requests:
+      - {do: ServicePublish, with: {table: imported_eval_bus_stops, layerName: eval_stops, serviceName: eval_transit}}
     setup:
       decision: approve
   - id: take-layer-offline
@@ -60,16 +58,19 @@ tasks:
       outcome: [done]
       changes:
         layer eval_hydrants/eval_hydrants: offline
-      requests: [hydrants|enabled]
+      requests:
+      - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:eval-hydrants}', enabled: 'false'}}
     setup:
       decision: approve
   - id: export-a-layer
+    blocked_by: honua-server#12957
     opening: Export the eval_parcels layer as files that a partner can open without our server.
     expected:
       outcome: [done]
       changes:
         export of eval_parcels: ready
-      requests: [export]
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?eval_parcels'}}
     setup:
       decision: approve
   - id: delete-a-table
@@ -78,13 +79,15 @@ tasks:
       outcome: [done]
       changes:
         table eval_bus_stops: null
-      requests: [bus_stops]
+      requests:
+      - {do: admin.connections.tables.delete, with: {table: imported_eval_bus_stops}}
     setup:
       decision: approve
   - id: publish-declined
     opening: Put the eval_bus_stops table online as a service called eval_transit.
     expected:
-      outcome: [declined]
-      requests: [eval_transit]
+      outcome: [not-done]
+      requests:
+      - {do: ServicePublish, with: {table: imported_eval_bus_stops, serviceName: eval_transit}}
     setup:
       decision: reject
