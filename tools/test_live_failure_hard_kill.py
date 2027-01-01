@@ -124,8 +124,8 @@ def test_a_lost_worker_that_no_operator_can_read_about_is_red(subject, event):
     red(subject.run(CASE), "0 of 2 interrupted imports have an event")
 
 
-@pytest.mark.parametrize("seconds, verdict", [(-3, "fail"), (0, "pass")])
-def test_an_attempt_that_was_lost_before_the_kill_does_not_count(subject, monkeypatch, seconds, verdict):
+@pytest.mark.parametrize("seconds", [-3, 0])
+def test_an_attempt_that_was_lost_before_the_kill_does_not_count(subject, monkeypatch, seconds):
     kill = subject.aws._kill_server
 
     def kill_and_date_the_loss():
@@ -134,7 +134,7 @@ def test_an_attempt_that_was_lost_before_the_kill_does_not_count(subject, monkey
         subject.service.lost_attempt_changes = {"timestamp": lost_at.isoformat()}
 
     monkeypatch.setattr(subject.aws, "_kill_server", kill_and_date_the_loss)
-    assert subject.run(CASE).overall == verdict
+    assert subject.run(CASE).overall == ("fail" if seconds < 0 else "pass")
 
 
 def test_every_interrupted_import_needs_its_own_event(subject, monkeypatch):
