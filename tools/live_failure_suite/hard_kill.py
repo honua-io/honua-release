@@ -11,9 +11,11 @@ from typing import Any
 from .assertions import parse_utc
 from .aws_calls import AwsCall, all_pages
 from .fault_agent import SERVER_CONTAINER
+from .gate_stack import as_utc
 from .procedures import check
 from .waiting import StepTimeout
-from .worker_job import EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, WorkerKilledMidJob
+from .worker_job import (
+    EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, ImportJob, WorkerKilledMidJob)
 
 # The kill ends the server at once, so an import only has to outlast the start of the experiment.
 KILL_JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * EXPERIMENT_START_SECONDS * ROWS_MARGIN, -4))
@@ -21,6 +23,8 @@ KILL_JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * EXPERIMENT_START_SECONDS * 
 AGENT_READY_LIMIT_SECONDS = 900.0
 STOP_FACTS_LIMIT_SECONDS = 300.0
 REMOVAL_LIMIT_SECONDS = 300.0
+# The server's own word for an attempt that ended because its worker was gone.
+WORKER_LOST_PHASE = "worker-lost"
 ACTIVATION_LIFE_SECONDS = 600
 # The task sets the end of the activation by its own clock, AWS the start.
 CLOCK_SLACK_SECONDS = 60
@@ -87,6 +91,7 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
 
     stopped: dict[str, Any] = field(default_factory=dict)
     left_behind: list[str] = field(default_factory=list)
+    loss_events: list[dict[str, Any] | None] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -125,10 +130,17 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
 
     def gather_evidence(self) -> None:
         super().gather_evidence()
+        self.loss_events = [
+            self._loss_event(job) for job in self.on_stopped_task if not self._ended_uninterrupted(job)]
         try:
             self.session.watch_until(self._agent_is_gone, (REMOVAL_LIMIT_SECONDS, "the killed task's registration to be gone"))
         except StepTimeout:
             return
+
+    def _loss_event(self, job: ImportJob) -> dict[str, Any] | None:
+        """The event of this fault; an attempt that was lost before it says nothing about it."""
+        return next((event for event in self._events_of(job) if event.get("phase") == WORKER_LOST_PHASE
+                     and as_utc(event["timestamp"]) >= as_utc(self.session.fault.utc)), None)
 
     def _agent_is_gone(self) -> bool:
         self.left_behind = self.registrations.left(self.target)
@@ -141,6 +153,10 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
             "interrupted_jobs_finished": check(
                 bool(self.on_stopped_task) and not unfinished,
                 f"{len(self.on_stopped_task) - len(unfinished)} of {len(self.on_stopped_task)} interrupted imports finished"),
+            "worker_loss_recorded": check(
+                bool(self.loss_events) and all(self.loss_events),
+                f"{sum(map(bool, self.loss_events))} of {len(self.loss_events)} interrupted imports "
+                "have an event that an operator can read about the lost worker"),
             "agent_registration_removed": check(
                 not self.left_behind, f"left behind: {', '.join(self.left_behind)}" if self.left_behind
                 else "the killed task left no registration and no activation")}

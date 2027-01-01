@@ -57,6 +57,8 @@ LAYER_VISIBLE_SECONDS = 60.0
 # The server's own word for an import that its task's shutdown ended; such an import keeps the id of that task.
 INTERRUPTED_ERROR_CODE = "import.interrupted"
 JOB_FAILED_RULE = "background-job-failed"
+# The server lists the latest events only, and at most this many.
+MOST_JOB_EVENTS = 500
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
 IMPORTS_PER_TASK = 2
@@ -172,17 +174,21 @@ class WorkerKilledMidJob(TaskKill):
         return {EvidenceSource.JOB: lambda: [fact for job in self.jobs for fact in self._job_facts(job)]}
 
     def _job_facts(self, job: ImportJob) -> list[Fact]:
-        """How the job ended, and the attempts its diagnostics list; a job no runner kept has no diagnostics."""
+        """How the job ended, and the attempts its diagnostics list."""
         end = {"job": job.job_id, "status": job.status, "errorCode": job.state.get("errorCode") or "",
                "message": job.state.get("errorMessage") or "", "worker": job.state.get("instanceId") or ""}
+        return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
+                        "worker": (event.get("metadata") or {}).get("worker.id", "")} for event in self._events_of(job))]
+
+    def _events_of(self, job: ImportJob) -> list[dict[str, Any]]:
+        """What an operator who asks about the job can read; a job no runner kept has no diagnostics."""
         try:
-            events = self.harness.api.request("GET", f"{JOBS_PATH}/{job.job_id}/diagnostics")["events"]["items"]
+            return self.harness.api.request(
+                "GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})["events"]["items"]
         except ServiceError as error:
             if error.status != NOT_FOUND:
                 raise
-            events = []
-        return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
-                        "worker": (event.get("metadata") or {}).get("worker.id", "")} for event in events)]
+            return []
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:

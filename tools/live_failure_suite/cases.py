@@ -147,7 +147,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
             tolerated_ops_inbox_kinds=TASK_KILL_TOLERATED_INBOX_KINDS,
-            extra_assertions=("no_partial_layer", "interrupted_jobs_finished", "agent_registration_removed"),
+            extra_assertions=("no_partial_layer", "interrupted_jobs_finished", "worker_loss_recorded",
+                              "agent_registration_removed"),
         ),
     ),
     CaseSpec(

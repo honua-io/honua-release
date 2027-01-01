@@ -12,7 +12,7 @@ import pytest
 from cfn_template import parse_template_body
 import live_failure_stack
 from runs_itself_install import InstallConfig
-from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED, USUAL_IMPORT_ROWS
+from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED, IMPORTS_PER_TASK, USUAL_IMPORT_ROWS
 from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
 from tools.live_failure_lab import HARD_KILL, STANDARD, Lab, lab, red, small_import  # noqa: F401
 from tools.live_failure_suite import resolve_cases
@@ -22,6 +22,8 @@ from tools.live_failure_suite.injectors import InjectionGuardError
 from tools.live_failure_suite.server_log import refused_actions
 
 CASE = "worker_killed_without_warning"
+# Long enough to be running when the experiment starts, and over before the server dies.
+SHARE_DONE_AT_THE_KILL = 0.06
 EXPERIMENT = Path(__file__).parent / "live_failure_suite/hard-kill-experiment.yaml"
 KILLED = {"stopCode": "EssentialContainerExited", "containers": [
     {"name": "fault-agent", "exitCode": 143}, {"name": "honua", "exitCode": 137}]}
@@ -61,6 +63,34 @@ def test_an_import_that_finishes_after_the_time_limit_is_red(subject):
     assert "0 of 2 interrupted imports finished" not in " ".join(summary.reasons)
 
 
+@pytest.mark.parametrize("event", [
+    {"phase": "queued"}, {"phase": None}, {"timestamp": "2020-01-01T00:00:00+00:00"}], ids=["other", "none", "earlier"])
+def test_a_lost_worker_that_no_operator_can_read_about_is_red(subject, event):
+    subject.service.lost_attempt_changes = event
+    red(subject.run(CASE), "0 of 2 interrupted imports have an event")
+
+
+def test_every_interrupted_import_needs_its_own_event(subject, monkeypatch):
+    answer = subject.service._diagnostics
+    monkeypatch.setattr(subject.service, "_diagnostics", lambda job_id, options: answer(
+        job_id if job_id == max(subject.service.lost_attempts, default=job_id) else "unknown", options))
+    red(subject.run(CASE), "1 of 2 interrupted imports have an event")
+
+
+def test_a_lost_worker_is_found_behind_many_later_events(subject):
+    subject.service.events_after_a_loss = 200
+    assert subject.run(CASE).overall == "pass"
+
+
+def test_an_import_that_finished_before_the_kill_needs_no_event(subject, monkeypatch):
+    usual = subject.service._duration
+    monkeypatch.setattr(subject.service, "_duration", lambda job: usual(job) * (
+        SHARE_DONE_AT_THE_KILL if list(subject.service.jobs.values()).index(job) % IMPORTS_PER_TASK else 1))
+    summary = subject.run(CASE)
+    assert summary.overall == "pass", summary.reasons
+    assert len(subject.service.lost_attempts) == 1
+
+
 def test_a_registration_that_stays_is_red(subject):
     subject.aws.agent_cleans_up = [subject.aws.activated]
     red(subject.run(CASE), "left behind: managed node mi-")
@@ -90,14 +120,14 @@ def test_nothing_is_killed_while_an_activation_could_register_more(subject, acti
     assert not subject.aws.did("fis", "start-experiment")
 
 
-@pytest.mark.parametrize("server, stop_code, problem", [
-    ({"exitCode": 0}, "EssentialContainerExited", "exit code 0, not 137"),
-    ({"exitCode": 143}, "EssentialContainerExited", "exit code 143, not 137"),
-    ({"exitCode": 137}, "UserInitiated", "stopped with UserInitiated"),
-    ({"exitCode": 137, "reason": "OutOfMemoryError: container killed due to memory usage"},
-     "EssentialContainerExited", "ran out of memory")])
-def test_any_other_end_of_the_server_is_red(subject, server, stop_code, problem):
-    subject.aws.killed_server, subject.aws.kill_stop_code = server, stop_code
+@pytest.mark.parametrize("end, problem", [
+    (({"exitCode": 0}, "EssentialContainerExited"), "exit code 0, not 137"),
+    (({"exitCode": 143}, "EssentialContainerExited"), "exit code 143, not 137"),
+    (({"exitCode": 137}, "UserInitiated"), "stopped with UserInitiated"),
+    (({"exitCode": 137, "reason": "OutOfMemoryError: container killed due to memory usage"}, "EssentialContainerExited"),
+     "ran out of memory")])
+def test_any_other_end_of_the_server_is_red(subject, end, problem):
+    subject.aws.killed_server, subject.aws.kill_stop_code = end
     red(subject.run(CASE), problem)
 
 

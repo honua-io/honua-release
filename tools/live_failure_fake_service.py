@@ -20,6 +20,8 @@ FAILED = 3
 CANCELLED = 4
 # An import of the tests' usual size keeps its task busy for this long, well past the end of a stopped task.
 JOB_SECONDS = 400.0
+# The server lists this many of a job's latest events when nobody asks for more.
+USUAL_JOB_EVENTS = 50
 # One task takes imports until it is full, before another gets any.
 IMPORTS_PER_TASK = 2
 REQUEST_SECONDS = 0.05
@@ -126,6 +128,8 @@ class FakeService:
         self.liveness = lambda: Answer(200)
         # The jobs a durable runner keeps, whose attempts the diagnostics list.
         self.lost_attempts: dict[str, dict[str, Any]] = {}
+        self.lost_attempt_changes: dict[str, Any] = {}
+        self.events_after_a_loss = 0
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
         self._lock = threading.Lock()
 
@@ -159,7 +163,7 @@ class FakeService:
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
             ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
-            ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1])),
+            ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1], options)),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
         )
         if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
@@ -312,9 +316,10 @@ class FakeService:
         self.stored_password = self.world.database_password
         return wrapped([{"connectionId": CONNECTION, "name": "Imported data"}])
 
-    def _diagnostics(self, job_id: str) -> Answer:
+    def _diagnostics(self, job_id: str, options: dict[str, Any]) -> Answer:
         lost = self.lost_attempts.get(job_id)
-        return Answer(200, {"events": {"items": [lost] if lost else []}})
+        events = [lost, *[{**lost, "phase": "progress", "message": "Copied more rows."}] * self.events_after_a_loss] if lost else []
+        return Answer(200, {"events": {"items": events[-options.get("params", {}).get("events", USUAL_JOB_EVENTS):]}})
 
     def _cancel(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
@@ -375,4 +380,4 @@ class FakeService:
         self.lost_attempts[self._id_of(job)] = {
             "timestamp": self.world.time.utc().isoformat(), "level": "Warning", "phase": "worker-lost",
             "message": "Attempt 1 of 3 lost: the worker stopped heartbeating (no heartbeat for 60 s).",
-            "metadata": {"worker.id": job.worker}}
+            "metadata": {"worker.id": job.worker}, **self.lost_attempt_changes}
