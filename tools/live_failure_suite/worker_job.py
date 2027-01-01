@@ -70,6 +70,11 @@ def job_rows(count: int) -> Iterator[str]:
         yield f"row-{row},{-160 + (row % 5000) / 1000:.4f},{19 + (row % 3000) / 1000:.4f}\n"
 
 
+def worker_of(event: dict[str, Any]) -> str:
+    """The worker whose loss an event reports, by the name it claimed the job with."""
+    return (event.get("metadata") or {}).get("worker.id", "")
+
+
 @dataclass(kw_only=True)
 class ImportJob(BackgroundJob):
     """One import, and the publication of the table it made."""
@@ -178,17 +183,20 @@ class WorkerKilledMidJob(TaskKill):
         end = {"job": job.job_id, "status": job.status, "errorCode": job.state.get("errorCode") or "",
                "message": job.state.get("errorMessage") or "", "worker": job.state.get("instanceId") or ""}
         return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
-                        "worker": (event.get("metadata") or {}).get("worker.id", "")} for event in self._events_of(job))]
+                        "worker": worker_of(event)} for event in self._events_of(job))]
 
     def _events_of(self, job: ImportJob) -> list[dict[str, Any]]:
+        return self.diagnostics_of(job)["events"]["items"]
+
+    def diagnostics_of(self, job: ImportJob) -> dict[str, Any]:
         """What an operator who asks about the job can read; a job no runner kept has no diagnostics."""
         try:
             return self.harness.api.request(
-                "GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})["events"]["items"]
+                "GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})
         except ServiceError as error:
             if error.status != NOT_FOUND:
                 raise
-            return []
+            return {"events": {"items": []}}
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:

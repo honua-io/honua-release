@@ -7,6 +7,7 @@ import json
 import math
 import re
 import threading
+import uuid
 from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
@@ -62,6 +63,11 @@ class Job:
     outcome: int | None = None
     error_code: str | None = None
     cancel_requested: float = math.inf
+
+
+def worker_name(task: str) -> str:
+    """The server names a worker after the start of its host's name and a random part, and never after its task."""
+    return f"worker-ip-10-0--{uuid.uuid5(uuid.NAMESPACE_OID, task).hex}"
 
 
 @dataclass
@@ -319,7 +325,8 @@ class FakeService:
     def _diagnostics(self, job_id: str, options: dict[str, Any]) -> Answer:
         lost = self.lost_attempts.get(job_id)
         events = [lost, *[{**lost, "phase": "progress", "message": "Copied more rows."}] * self.events_after_a_loss] if lost else []
-        return Answer(200, {"events": {"items": events[-options.get("params", {}).get("events", USUAL_JOB_EVENTS):]}})
+        job = self.jobs.get(job_id)
+        return Answer(200, {"worker": {"claimedBy": worker_name(job.worker)} if job else {}, "events": {"items": events[-options.get("params", {}).get("events", USUAL_JOB_EVENTS):]}})
 
     def _cancel(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
@@ -380,4 +387,4 @@ class FakeService:
         self.lost_attempts[self._id_of(job)] = {
             "timestamp": self.world.time.utc().isoformat(), "level": "Warning", "phase": "worker-lost",
             "message": "Attempt 1 of 3 lost: the worker stopped heartbeating (no heartbeat for 60 s).",
-            "metadata": {"worker.id": job.worker}, **self.lost_attempt_changes}
+            "metadata": {"worker.id": worker_name(job.worker)}, **self.lost_attempt_changes}

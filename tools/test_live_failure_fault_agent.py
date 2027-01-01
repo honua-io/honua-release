@@ -201,6 +201,8 @@ def test_a_role_without_the_shared_boundary_is_refused():
 @pytest.mark.parametrize("parameters, problem", [
     ({"OidcClientSecretArn": SIGN_IN["HONUA_GATE_OIDC_CLIENT_SECRET_ARN"]}, "OidcClientSecretArn"),
     ({"OidcClientSecretArn": OWN_SECRET + "-other"}, "OidcClientSecretArn"),
+    ({"OidcClientSecretArn": OWN_SECRET + "\n"}, "OidcClientSecretArn"),
+    ({"OidcClientSecretArn": SIGN_IN["HONUA_GATE_OIDC_CLIENT_SECRET_ARN"] + OWN_SECRET}, "OidcClientSecretArn"),
     ({"FeatureChangeWebhookSecretArn": OWN_SECRET}, "FeatureChangeWebhookSecretArn"),
     ({"FeatureChangeWebhookSecretArn": "arn:x"}, "FeatureChangeWebhookSecretArn"),
     ({"OptionalFeatures": "public-data,batch"}, "feature batch")])
@@ -322,7 +324,7 @@ def test_the_agent_script_registers_once_with_every_tag_and_removes_itself(tmp_p
                 "Key=FAULT_INJECTION_SIDECAR,Value=true"):
         assert f" {tag}" in create
     expires = dt.datetime.fromisoformat(re.search(r"--expiration-date (\S+)", create)[1])
-    assert dt.timedelta(minutes=9) < expires - dt.datetime.now(dt.UTC) <= dt.timedelta(minutes=10)
+    assert dt.timedelta(minutes=8) < expires - dt.datetime.now(dt.UTC) <= dt.timedelta(minutes=9)
     assert register == "agent -register -id act-1 -code code-1 -region us-east-1" and start == "agent "
     assert delete == "us-east-1 ssm delete-activation --activation-id act-1"
     assert deregister == "us-east-1 ssm deregister-managed-instance --instance-id mi-1"

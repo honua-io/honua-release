@@ -20,7 +20,7 @@ task_arn="$(curl --fail --silent --show-error "$ECS_CONTAINER_METADATA_URI_V4/ta
 AWS_DEFAULT_REGION="$(cut -d: -f4 <<<"$task_arn")"
 export AWS_DEFAULT_REGION
 activation="$(aws ssm create-activation --iam-role "$AGENT_ROLE_NAME" --registration-limit 1 \
-  --expiration-date "$(date --utc --date '+10 minutes' +%Y-%m-%dT%H:%M:%SZ)" \
+  --expiration-date "$(date --utc --date '+9 minutes' +%Y-%m-%dT%H:%M:%SZ)" \
   --tags Key=HonuaGate,Value=true Key=honua:chaos-target,Value=true "Key=honua:stack-name,Value=$GATE_STACK_NAME" \
     "Key=ECS_TASK_ARN,Value=$task_arn" Key=FAULT_INJECTION_SIDECAR,Value=true)"
 activation_id="$(jq -er .ActivationId <<<"$activation")"

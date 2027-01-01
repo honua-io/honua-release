@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
 from pathlib import Path
 import re
@@ -12,8 +13,9 @@ import pytest
 from cfn_template import parse_template_body
 import live_failure_stack
 from runs_itself_install import InstallConfig
-from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED, IMPORTS_PER_TASK, USUAL_IMPORT_ROWS
-from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
+from tools.live_failure_fake_service import (
+    CANCELLED, COMPLETED, FAILED, IMPORTS_PER_TASK, USUAL_IMPORT_ROWS, worker_name)
+from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, START, FakeAws, World, fis_template
 from tools.live_failure_lab import HARD_KILL, STANDARD, Lab, lab, red, small_import  # noqa: F401
 from tools.live_failure_suite import resolve_cases
 from tools.live_failure_suite.cases import CASES
@@ -63,11 +65,76 @@ def test_an_import_that_finishes_after_the_time_limit_is_red(subject):
     assert "0 of 2 interrupted imports finished" not in " ".join(summary.reasons)
 
 
+@pytest.fixture
+def two_tasks(subject) -> Lab:
+    """The second task answers every write, so no failed write shows when the first was killed."""
+    subject.world.desired = 2
+    subject.world.start_task()
+    return subject
+
+
+def finish_after(subject: Lab, import_seconds: float, report_seconds: float) -> None:
+    """Every import takes this long, and AWS reports the end of the kill this much later than it was."""
+    subject.service.rows_per_second = USUAL_IMPORT_ROWS / import_seconds
+    read = subject.aws.fis_get_experiment
+
+    def answer_late(*_command):
+        found = read({}, [])
+        action = found["experiment"]["actions"]["action"]
+        if "endTime" in action:
+            action["endTime"] = (dt.datetime.fromisoformat(action["endTime"]) + dt.timedelta(seconds=report_seconds)).isoformat()
+        return found
+
+    subject.aws.overrides["fis", "get-experiment"] = answer_late
+
+
+@pytest.mark.parametrize("import_seconds, report_seconds", [(500, 120), (500, 200), (600, 200)])
+def test_a_late_report_of_the_kill_does_not_shorten_the_recovery(two_tasks, import_seconds, report_seconds):
+    finish_after(two_tasks, import_seconds, report_seconds)
+    summary = two_tasks.run(CASE)
+    red(summary, "RTO exceeded")
+    assert summary.results[0].recovery_seconds >= import_seconds
+
+
+def test_a_recovery_in_time_is_judged_from_the_stop_of_the_task(two_tasks):
+    finish_after(two_tasks, 380, 120)
+    summary = two_tasks.run(CASE)
+    assert summary.overall == "pass", summary.reasons
+    assert summary.results[0].recovery_clock["judgedFrom"] == "the moment ECS began to stop the killed task"
+
+
+def test_a_kill_without_a_time_is_judged_from_the_request(two_tasks):
+    describe = two_tasks.aws.ecs_describe_tasks
+
+    def without_stop_time(*command):
+        found = describe({}, list(command[2:]))
+        return {**found, "tasks": [{**task, "stoppingAt": None} for task in found["tasks"]]}
+
+    two_tasks.aws.overrides["ecs", "describe-tasks"] = without_stop_time
+    summary = two_tasks.run(CASE)
+    clock = summary.results[0].recovery_clock
+    assert summary.overall == "fail" and clock["judgedFrom"].startswith("the request for the experiment")
+
+
 @pytest.mark.parametrize("event", [
-    {"phase": "queued"}, {"phase": None}, {"timestamp": "2020-01-01T00:00:00+00:00"}], ids=["other", "none", "earlier"])
+    {"phase": "queued"}, {"phase": None}, {"timestamp": None}, {"metadata": None},
+    {"metadata": {"worker.id": worker_name("another task")}}], ids=["other", "none", "no-time", "no-worker", "other-worker"])
 def test_a_lost_worker_that_no_operator_can_read_about_is_red(subject, event):
     subject.service.lost_attempt_changes = event
     red(subject.run(CASE), "0 of 2 interrupted imports have an event")
+
+
+@pytest.mark.parametrize("seconds, verdict", [(-3, "fail"), (0, "pass")])
+def test_an_attempt_that_was_lost_before_the_kill_does_not_count(subject, monkeypatch, seconds, verdict):
+    kill = subject.aws._kill_server
+
+    def kill_and_date_the_loss():
+        kill()
+        lost_at = subject.world.time.utc() + dt.timedelta(seconds=seconds)
+        subject.service.lost_attempt_changes = {"timestamp": lost_at.isoformat()}
+
+    monkeypatch.setattr(subject.aws, "_kill_server", kill_and_date_the_loss)
+    assert subject.run(CASE).overall == verdict
 
 
 def test_every_interrupted_import_needs_its_own_event(subject, monkeypatch):
@@ -80,6 +147,26 @@ def test_every_interrupted_import_needs_its_own_event(subject, monkeypatch):
 def test_a_lost_worker_is_found_behind_many_later_events(subject):
     subject.service.events_after_a_loss = 200
     assert subject.run(CASE).overall == "pass"
+
+
+def test_imports_that_all_finished_before_the_kill_are_followed_by_bigger_ones(subject, monkeypatch):
+    usual = subject.service._duration
+    monkeypatch.setattr(subject.service, "_duration", lambda job: usual(job) * (
+        SHARE_DONE_AT_THE_KILL if job.rows == USUAL_IMPORT_ROWS else 0.5))
+    summary = subject.run(CASE)
+    assert summary.overall == "pass", summary.reasons
+    assert subject.aws.did("fis", "start-experiment") == 2
+
+
+def test_one_finished_import_of_two_is_not_enough(subject, monkeypatch):
+    advance = subject.service._advance
+
+    def fail_the_second(job):
+        subject.service.interrupted_outcome = FAILED if job is list(subject.service.jobs.values())[-1] else COMPLETED
+        advance(job)
+
+    monkeypatch.setattr(subject.service, "_advance", fail_the_second)
+    red(subject.run(CASE), "1 of 2 interrupted imports finished")
 
 
 def test_an_import_that_finished_before_the_kill_needs_no_event(subject, monkeypatch):
@@ -113,11 +200,26 @@ def test_nothing_is_killed_before_every_agent_has_registered(subject):
 
 
 @pytest.mark.parametrize("activation", [
-    {"RegistrationLimit": 2}, {"ExpirationDate": "2027-01-20T00:00:00+00:00"}, {"ExpirationDate": None}, {"Tags": []}])
+    {"RegistrationLimit": 2}, {"ExpirationDate": (START + dt.timedelta(seconds=601)).isoformat()},
+    {"ExpirationDate": (START - dt.timedelta(seconds=1)).isoformat()}, {"ExpirationDate": None}, {"Tags": []}])
 def test_nothing_is_killed_while_an_activation_could_register_more(subject, activation):
     subject.aws.activation = activation
     red(subject.run(CASE), "allows more than one node or more than 10 minutes")
     assert not subject.aws.did("fis", "start-experiment")
+
+
+@pytest.mark.parametrize("position", [0, 1])
+def test_the_activation_of_every_task_is_judged(two_tasks, position):
+    listed = two_tasks.aws.ssm_describe_activations
+
+    def widen_one(*_command):
+        found = listed({}, [])
+        found["ActivationList"][position]["RegistrationLimit"] = 2
+        return found
+
+    two_tasks.aws.overrides["ssm", "describe-activations"] = widen_one
+    red(two_tasks.run(CASE), "allows more than one node or more than 10 minutes")
+    assert not two_tasks.aws.did("fis", "start-experiment")
 
 
 @pytest.mark.parametrize("end, problem", [
@@ -178,6 +280,16 @@ def test_the_published_experiment_is_the_one_the_suite_accepts():
         "HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-variant": "standard",
         "honua:stack-name": {"Ref": "TargetStackName"}}
     assert experiment()["Tags"]["honua:chaos-case"] == CASE
+
+
+def test_the_role_of_the_experiment_reaches_only_this_install():
+    role = resources()["FisExperimentRole"]["Properties"]
+    assert role["PermissionsBoundary"] == {"Ref": "PermissionsBoundaryArn"}
+    [statements] = [policy["PolicyDocument"]["Statement"] for policy in role["Policies"] if policy["PolicyName"] == "kill-the-server"]
+    [send] = [item for item in statements if item["Sid"] == "SendToTasksOfThisInstall"]
+    assert send["Condition"]["StringEquals"] == {
+        "aws:ResourceTag/HonuaGate": "true", "aws:ResourceTag/honua:chaos-target": "true",
+        "aws:ResourceTag/honua:stack-name": {"Ref": "TargetStackName"}}
 
 
 @pytest.mark.parametrize("change, problem", [

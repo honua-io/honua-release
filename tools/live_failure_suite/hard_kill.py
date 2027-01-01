@@ -11,23 +11,22 @@ from typing import Any
 from .assertions import parse_utc
 from .aws_calls import AwsCall, all_pages
 from .fault_agent import SERVER_CONTAINER
-from .gate_stack import as_utc
 from .procedures import check
+from .recovery_clock import STOP_SEEN_BY_ECS, TaskStop, readable_time
 from .waiting import StepTimeout
 from .worker_job import (
-    EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, ImportJob, WorkerKilledMidJob)
+    EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, ImportJob, WorkerKilledMidJob, worker_of)
 
 # The kill ends the server at once, so an import only has to outlast the start of the experiment.
 KILL_JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * EXPERIMENT_START_SECONDS * ROWS_MARGIN, -4))
-# The agent downloads packages before it registers, and the activation lives for ten minutes.
+# The agent downloads packages before it registers, within the life of its activation.
 AGENT_READY_LIMIT_SECONDS = 900.0
 STOP_FACTS_LIMIT_SECONDS = 300.0
 REMOVAL_LIMIT_SECONDS = 300.0
 # The server's own word for an attempt that ended because its worker was gone.
 WORKER_LOST_PHASE = "worker-lost"
-ACTIVATION_LIFE_SECONDS = 600
-# The task sets the end of the activation by its own clock, AWS the start.
-CLOCK_SLACK_SECONDS = 60
+# The agent asks for a minute less, because its own clock sets the end and the clock of AWS the start.
+LONGEST_ACTIVATION_SECONDS = 600
 KILLED_STOP_CODE = "EssentialContainerExited"
 KILLED_EXIT_CODE = 137
 TASK_TAG = "ECS_TASK_ARN"
@@ -53,7 +52,7 @@ class Registrations:
         activations = self._activations(task)
         return [] if activations and all(map(_registers_one_node_soon, activations)) else [
             f"the activation of task {task} is missing, or allows more than one node or more than "
-            f"{ACTIVATION_LIFE_SECONDS // 60} minutes"]
+            f"{LONGEST_ACTIVATION_SECONDS // 60} minutes"]
 
     def _activations(self, task: str) -> list[dict[str, Any]]:
         return [item for item in all_pages(self.aws, ("ssm", "describe-activations"), "ActivationList")
@@ -67,7 +66,7 @@ class Registrations:
 def _registers_one_node_soon(activation: dict[str, Any]) -> bool:
     created, expires = (parse_utc(str(activation.get(name))) for name in ("CreatedDate", "ExpirationDate"))
     return bool(activation.get("RegistrationLimit") == 1 and created and expires
-                and (expires - created).total_seconds() <= ACTIVATION_LIFE_SECONDS + CLOCK_SLACK_SECONDS)
+                and 0 < (expires - created).total_seconds() <= LONGEST_ACTIVATION_SECONDS)
 
 
 def kill_problems(task: dict[str, Any]) -> list[str]:
@@ -91,6 +90,7 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
 
     stopped: dict[str, Any] = field(default_factory=dict)
     left_behind: list[str] = field(default_factory=list)
+    workers: dict[str, str] = field(default_factory=dict)
     loss_events: list[dict[str, Any] | None] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -113,6 +113,11 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
         running = self.harness.stack.running_task_arns()
         return bool(running) and all(self.registrations.is_online(task) for task in running)
 
+    def note_state_before_fault(self) -> None:
+        """A worker's name does not tell its task, so the names are read while each import still runs on its first one."""
+        super().note_state_before_fault()
+        self.workers = {job.job_id: (self.diagnostics_of(job).get("worker") or {}).get("claimedBy", "") for job in self.jobs}
+
     def restored(self) -> bool:
         """A job that another task has only taken over is not recovered yet: the time limit is that of the job."""
         return super().restored() and all(job.is_over for job in self.on_stopped_task)
@@ -128,6 +133,10 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
         self.stopped = self.harness.stack.task(self.target)
         return self.stopped.get("lastStatus") == "STOPPED"
 
+    def task_stop(self) -> TaskStop:
+        """AWS can report the end of the action long after the kill, because the agent that answers it dies with the task."""
+        return TaskStop(self.stopped.get("stoppingAt"), STOP_SEEN_BY_ECS)
+
     def gather_evidence(self) -> None:
         super().gather_evidence()
         self.loss_events = [
@@ -138,9 +147,14 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
             return
 
     def _loss_event(self, job: ImportJob) -> dict[str, Any] | None:
-        """The event of this fault; an attempt that was lost before it says nothing about it."""
-        return next((event for event in self._events_of(job) if event.get("phase") == WORKER_LOST_PHASE
-                     and as_utc(event["timestamp"]) >= as_utc(self.session.fault.utc)), None)
+        """The event of this kill, and not of another worker or an earlier loss."""
+        killed_at, killed = readable_time(self.stopped.get("stoppingAt")), self.workers.get(job.job_id)
+        for event in self._events_of(job):
+            lost_at = readable_time(event.get("timestamp"))
+            if (event.get("phase") == WORKER_LOST_PHASE and killed and worker_of(event) == killed
+                    and killed_at and lost_at and lost_at >= killed_at):
+                return event
+        return None
 
     def _agent_is_gone(self) -> bool:
         self.left_behind = self.registrations.left(self.target)
@@ -154,9 +168,9 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
                 bool(self.on_stopped_task) and not unfinished,
                 f"{len(self.on_stopped_task) - len(unfinished)} of {len(self.on_stopped_task)} interrupted imports finished"),
             "worker_loss_recorded": check(
-                bool(self.loss_events) and all(self.loss_events),
+                all(self.loss_events),
                 f"{sum(map(bool, self.loss_events))} of {len(self.loss_events)} interrupted imports "
-                "have an event that an operator can read about the lost worker"),
+                "have an event that an operator can read about the killed worker"),
             "agent_registration_removed": check(
                 not self.left_behind, f"left behind: {', '.join(self.left_behind)}" if self.left_behind
                 else "the killed task left no registration and no activation")}

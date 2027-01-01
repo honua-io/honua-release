@@ -26,7 +26,8 @@ VARIANT_TAG = {"honua:gate-variant": "hard-kill"}
 ACTIVATE = "ssm:CreateActivation"
 CLIENT_SECRET_PARAMETER = "OidcClientSecretArn"
 # Secrets Manager ends the ARN of a secret with a dash and six characters.
-HARD_KILL_CLIENT_SECRET = re.compile(r":secretsmanager:[a-z0-9-]+:\d{12}:secret:honua-gate/idp/hard-kill-\w{6}$")
+HARD_KILL_CLIENT_SECRET = re.compile(
+    r"arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:honua-gate/idp/hard-kill-[A-Za-z0-9]{6}")
 OUTSIDE_SECRET = "the hard-kill sign-in client secret"
 RECORD_FIELDS = ("image", "pulledFrom", "differencesFromCustomer", "serverSecrets", "secretFromOutsideTheStack")
 TASK_DEFINITION = "AWS::ECS::TaskDefinition"
@@ -153,7 +154,7 @@ def refuse_outside_secrets(parameters: dict[str, str]) -> None:
     """The agent runs as root beside the server, so the server may hold no secret that opens another install. The client
     secret of this install's own sign-in client opens nothing until a user has signed in."""
     given = sorted(name for name, value in parameters.items() if "Secret" in name and value
-                   and not (name == CLIENT_SECRET_PARAMETER and HARD_KILL_CLIENT_SECRET.search(value)))
+                   and not (name == CLIENT_SECRET_PARAMETER and HARD_KILL_CLIENT_SECRET.fullmatch(value)))
     if given:
         raise FaultAgentError(
             f"this install takes no secret from outside its stack except {OUTSIDE_SECRET}, but got {', '.join(given)}")
