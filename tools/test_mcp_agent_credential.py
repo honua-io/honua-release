@@ -105,7 +105,7 @@ def test_the_live_round_counts_features_with_an_agent_key(server):
         operations.test_mcp_counts_match_the_feature_service(stack, layer, key)
         assert set(server.accepted) == {key} and server.refused == []
         with pytest.raises(agent_key.NotAnAgentCredential):
-            operations.mcp_call(stack, stack.api_key, 'honua_query_features', {})
+            operations.mcp_call(stack, stack.api_key, {'name': 'honua_query_features', 'arguments': {}})
     assert server.refused == []
 
 
@@ -174,10 +174,10 @@ class UrllibSession:
     def __init__(self):
         self.headers = {}
 
-    def request(self, method, url, *, headers, timeout, params=None, **content):
-        body = json.dumps(content['json']).encode() if content else None
-        request = urllib.request.Request(url, body, headers, method=method)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+    def request(self, method, url, **options):
+        body = json.dumps(options['json']).encode() if 'json' in options else None
+        request = urllib.request.Request(url, body, options['headers'], method=method)
+        with urllib.request.urlopen(request, timeout=options['timeout']) as response:
             text = response.read().decode()
             return types.SimpleNamespace(ok=True, status_code=response.status, text=text, headers=response.headers,
                                          json=lambda: json.loads(text))

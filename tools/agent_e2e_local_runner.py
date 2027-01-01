@@ -1577,7 +1577,7 @@ class LocalRuntime:
 
         def mint(step, principal, key):
             try:
-                issued = self._issue_key(recorder, step, key, principal)
+                issued = issue_key(self._key_route(recorder, step, principal), key)
             except KeyRefused:
                 return None, None
             return issued.id, issued.secret
@@ -1738,7 +1738,8 @@ class LocalRuntime:
         recorder = stack.extra['recorder']
         if not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', name) or name in recorder.principals or recorder.phase != 'seed':
             raise ValueError('invalid, duplicate or late recorder principal')
-        issued = self._issue_key(recorder, f'runner-principal-{name}', _case_key(f'{stack.compose_project}-{name}', grants))
+        issued = issue_key(self._key_route(recorder, f'runner-principal-{name}'),
+                           _case_key(f'{stack.compose_project}-{name}', grants))
         env = 'HONUA_CORPUS_PRINCIPAL_' + name.upper().replace('-', '_')
         os.environ[env] = issued.secret
         self._secrets.append(issued.secret)
@@ -1746,13 +1747,13 @@ class LocalRuntime:
         return issued.id
 
     @staticmethod
-    def _issue_key(recorder, step, key, principal='controller'):
+    def _key_route(recorder, step, principal='controller'):
         def create(body):
             observation = recorder.json(step, 'POST', API_KEYS + '/', body, principal=principal)['observation']
             if observation['httpStatus'] != 201:
                 raise KeyRefused(f"{step}: HTTP {observation['httpStatus']}")
             return observation['body']['data']
-        return issue_key(create, key)
+        return create
 
     def restart_server(self, stack, prefix):
         """Runner-performed `docker compose restart server`, observed: container start times and readiness reads.

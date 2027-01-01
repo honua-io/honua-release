@@ -530,6 +530,10 @@ def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.t
             "batchAfter": provider_after, "lateSeconds": late_seconds}
 
 
+def failure_reason(error):
+    return str(error) if isinstance(error, NotAnAgentCredential) else "native-cancellation-proof-incomplete"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -556,10 +560,8 @@ def main():
         receipt = run_cell(config, AwsObserver(config), api, mcp, plan)
         receipt["configurationSha256"] = sha(config_bytes)
         receipt["producerSha256"] = sha(Path(__file__).read_bytes())
-    except NotAnAgentCredential as exc:
-        receipt["reason"] = str(exc)
-    except (ProofError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        receipt["reason"] = "native-cancellation-proof-incomplete"
+    except (ProofError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        receipt["reason"] = failure_reason(exc)
     finally:
         if receipt["status"] != "pass" and mcp is not None and mcp.submitted_job:
             receipt["jobId"] = mcp.submitted_job

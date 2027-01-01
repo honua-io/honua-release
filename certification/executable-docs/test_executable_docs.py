@@ -1367,7 +1367,8 @@ def test_a_document_that_calls_mcp_presents_a_minted_agent_key(monkeypatch):
     import run
     minted = []
 
-    def request(self, method, path, body):
+    def request(self, *call):
+        body = call[-1]
         minted.append((self.api_key, body["permissions"]))
         return {"key": "agent-key", "apiKey": {"id": "key-1", "kind": body["kind"]}}
     monkeypatch.setattr(run.regression.AdminApi, "request", request)

@@ -100,14 +100,6 @@
       ]
     },
     {
-      "file": "e2e/live-round/test_errors.py",
-      "why": "Sends a method the route does not have, with the agent key.",
-      "lines": [
-        "(\"PUT\", \"/mcp\"),",
-        "key=agent_key if path == \"/mcp\" else None)"
-      ]
-    },
-    {
       "file": "tools/agent_e2e_console_conversation.py",
       "why": "Compares an address; sends nothing.",
       "lines": [
