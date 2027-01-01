@@ -67,13 +67,13 @@ def test_an_admin_csv_export_carries_every_row(stack, source_layer):
 
 def mcp_call(stack, key: str, tool: str, arguments: dict) -> dict:
     headers = {"Accept": MCP_ACCEPT}
-    init = stack.post("/mcp", key=key, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live-round", "version": "1"}}})
+    init = stack.mcp(key, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live-round", "version": "1"}}}, headers)
     session = init.headers.get("Mcp-Session-Id")
     if session:
         headers["Mcp-Session-Id"] = session
-    response = stack.post("/mcp", key=key, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                                                  "params": {"name": tool, "arguments": arguments}})
+    response = stack.mcp(key, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                               "params": {"name": tool, "arguments": arguments}}, headers)
     text = response.text
     payload = text[text.index("{"):] if text.startswith(("event:", "data:")) else text
     return json.loads(payload.split("\n")[0])["result"]

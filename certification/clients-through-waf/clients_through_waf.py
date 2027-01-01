@@ -25,8 +25,9 @@ from waf_readers import Reading, Target
 
 sys.path.insert(0, str(readers.ROOT / "e2e" / "live-round"))
 sys.path.insert(0, str(readers.ROOT / "tools"))
+from agent_key import READING_AGENT_GRANTS  # noqa: E402
 from gate_stack_session import SessionError, stack_origin as gate_stack_origin  # noqa: E402
-from live_stack import AGENT_GRANTS, PublishRequest, RoundResources, StackClient  # noqa: E402
+from live_stack import PublishRequest, RoundResources, StackClient  # noqa: E402
 
 SCHEMA = "honua.clients-through-waf-result/v1"
 URL_ENV = "HONUA_GATE_STACK_URL"
@@ -136,7 +137,7 @@ def certify(stack: StackAccess, pins: dict[str, Any], fixture: dict[str, Any]) -
         try:
             resources = RoundResources(StackClient(origin, key, ADMIN_AGENT), run_prefix())
             layer = publish_fixture(resources, fixture)
-            agent_key = resources.create_key("agent", AGENT_GRANTS)[1]
+            agent_key = resources.create_key("agent", READING_AGENT_GRANTS)[1]
         except Exception as error:  # noqa: BLE001 - any setup failure still writes an all-failed result
             checks, readers_ran = failed_readers(oracle, f"fixture setup failed: {type(error).__name__}: {error}"), False
         else:

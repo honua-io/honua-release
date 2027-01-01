@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -907,13 +908,13 @@ class WorkflowTests(unittest.TestCase):
                                               principals=PRINCIPALS)
             with mock.patch.dict(os.environ, inherited, clear=True):
                 driver = load_driver("mcp", plan)
-                for key, expected in (("", {}), ("root", {"HONUA_API_KEY": "root"})):
+                for key, expected in (("", {}), ("secret-proposer", {"HONUA_API_KEY": "secret-proposer"})):
                     with self.subTest(key=key), driver.session(str(proxy), key) as session:
                         seen = session.request("tools/list")["result"]["env"]
                         credentials = {name: value for name, value in seen.items()
                                        if name.startswith(("SDKREG_", "E2E_", "HONUA_")) and name != "HONUA_MCP_REMOTE_URL"}
                         self.assertEqual(credentials, expected)
-                        self.assertFalse({"admin", "operator", "bearer", "db", "secret-proposer", "secret-approver"} & set(seen.values()))
+                        self.assertFalse({"admin", "operator", "root", "bearer", "db", "secret-approver"} & set(seen.values()))
 
     def test_mcp_buffer_plan_uses_the_candidates_step_and_artifact_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1067,7 +1068,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("sdkreg_edits_clijs", sql)
         self.assertIn("(1, 'proposed-east', ST_SetSRID(ST_MakePoint(-104.0, 39.5), 4326))", sql)
         api = mock.Mock()
-        api.request.side_effect = lambda method, path, body: {"apiKey": {"id": f"id-{body['permissions'][-1]}"}, "key": f"key-{body['name']}"}
+        api.request.side_effect = lambda method, path, body: {"apiKey": {"id": f"id-{body['permissions'][-1]}", "kind": body["kind"]}, "key": f"key-{body['name']}"}
         principals = regression.mint_principals(api, "t1")
         self.assertEqual({name: value["id"] for name, value in principals.items()},
                          {"proposer": "id-admin:write", "approver": "id-admin:approve", "agent": "id-read:*"})
@@ -1084,6 +1085,9 @@ class WorkflowTests(unittest.TestCase):
         env = regression.driver_env({}, api_key="k", bearer="b", db_password="p", plan_path=Path("/tmp/plan.json"),
                                     principals=PRINCIPALS)
         self.assertEqual((env["SDKREG_PROPOSER_KEY"], env["SDKREG_APPROVER_KEY"]), ("secret-proposer", "secret-approver"))
+        with mock.patch.dict(os.environ, {regression.agent_keys().ADMITTED: env[regression.agent_keys().ADMITTED]}):
+            self.assertEqual([regression.agent_keys().is_admitted(key) for key in ("secret-proposer", "secret-approver", "k")],
+                             [True, False, False])
 
     def test_the_interop_identity_that_opens_an_mcp_session_is_an_agent_key(self):
         interop = json.loads((HERE / "interop/fixture.v1.json").read_text())
@@ -1095,7 +1099,15 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(driver=driver):
                 self.assertNotRegex(source, r"(McpProxySession|mcp_session|session)\([^)]*\broot\b")
         self.assertNotIn("SDKREG_API_KEY", (HERE / "drivers/mcp/driver.py").read_text())
-        self.assertIn("agent", regression.PRINCIPAL_GRANTS["agent"])
+        self.assertEqual(tuple(regression.PRINCIPAL_GRANTS["agent"]), regression.agent_keys().FULL_AGENT_GRANTS)
+
+    def test_the_module_loads_without_the_tools_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for module in HERE.glob("*.py"):
+                shutil.copy(module, folder)
+            run = subprocess.run([sys.executable, "-c", "import regression, mcp_managed_identity_fixture"], cwd=folder,
+                                 capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_workflow_policy_overlay_gates_only_service_publish(self):
         overlay = (HERE / "compose.sdk-regression.yml").read_text()

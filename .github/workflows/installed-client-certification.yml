@@ -26,6 +26,7 @@ on:
       - certification/installed-clients/**
       - e2e/harness/seed/**
       - certification/terminal-journey/probes.py
+      - tools/agent_key.py
       - e2e/scenarios/geoservices_error_surfacing/probes/**
       - .github/workflows/installed-client-certification.yml
 

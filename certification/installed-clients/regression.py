@@ -295,16 +295,24 @@ def publish_harness(api: AdminApi, fixture: dict[str, Any], slugs: list[str], db
     return published
 
 
+def agent_keys():
+    """tools/agent_key.py, loaded on use: other repositories take this file without tools/ and create no key."""
+    tools = str(HERE.parents[1] / "tools")
+    if tools not in sys.path:
+        sys.path.append(tools)
+    import agent_key
+    return agent_key
+
+
 def mint_principal(api: AdminApi, tag: str, name: str) -> dict[str, str]:
     """One short-lived API key with the named principal's grants, as {"id", "key"}."""
-    expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
-    created = api.request("POST", "/api/v1/admin/api-keys/", {
-        "name": f"sdkreg-{tag}-{name}", "permissions": PRINCIPAL_GRANTS[name], "expiresAt": expires})
-    key_id = (created.get("apiKey") or {}).get("id") if isinstance(created, dict) else None
-    key = created.get("key") if isinstance(created, dict) else None
-    if not isinstance(key_id, str) or not key_id or not isinstance(key, str) or not key:
-        raise RegressionError(f"harness could not mint the {name} principal")
-    return {"id": key_id, "key": key}
+    keys = agent_keys()
+    try:
+        issued = keys.issue_key(lambda body: api.request("POST", keys.API_KEYS + "/", body),
+                                keys.KeyRequest(f"sdkreg-{tag}-{name}", tuple(PRINCIPAL_GRANTS[name])))
+    except ValueError as exc:
+        raise RegressionError(f"harness could not mint the {name} principal: {exc}") from exc
+    return {"id": issued.id, "key": issued.secret}
 
 
 def mint_principals(api: AdminApi, tag: str) -> dict[str, dict[str, str]]:
@@ -575,8 +583,12 @@ def driver_env(base: dict[str, str], *, api_key: str, bearer: str, db_password: 
     env = {key: value for key, value in base.items() if not key.startswith("SDKREG_")}
     env.update({"SDKREG_PLAN": str(plan_path), "SDKREG_API_KEY": api_key, "SDKREG_BEARER": bearer,
                 "SDKREG_DB_PASSWORD": db_password})
+    keys = agent_keys()
     for name, value in (principals or {}).items():
         env[f"SDKREG_{name.upper()}_KEY"] = value["key"]
+        if keys.AGENT_GRANT in PRINCIPAL_GRANTS[name]:
+            keys.admit_granted_key(PRINCIPAL_GRANTS[name], value["key"])
+    env[keys.ADMITTED] = os.environ.get(keys.ADMITTED, "")
     return env
 
 

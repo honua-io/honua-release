@@ -1,16 +1,20 @@
 """HTTP access to one installed Honua stack, and the layers a live round creates and removes on it."""
 from __future__ import annotations
 
-import json
-import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import sys
 
 import requests
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from agent_key import API_KEYS, KeyRequest, issue_key, mcp_path  # noqa: E402
+
 TIMEOUT_SECONDS = 120
 EDITING = ["Query", "Create", "Update", "Delete", "Editing"]
-# /mcp accepts only a key with the agent grant.
-AGENT_GRANTS = ["agent", "admin:read", "admin:write", "read:*"]
+KEY_LIFETIME_SECONDS = 6 * 3600
 OGC_CRS = "http://www.opengis.net/def/crs/EPSG/0/{}"
 
 
@@ -36,6 +40,9 @@ class StackClient:
 
     def post(self, path: str, **kwargs) -> requests.Response:
         return self.request("POST", path, **kwargs)
+
+    def mcp(self, agent_key: str, message: dict, headers: dict) -> requests.Response:
+        return self.post(mcp_path(agent_key), key=agent_key, headers=headers, json=message)
 
     def json(self, method: str, path: str, **kwargs) -> dict:
         response = self.request(method, path, **kwargs)
@@ -131,12 +138,11 @@ class RoundResources:
         return PublishedLayer(data["storageLayerId"], request.service, data["serviceLayerIndex"],
                               request.layer_name, imported["storedSrid"])
 
-    def create_key(self, suffix: str, permissions: list[str]) -> tuple[str, str]:
-        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 6 * 3600))
-        data = self.stack.admin_data("POST", "/api-keys", json={
-            "name": self.name(suffix), "permissions": permissions, "expiresAt": expires})
-        self.keys.append(data["apiKey"]["id"])
-        return data["apiKey"]["id"], data["key"]
+    def create_key(self, suffix: str, permissions: Iterable[str]) -> tuple[str, str]:
+        issued = issue_key(lambda body: self.stack.json("POST", API_KEYS, json=body)["data"],
+                           KeyRequest(self.name(suffix), tuple(permissions), KEY_LIFETIME_SECONDS))
+        self.keys.append(issued.id)
+        return issued.id, issued.secret
 
     def revoke_key(self, key_id: str) -> int:
         return self.stack.request("POST", f"/api/v1/admin/api-keys/{key_id}/revoke").status_code

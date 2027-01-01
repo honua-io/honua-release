@@ -35,8 +35,9 @@ def test_unmatched_ogc_and_stac_paths_return_a_problem(stack, source_layer, path
     ("PUT", "/mcp"),
     ("DELETE", "/api/v1/admin/services/{service}/layers/{index}/export?format=csv"),
 ])
-def test_a_wrong_method_is_refused_with_a_body_and_allow(stack, projected_layer, method, path):
-    response = stack.request(method, path.format(service=projected_layer.service, index=projected_layer.index))
+def test_a_wrong_method_is_refused_with_a_body_and_allow(stack, projected_layer, agent_key, method, path):
+    response = stack.request(method, path.format(service=projected_layer.service, index=projected_layer.index),
+                             key=agent_key if path == "/mcp" else None)
     assert response.status_code == 405 and has_document(response) and response.headers.get("Allow")
 
 

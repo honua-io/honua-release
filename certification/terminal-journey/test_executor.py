@@ -22,6 +22,7 @@ import executor
 import oracles
 import stages
 import transport as transport_module
+from agent_key import is_admitted
 from transport import ExecutionError, Transport, safe_url
 import mcp_frame_fixtures as frames  # importable once transport has added tools/ to the path
 
@@ -1301,7 +1302,7 @@ def test_local_fixture_mints_expiring_keys_and_fresh_signed_proposer_and_other_t
         assert kwargs["body"]["permissions"] == expected
         assert "expiresAt" in kwargs["body"]
         transport.get_json.return_value = {"data": {"permissions": expected, "status": "active", "canAuthenticate": True}}
-        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name}}}).encode(), 201
+        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name, "kind": kwargs["body"]["kind"]}}}).encode(), 201
     transport.http.side_effect = mint
     with mock.patch.object(local_fixture, "Transport", return_value=transport), \
             mock.patch.object(local_fixture, "_grant_author_role") as author_role:
@@ -1343,8 +1344,19 @@ def test_every_principal_that_calls_a_tool_holds_an_agent_credential():
     assert callers == {"agent", "proposer"}
     assert all("agent" in local_fixture.GRANTS[name] for name in callers)
     assert "agent" not in local_fixture.GRANTS["operator"]
-    token = local_fixture._tenant_token("k" * 32, subject="s", tenant="t", role="r").split(".")[1]
-    assert json.loads(base64.urlsafe_b64decode(token + "=="))["client_type"] == "agent"
+    signing_key = "k" * 32
+    for agent in (local_fixture._studio_author_token(signing_key, "public"), local_fixture._other_tenant_token(signing_key)):
+        assert token_claims(agent)["client_type"] == "agent" and is_admitted(agent)
+
+
+def test_a_persons_token_carries_no_agent_mark():
+    import local_fixture
+    person = local_fixture._tenant_token("k" * 32, {"sub": "customer", "tenant_id": "public", "role": "admin"})
+    assert not {"client_type", "actor_type"} & set(token_claims(person)) and not is_admitted(person)
+
+
+def token_claims(token):
+    return json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
 
 
 def test_setup_discovery_presents_a_short_lived_agent_key_never_the_admin_password():
@@ -1352,7 +1364,7 @@ def test_setup_discovery_presents_a_short_lived_agent_key_never_the_admin_passwo
     import run
     target = {"adminPassword": {"env": "UNIT_ADMIN", "default": "admin-password"}, "endpoints": {"mcp": "/mcp"}}
     transport = mock.Mock()
-    transport.http.return_value = (json.dumps({"data": {"key": "agent-key", "apiKey": {"id": "key-1"}}}).encode(), 201)
+    transport.http.return_value = (json.dumps({"data": {"key": "agent-key", "apiKey": {"id": "key-1", "kind": "agent"}}}).encode(), 201)
     with mock.patch.object(local_fixture, "Transport", return_value=transport), \
             mock.patch.object(discovery, "capture_setup_view", return_value={"status": "pass"}) as capture:
         run.discover_setup_view(target, "https://cell.invalid", None)
@@ -1396,7 +1408,7 @@ def test_cloud_cell_without_a_tenant_fixture_keeps_granting_its_proposer_keys_st
         name = kwargs["body"]["name"].rsplit("-", 1)[1]
         transport.get_json.return_value = {"data": {"permissions": local_fixture.GRANTS[name], "status": "active",
                                                     "canAuthenticate": True}}
-        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name}}}).encode(), 201
+        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name, "kind": kwargs["body"]["kind"]}}}).encode(), 201
     transport.http.side_effect = mint
     with mock.patch.object(local_fixture, "Transport", return_value=transport), \
             mock.patch.object(local_fixture, "_grant_author_role") as author_role:

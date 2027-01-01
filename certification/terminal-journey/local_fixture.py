@@ -20,11 +20,11 @@ import secrets
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import discovery
 import probes
+from agent_key import AGENT_GRANT, API_KEYS, KeyRequest, admit_granted_key, issue_key
 from transport import ExecutionError, Transport
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -274,31 +274,39 @@ def _bootstrap(target):
 TENANT_TOKEN_SCOPE = "honua.mcp.read honua.mcp.create honua.mcp.update honua.mcp.publish"
 
 
-def _tenant_token(signing_key, *, subject, tenant, role):
+def _tenant_token(signing_key, claims):
+    """A bearer for the caller named by `claims`: sub, tenant_id, role, and client_type when that caller is an agent."""
     def encode(value):
         return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).rstrip(b"=")
     now = int(time.time())
     body = encode({"alg": "HS256", "typ": "JWT"}) + b"." + encode({
-        "iss": ISSUER, "aud": AUDIENCE, "sub": subject, "tenant_id": tenant,
-        "role": role, "scope": TENANT_TOKEN_SCOPE, "client_type": "agent",
+        "iss": ISSUER, "aud": AUDIENCE, **claims, "scope": TENANT_TOKEN_SCOPE,
         "iat": now, "nbf": now, "exp": now + 300, "jti": secrets.token_hex(16)})
     signature = base64.urlsafe_b64encode(hmac.new(signing_key.encode(), body, hashlib.sha256).digest()).rstrip(b"=")
     return "Bearer " + (body + b"." + signature).decode()
 
 
+def _studio_author_token(signing_key, tenant):
+    return _tenant_token(signing_key, {"sub": TENANT_FIXTURE["subject"], "tenant_id": tenant, "role": AUTHOR_ROLE,
+                                       "client_type": "agent"})
+
+
 def _other_tenant_token(signing_key):
-    return _tenant_token(signing_key, subject="journey-other-tenant", tenant="journey-other", role="user")
+    return _tenant_token(signing_key, {"sub": "journey-other-tenant", "tenant_id": "journey-other", "role": "user",
+                                       "client_type": "agent"})
 
 
 def _mint_key(transport, name, grants):
-    raw, _ = transport.http("POST", "/api/v1/admin/api-keys/", principal="bootstrap", expected=(201,), body={
-        "name": name, "permissions": grants,
-        "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
-    created = json.loads(raw)["data"]
-    key_id, key = created["apiKey"]["id"], created["key"]
-    if not isinstance(key_id, str) or not KEY_ID.match(key_id) or not isinstance(key, str) or not key:
+    def create(body):
+        raw, _ = transport.http("POST", API_KEYS + "/", principal="bootstrap", expected=(201,), body=body)
+        return json.loads(raw)["data"]
+    try:
+        issued = issue_key(create, KeyRequest(name, tuple(grants)))
+    except ValueError as exc:
+        raise ExecutionError("mint journey principals", str(exc)) from exc
+    if not KEY_ID.match(issued.id):
         raise ExecutionError("mint journey principals", "candidate returned no bounded key identity")
-    return key_id, key
+    return issued.id, issued.secret
 
 
 @contextlib.contextmanager
@@ -349,20 +357,19 @@ def credentials(target, workdir, base_url, *, mint=False, tenant_signing_key=Non
             if (sorted(effective["permissions"]) != sorted(grants) or effective["status"] != "active"
                     or effective["canAuthenticate"] is not True):
                 raise ExecutionError("mint journey principals", "candidate effective permissions differ from fixture grants")
+    for name, key in private["keys"].items():
+        if AGENT_GRANT in GRANTS[name]:
+            admit_granted_key(GRANTS[name], key)
     resolved.update(private["keys"])
     if tenant_fixture is not None:
         # Subject and role are identical. Only the signed tenant differs; every request gets a
         # fresh jti without weakening the candidate's token replay policy.
         for name, tenant in (("proposer", TENANT_FIXTURE["authorTenant"]),
                              ("other-tenant", TENANT_FIXTURE["otherTenant"])):
-            resolved[name] = lambda tenant=tenant: _tenant_token(
-                tenant_signing_key, subject=TENANT_FIXTURE["subject"], tenant=tenant,
-                role=TENANT_FIXTURE["role"])
+            resolved[name] = lambda tenant=tenant: _studio_author_token(tenant_signing_key, tenant)
     elif private.get("signingKey"):
         # A fresh single-use bearer avoids weakening the candidate's replay protection.
-        resolved["proposer"] = lambda: _tenant_token(
-            private["signingKey"], subject=TENANT_FIXTURE["subject"], tenant=TENANT_FIXTURE["authorTenant"],
-            role=AUTHOR_ROLE)
+        resolved["proposer"] = lambda: _studio_author_token(private["signingKey"], TENANT_FIXTURE["authorTenant"])
         resolved["other-tenant"] = lambda: _other_tenant_token(private["signingKey"])
     return resolved
 

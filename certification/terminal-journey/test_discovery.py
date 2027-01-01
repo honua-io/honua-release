@@ -13,6 +13,11 @@ import discovery
 import live_driver
 import stages
 import probes
+from agent_key import NotAnAgentCredential, admit_granted_key
+
+AGENT_KEYS = ("ephemeral-test-key", "wrong", "proposer-key", "k")
+for value in AGENT_KEYS:
+    admit_granted_key(["agent"], value)
 
 
 def tool(name="one", description="Original μ <descriptor>"):
@@ -238,6 +243,14 @@ class HttpSessionTests(unittest.TestCase):
         session.close()
         self.assertTrue(all(session_id == "actual-issued-session" for _, session_id in self.requests[1:]))
         self.assertEqual(self.requests[1][0]["method"], "notifications/initialized")
+
+    def test_a_credential_that_is_not_an_agents_is_never_sent(self):
+        for open_session in (lambda: discovery.HttpSession(self.url, "admin-password").initialize(),
+                             lambda: probes.McpProxySession("proxy", self.url, {"HONUA_API_KEY": "admin-password"}),
+                             lambda: probes.McpProxySession("proxy", self.url, {"HONUA_MCP_AUTH_TOKEN": "a.b.c"})):
+            with self.assertRaises(NotAnAgentCredential):
+                open_session()
+        self.assertEqual(self.requests, [])
 
     def test_wrong_credential_is_not_session_authority(self):
         with self.assertRaisesRegex(discovery.DiscoveryError, "401"):

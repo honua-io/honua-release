@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from grpc_web import FeatureServiceClient, compile_feature_service
-from live_stack import AGENT_GRANTS, EDITING, PublishRequest, RoundResources, StackClient
+from live_stack import EDITING, PublishRequest, RoundResources, StackClient
+from agent_key import READING_AGENT_GRANTS
 
 FAILED_LOGIN_BUDGET = 9
 ANCHOR = {"x": 547832.577, "y": 4173444.324, "z": 99.01}
@@ -128,7 +129,7 @@ def reader_key(resources, projected_layer) -> str:
 
 @pytest.fixture(scope="session")
 def agent_key(resources) -> str:
-    return resources.create_key("agent", AGENT_GRANTS)[1]
+    return resources.create_key("agent", READING_AGENT_GRANTS)[1]
 
 
 @pytest.fixture(scope="session")

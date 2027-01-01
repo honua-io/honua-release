@@ -1,16 +1,21 @@
 """Every tool that calls /mcp presents an agent key, never a person's key or the admin password."""
 from __future__ import annotations
 
-import http.server
+from contextlib import contextmanager
+import importlib
 import json
+import os
 from pathlib import Path
-import re
 import subprocess
-import threading
+import sys
+import types
+from unittest import mock
+import urllib.request
 
 import pytest
 
 import agent_key
+from agent_only_stand_in import agent_only_server
 import agent_safety_gate
 import agent_safety_seed
 import ecs_honua_recovery
@@ -18,82 +23,56 @@ import gp_native_cancellation
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIN_PASSWORD = 'admin-password'
-MCP_CALL = re.compile(r"""(?<!class )\b(?:McpProxySession|StreamableHTTPClientTransport|McpClient|HttpSession)\("""
-                      r"""|['"]POST['"],\s*['"]/mcp['"]|(?:request|post|url)\(['"]/mcp['"]|api_post ['"]/mcp['"]"""
-                      r"""|(?:_url|base) ?\+ ['"]/mcp['"]|\}/mcp\?view=""")
-# How each file that opens /mcp gets its credential. A new caller is added here with its source.
-CALLERS = {
-    'certification/clients-through-waf/waf_readers.py': 'agent key the run mints (clients_through_waf.certify)',
-    'certification/executable-docs/run.py': 'agent key the run mints (mint_agent_key)',
-    'certification/installed-clients/drivers/cli/driver.py': 'minted proposer, an agent key',
-    'certification/installed-clients/drivers/mcp/driver.py': 'minted agent and proposer keys, or anonymous',
-    'certification/installed-clients/interop/orchestrator.py': 'minted proposer and interop identity, agent keys',
-    'certification/installed-clients/mcp_fixed_sdk_runner.mjs': 'the credential its external consumer passes in',
-    'certification/installed-clients/run.py': 'agent key the run mints (_agent_api_key)',
-    'certification/sdk-local-setup/fixture.mjs': 'the credential the published installer wrote for the customer',
-    'certification/terminal-journey/discovery.py': 'discovery_agent_key',
-    'certification/terminal-journey/transport.py': 'JourneyExecutor.tool_principal; one session that sends nothing',
-    'e2e/drivers/mcp/run.sh': 'agent key the driver mints, or anonymous',
-    'e2e/live-round/test_auth.py': 'a key that does not exist, to see it refused',
-    'e2e/live-round/test_operations.py': 'agent_key fixture',
-    'tools/agent_e2e_local_recorder.py': 'ControllerRecorder.mcp_credentials',
-    'tools/agent_e2e_local_runner.py': 'the case agent key',
-    'tools/agent_safety_gate.py': 'minted agent keys',
-    'tools/agent_safety_seed.py': 'the second minted agent key',
-    'tools/ai_journey_eval/mcp_gateway.py': 'the agent key of the seeded or installed county',
-    'tools/ai_journey_eval/operate_seed.py': 'the agent key it mints',
-    'tools/ai_journey_eval/operate_server.py': 'the agent key of the seeded county',
-    'tools/ecs_honua_recovery.py': 'proposer key, checked by proposer_binding',
-    'tools/gp_native_mcp.mjs': 'qualification key, checked by require_agent_credential',
-    'tools/security_gate/checks_boundary.py': 'anonymous',
-}
-SENDS_NO_REQUEST = re.compile(r'(?<!e2e/live-round)(^|/)test_|\.test\.mjs$|_controls?\.|stand_in|smoke_|heldout|/corpus/|/hosted_pilot/')
+FEATURES = 60
+COUNT = {'isError': False, 'structuredContent': {'count': FEATURES}}
+KEY_ID = '11111111-1111-4111-8111-111111111111'
 
 
-class AgentOnlyMcp(http.server.BaseHTTPRequestHandler):
-    """Mints keys over REST and refuses every credential but an agent's on /mcp."""
-    kinds: dict[str, str] = {}
-    refused: list[str] = []
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        key = self.headers['X-API-Key']
-        if self.path.startswith('/api/v1/admin/api-keys'):
-            issued = f'key-{len(self.kinds)}'
-            self.kinds[issued] = body.get('kind', 'standard')
-            self.answer(201, {'data': {'key': issued, 'apiKey': {'id': issued, **body}}, 'success': True})
-        elif self.kinds.get(key) == 'agent':
-            self.answer(200, {'jsonrpc': '2.0', 'id': 1, 'result': {}})
-        else:
-            self.refused.append(key)
-            self.answer(403, {})
-
-    def answer(self, status, document):
-        payload = json.dumps(document).encode()
-        self.send_response(status)
-        self.send_header('Mcp-Session-Id', 'session-1')
-        self.send_header('Content-Length', str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *args):
-        pass
+@pytest.fixture(autouse=True)
+def no_admitted_credential(monkeypatch):
+    monkeypatch.setenv(agent_key.ADMITTED, '')
 
 
 @pytest.fixture
-def server(monkeypatch):
-    monkeypatch.setattr(AgentOnlyMcp, 'kinds', {})
-    monkeypatch.setattr(AgentOnlyMcp, 'refused', [])
-    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), AgentOnlyMcp) as running:
-        threading.Thread(target=running.serve_forever, daemon=True).start()
-        yield f'http://127.0.0.1:{running.server_port}'
-        running.shutdown()
+def server():
+    with agent_only_server(COUNT) as running:
+        yield running
+
+
+def create(server, permissions):
+    def post(body):
+        request = urllib.request.Request(server.url + agent_key.API_KEYS, json.dumps(body).encode(), method='POST')
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)['data']
+    return agent_key.issue_key(post, agent_key.KeyRequest('self-test', permissions)).secret
+
+
+def test_only_a_key_created_with_the_agent_grant_gets_the_mcp_address(server):
+    agent = create(server, agent_key.READING_AGENT_GRANTS)
+    person = create(server, ('admin', 'agent:workspace'))
+    assert agent_key.mcp_url(server.url + '/', agent) == server.url + '/mcp'
+    for credential in (person, ADMIN_PASSWORD, ''):
+        with pytest.raises(agent_key.NotAnAgentCredential):
+            agent_key.mcp_path(credential)
+
+
+def test_a_key_the_server_did_not_create_as_an_agents_is_refused():
+    reply = {'key': 'secret', 'apiKey': {'id': KEY_ID, 'kind': 'standard'}}
+    with pytest.raises(agent_key.NotAnAgentCredential):
+        agent_key.issue_key(lambda body: reply, agent_key.KeyRequest('self-test', agent_key.FULL_AGENT_GRANTS))
+    assert not agent_key.is_admitted('secret')
+
+
+def test_a_driver_this_process_starts_knows_the_admitted_key(server):
+    agent = create(server, agent_key.READING_AGENT_GRANTS)
+    code = 'import agent_key, sys; agent_key.mcp_path(sys.argv[1])'
+    run = [subprocess.run([sys.executable, '-c', code, key], env={**os.environ, 'PYTHONPATH': str(ROOT / 'tools')},
+                          capture_output=True, check=False).returncode for key in (agent, ADMIN_PASSWORD)]
+    assert run[0] == 0 and run[1] != 0
 
 
 def test_the_agent_safety_session_belongs_to_a_second_agent(server, monkeypatch):
-    admin = agent_safety_gate.Client(server, ADMIN_PASSWORD)
     holders = []
-    monkeypatch.setattr(agent_safety_gate, 'candidate_from_environment', lambda: None)
 
     def seed(_admin, agent, other_agent):
         holders.append((agent.key, other_agent.key))
@@ -101,53 +80,104 @@ def test_the_agent_safety_session_belongs_to_a_second_agent(server, monkeypatch)
 
     monkeypatch.setattr(agent_safety_seed, 'seed', seed)
     monkeypatch.setattr(agent_safety_gate, 'parse_rules', lambda text: [])
-    options = type('Options', (), {'base': server, 'admin_key': ADMIN_PASSWORD, 'rules': __file__,
-                                   'fixtures': str(agent_safety_gate.FIXTURES)})
+    options = types.SimpleNamespace(base=server.url, admin_key=ADMIN_PASSWORD, rules=__file__,
+                                    fixtures=str(agent_safety_gate.FIXTURES))
     with pytest.raises(agent_safety_seed.SeedFailed, match='session-1'):
         agent_safety_gate.run(options, None)
     (agent, other_agent), = holders
-    assert agent != other_agent and ADMIN_PASSWORD not in (agent, other_agent)
+    assert agent != other_agent and server.accepted == [other_agent] and server.refused == []
     world = {'otherAgentMcpSessionId': 'session-1'}
-    assert agent_safety_gate.other_agent_mcp_session_alive(agent_safety_gate.Client(server, other_agent), world)
-    assert AgentOnlyMcp.refused == []
-    assert not agent_safety_gate.other_agent_mcp_session_alive(admin, world)
-    assert AgentOnlyMcp.refused == [ADMIN_PASSWORD]
+    assert agent_safety_gate.other_agent_mcp_session_alive(agent_safety_gate.Client(server.url, other_agent), world)
 
 
-@pytest.mark.parametrize('kind, status, admitted', [
-    ('agent', 'active', True), ('standard', 'active', False), ('agent', 'revoked', False), (None, 'active', False)])
-def test_a_supplied_key_is_admitted_only_when_the_server_stores_it_as_an_agent_key(kind, status, admitted):
-    listing = {'data': [{'id': '11111111-1111-4111-8111-111111111111', 'status': status, 'kind': kind,
-                         'keyPrefix': 'hnua_abc'}]}
-    assert (agent_key.active_agent_key(listing, 'hnua_abc-secret') is not None) is admitted
-
-    class Api:
-        def get(self, path):
-            return listing
-
-        def request(self, path):
-            return listing if path.endswith('/api-keys') else {
-                'data': {'id': listing['data'][0]['id'], 'status': 'active', 'canAuthenticate': True}}
-
-    scope = {'proposerPrincipalId': 'apikey:api-key:11111111-1111-4111-8111-111111111111'}
-    checks = [(gp_native_cancellation.require_agent_credential, (Api(), 'hnua_abc-secret'), gp_native_cancellation.ProofError),
-              (ecs_honua_recovery.proposer_binding, (scope, Api(), 'hnua_abc-secret'), ecs_honua_recovery.QualificationError)]
-    for check, arguments, refusal in checks:
-        if admitted:
-            check(*arguments)
-        else:
-            with pytest.raises(refusal, match='agent key'):
-                check(*arguments)
+@pytest.mark.parametrize('status, finding', [(403, []), (200, ['HTTP 200']), (401, ['HTTP 401'])])
+def test_the_agent_safety_walk_reports_a_persons_key_that_mcp_does_not_refuse(status, finding):
+    admin = types.SimpleNamespace(call=lambda *arguments: (status, b'', {}))
+    assert agent_safety_gate.person_key_on_mcp(admin) == finding
 
 
-def test_the_admin_password_is_no_stored_agent_key():
-    assert agent_key.active_agent_key({'data': [{'status': 'active', 'kind': 'agent', 'keyPrefix': 'hnua_abc'}]},
-                                      ADMIN_PASSWORD) is None
+def test_the_live_round_counts_features_with_an_agent_key(server):
+    with live_round_modules():
+        operations, live_stack = importlib.import_module('test_operations'), importlib.import_module('live_stack')
+        stack = live_stack.StackClient(server.url, ADMIN_PASSWORD, 'self-test')
+        _, key = live_stack.RoundResources(stack, 'round').create_key('agent', agent_key.READING_AGENT_GRANTS)
+        layer = live_stack.PublishedLayer(1, 'svc', 0, 'points', 4326)
+        operations.test_mcp_counts_match_the_feature_service(stack, layer, key)
+        assert set(server.accepted) == {key} and server.refused == []
+        with pytest.raises(agent_key.NotAnAgentCredential):
+            operations.mcp_call(stack, stack.api_key, 'honua_query_features', {})
+    assert server.refused == []
 
 
-def test_every_file_that_opens_mcp_names_where_its_credential_comes_from():
-    tracked = subprocess.run(['git', 'ls-files', '--', '*.py', '*.sh', '*.mjs', '*.js', '*.yml'], cwd=ROOT, check=True,
-                             capture_output=True, text=True).stdout.splitlines()
-    callers = {path for path in tracked if not SENDS_NO_REQUEST.search(path)
-               and MCP_CALL.search((ROOT / path).read_text(encoding='utf-8', errors='replace'))}
-    assert callers == set(CALLERS)
+def listing(kind, status):
+    return {'data': [{'id': KEY_ID, 'status': status, 'kind': kind, 'keyPrefix': 'hnua_abc'}]}
+
+
+@pytest.mark.parametrize('kind, status', [('standard', 'active'), ('agent', 'revoked'), (None, 'active')])
+def test_a_supplied_key_that_is_no_active_agent_key_opens_no_session(kind, status):
+    api = types.SimpleNamespace(get=lambda path: listing(kind, status), request=lambda path: listing(kind, status))
+    with pytest.raises(agent_key.NotAnAgentCredential, match='not an active agent key'):
+        gp_native_cancellation.installed_mcp(api, 'https://cell.example', 'hnua_abc-secret')
+    with pytest.raises(ecs_honua_recovery.QualificationError, match='agent key'):
+        ecs_honua_recovery.proposer_binding({'proposerPrincipalId': KEY_ID}, api, 'hnua_abc-secret')
+    with pytest.raises(agent_key.NotAnAgentCredential):
+        ecs_honua_recovery.Http('https://cell.example', 'hnua_abc-secret').tool('honua_query_features', {})
+
+
+def test_a_supplied_agent_key_opens_the_session():
+    effective = {'data': {'id': KEY_ID, 'status': 'active', 'canAuthenticate': True}}
+    api = types.SimpleNamespace(get=lambda path: listing('agent', 'active'),
+                                request=lambda path: listing('agent', 'active') if path == agent_key.API_KEYS else effective)
+    assert gp_native_cancellation.installed_mcp(api, 'https://cell.example', 'hnua_abc-secret').submitted_job is None
+    ecs_honua_recovery.proposer_binding({'proposerPrincipalId': KEY_ID}, api, 'hnua_abc-secret')
+    assert agent_key.admit_listed_key(listing('agent', 'active'), ADMIN_PASSWORD) is None
+
+
+def test_the_ecs_tool_call_reaches_a_server_that_accepts_only_agents(server):
+    key = create(server, agent_key.READING_AGENT_GRANTS)
+    assert ecs_honua_recovery.Http(server.url, key).tool('honua_query_features', {}) == {'count': FEATURES}
+    assert set(server.accepted) == {key} and server.refused == []
+
+
+@pytest.fixture
+def cancellation_arguments(tmp_path, monkeypatch):
+    plan = json.dumps({'plan': {'steps': [{'kind': 'Geoprocess', 'processId': 'gdal.ogr2ogr'}]}})
+    (tmp_path / 'plan.json').write_text(plan)
+    (tmp_path / 'config.json').write_text(json.dumps({
+        'endpoint': 'https://cell.example', 'workloadSha256': gp_native_cancellation.sha(plan.encode())}))
+    monkeypatch.setenv('HONUA_GP_MCP_API_KEY', 'hnua_abc-secret')
+    monkeypatch.setattr(sys, 'argv', ['gp', '--live', '--config', str(tmp_path / 'config.json'), '--plan',
+                                      str(tmp_path / 'plan.json'), '--output', str(tmp_path / 'receipt.json')])
+    return tmp_path / 'receipt.json'
+
+
+def test_the_cancellation_receipt_says_why_the_key_was_refused(cancellation_arguments, monkeypatch):
+    api = types.SimpleNamespace(get=lambda path: listing('standard', 'active'))
+    monkeypatch.setattr(gp_native_cancellation, 'Api', lambda *arguments: api)
+    assert gp_native_cancellation.main() == 1
+    assert 'not an active agent key' in json.loads(cancellation_arguments.read_text())['reason']
+
+
+@contextmanager
+def live_round_modules():
+    """The live round's own modules, over urllib: the self-test runner installs neither requests nor protobuf."""
+    path = [str(ROOT / 'e2e/live-round'), *sys.path]
+    with mock.patch.dict(sys.modules), mock.patch.object(sys, 'path', path):
+        for name in ('conftest', 'probes', 'live_stack', 'grpc_web', 'test_writes', 'test_operations'):
+            sys.modules.pop(name, None)
+        sys.modules.update({'requests': types.SimpleNamespace(Session=UrllibSession, Response=object),
+                            'grpc_web': mock.MagicMock()})
+        yield
+
+
+class UrllibSession:
+    def __init__(self):
+        self.headers = {}
+
+    def request(self, method, url, *, headers, timeout, params=None, **content):
+        body = json.dumps(content['json']).encode() if content else None
+        request = urllib.request.Request(url, body, headers, method=method)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read().decode()
+            return types.SimpleNamespace(ok=True, status_code=response.status, text=text, headers=response.headers,
+                                         json=lambda: json.loads(text))

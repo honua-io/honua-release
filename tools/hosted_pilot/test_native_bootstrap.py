@@ -80,6 +80,7 @@ class CredentialCustody(unittest.TestCase):
             self.assertNotIn(value, receipt['keys']['setup']['permissions'])
         self.assertEqual(receipt['target'], {'targetId': 'native-target'})
         self.assertNotIn('admin:write', receipt['keys']['agent']['permissions'])
+        self.assertEqual([kind for kind, key in receipt['keys'].items() if 'agent' in key['permissions']], ['agent'])
         self.assertFalse(receipt['qualification'])
 
     def test_restore_is_not_inferred_from_composition_or_publication_permissions(self):

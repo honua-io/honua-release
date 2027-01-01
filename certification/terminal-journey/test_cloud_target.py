@@ -197,7 +197,7 @@ class AdminApiPeer:
                 if self.path == "/api/v1/admin/api-keys/":
                     key_id = f"0000000{len(peer.keys)}-aaaa-bbbb-cccc-dddddddddddd"
                     peer.keys[key_id] = {"permissions": body["permissions"], "name": body["name"]}
-                    return self._reply(201, {"data": {"apiKey": {"id": key_id}, "key": f"hk_minted_{len(peer.keys)}"}})
+                    return self._reply(201, {"data": {"apiKey": {"id": key_id, "kind": body["kind"]}, "key": f"hk_minted_{len(peer.keys)}"}})
                 key_id = self.path.split("/")[5]
                 if peer.revoke_status != 200 and (peer.revoke_failures is None or peer.revoke_failures > 0):
                     if peer.revoke_failures is not None:
@@ -289,7 +289,7 @@ class CloudPrincipalTests(unittest.TestCase):
         transport.http.side_effect = [
             (json.dumps({"data": {"roleId": "role-1"}}).encode(), 201),
             (json.dumps({"data": local_fixture.AUTHOR_GRANTS}).encode(), 200),
-            (json.dumps({"data": {"apiKey": {"id": "../../roles/x"}, "key": "hk"}}).encode(), 201)]
+            (json.dumps({"data": {"apiKey": {"id": "../../roles/x", "kind": "agent"}, "key": "hk"}}).encode(), 201)]
         with mock.patch.object(local_fixture, "Transport", return_value=transport):
             with self.assertRaises(ExecutionError):
                 local_fixture.credentials(cloud(), self.workdir, "https://cell.invalid", mint=True)

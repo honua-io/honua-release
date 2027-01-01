@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import probes
+from agent_key import mcp_path
 
 VIEW_KEY = "honua.io/workflow-view"
 MAX_TOOLS = 48
@@ -266,6 +267,7 @@ class HttpSession:
         self.opener = urllib.request.build_opener(_NoRedirect())
 
     def request(self, method: str, params: dict | None = None) -> tuple[dict, bytes]:
+        mcp_path(self.credential)
         self.next_id += 1
         body = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
         if params is not None:

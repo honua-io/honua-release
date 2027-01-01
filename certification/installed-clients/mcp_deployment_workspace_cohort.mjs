@@ -35,7 +35,7 @@ function readOwnedCredential(path, receipt, salt, profile, serviceId) {
     if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs
       || value.keyId !== receipt.keyId || value.name !== receipt.name || value.profile !== profile
       || value.serviceId !== undefined
-      || !isDeepStrictEqual(receipt.permissions, profile === "admin" ? ["admin"] : ["read:*", `execute:${serviceId}/geometry.area`])
+      || !isDeepStrictEqual(receipt.permissions, profile === "admin" ? ["agent", "admin"] : ["agent", "read:*", `execute:${serviceId}/geometry.area`])
       || value.credentialSalt !== salt || !isDeepStrictEqual(value.candidate, receipt.candidate)
       || value.receiptSha256 !== hash(pythonJson(receipt)) || !/^hnua_[A-Za-z0-9_-]{43}$/.test(value.key ?? "")) throw new Error("private key lost its original public fixture binding");
     const record = JSON.parse(Buffer.from(receipt.identity.recordBytesBase64, "base64").toString("utf8"));

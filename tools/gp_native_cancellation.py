@@ -21,7 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "e2e"))
-from agent_key import active_agent_key  # noqa: E402
+from agent_key import API_KEYS, NotAnAgentCredential, admit_listed_key, mcp_path  # noqa: E402
 from runner.update_rollback import Api, ProofError, checked, require
 
 SCHEMA = "honua.aws-native-gp-cancellation/v1"
@@ -411,6 +411,7 @@ class InstalledMcp:
     def __init__(self, endpoint, credential, *, run=subprocess.run):
         self.endpoint, self.credential, self.run = endpoint, credential, run
         self.submitted_job = None
+        mcp_path(credential)
         lock = ROOT / "certification/sources/geospatial-mcp/package-lock.json"
         require(sha(lock.read_bytes()) == CLIENT_LOCK, "maintained MCP client lock changed without review")
 
@@ -427,9 +428,11 @@ class InstalledMcp:
         return value
 
 
-def require_agent_credential(api, credential):
-    require(active_agent_key(api.get("/api/v1/admin/api-keys"), credential) is not None,
-            "HONUA_GP_MCP_API_KEY is not an active agent key, the only kind /mcp accepts")
+def installed_mcp(api, endpoint, credential):
+    """The installed client, for a key the server lists as an active agent key."""
+    if admit_listed_key(api.get(API_KEYS), credential) is None:
+        raise NotAnAgentCredential("HONUA_GP_MCP_API_KEY is not an active agent key, the only kind /mcp accepts")
+    return InstalledMcp(endpoint, credential)
 
 
 def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.time, polls=60, late_seconds=15):
@@ -549,11 +552,12 @@ def main():
                 and plan["plan"]["steps"][0].get("processId") == "gdal.ogr2ogr", "reviewed filesystem-only native conversion required")
         key = os.environ.get("HONUA_GP_MCP_API_KEY", "")
         api = Api(config["endpoint"], key)
-        require_agent_credential(api, key)
-        mcp = InstalledMcp(config["endpoint"], key)
+        mcp = installed_mcp(api, config["endpoint"], key)
         receipt = run_cell(config, AwsObserver(config), api, mcp, plan)
         receipt["configurationSha256"] = sha(config_bytes)
         receipt["producerSha256"] = sha(Path(__file__).read_bytes())
+    except NotAnAgentCredential as exc:
+        receipt["reason"] = str(exc)
     except (ProofError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         receipt["reason"] = "native-cancellation-proof-incomplete"
     finally:

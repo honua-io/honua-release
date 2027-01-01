@@ -10,6 +10,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agent_key import admit_granted_key
 from gp_native_cancellation import AwsObserver, InstalledMcp, CLIENT_LOCK, ProofError, efs_mount, observation, run_cell
 
 NOW = 1792350000
@@ -22,6 +23,11 @@ BARRIER_SHA = hashlib.sha256((READY_SHA + "\n" + ENTRY_SHA).encode("ascii")).hex
 PROCESS = {"workerId": "worker-1", "worker": {"pid": 100, "parentPid": 1, "startTicks": 10},
            "child": {"pid": 200, "parentPid": 100, "startTicks": 20}, "bootId": "12345678-1234-1234-1234-123456789abc", "pidNamespace": 1,
            "barrierSha256": BARRIER_SHA, "scratchRelative": "job-1"}
+
+
+@pytest.fixture(autouse=True)
+def admitted_agent_key():
+    admit_granted_key(["agent"], "private-control-value")
 
 
 def installed_client_response():

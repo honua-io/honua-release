@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_key import mcp_url
+
 
 class ProjectionError(ValueError):
     pass
@@ -506,7 +508,7 @@ class ControllerRecorder:
             client = self._mcp_factory(self, principal)
         else:
             from agent_e2e_mcp import Client
-            client = Client(self.base_url + '/mcp', credential_env=env, credential_kind='api-key', timeout=120)
+            client = Client(mcp_url(self.base_url, os.environ[env]), credential_env=env, credential_kind='api-key', timeout=120)
         self._pending[step] = (principal, 'POST', '/mcp')
         error = None
         try:

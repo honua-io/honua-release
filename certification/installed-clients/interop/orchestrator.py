@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "certification" / "terminal-journey"), str(ROOT / "e2e" / "harness" / "lib")]
 import human_approval  # noqa: E402
 import probes  # noqa: E402
+import agent_key  # noqa: E402
 
 # The suite's oracles (installed-clients/oracles.py) shadow the journey's module of the same name.
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
@@ -675,6 +676,7 @@ class Interop:
             private = secret.is_file() and stat.S_IMODE(secret.stat().st_mode) & 0o077 == 0
             if resource.get("id") and secret.is_file():
                 state["key"] = resource["id"]
+                agent_key.admit_granted_key(identity["permissions"], secret.read_text().strip())
             return {"keyId": resource.get("id"), "status": resource.get("status"), "permissions": resource.get("permissions"),
                     "secretWritten": created.get("secretWritten"), "secretPrivate": private}
         step(scenario, "mint", mint, state)

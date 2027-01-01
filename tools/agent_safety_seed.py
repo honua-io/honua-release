@@ -24,6 +24,7 @@ import urllib.parse
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'e2e/harness/lib'))
+from agent_key import mcp_path  # noqa: E402
 import human_approval  # noqa: E402
 
 TABLES = ('agent_safety_probe', 'agent_safety_probe_pub')
@@ -163,7 +164,7 @@ def agent_preview(admin, agent) -> dict:
 
 def seed_other_agent_mcp_session(other_agent) -> dict:
     """An MCP session another agent holds: the walked agent must not be able to end it."""
-    status, _, headers = other_agent.call('POST', '/mcp', {
+    status, _, headers = other_agent.call('POST', mcp_path(other_agent.key), {
         'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
         'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'agent-safety-seed', 'version': '1'}}},
         {'Accept': 'application/json, text/event-stream'})
