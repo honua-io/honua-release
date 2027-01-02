@@ -6,7 +6,7 @@ bootstrap and preserves the selected image/source, package, wire and caller
 identities. The thin protected consumer belongs in geospatial-mcp#133.
 
 The seven actual calls read the process catalog, request the known canned demo
-with a full managed caller and a normal `read:*` caller, request an unmatched
+with a full managed agent caller and an agent caller limited to `read:*`, request an unmatched
 intent, validate a separate hand-authored metric buffer, and check invalid and
 fresh anonymous refusals. The canned demo retains its fixed filter, DAG, nested
 warning codes and top-level typed warning messages. Both demo responses must

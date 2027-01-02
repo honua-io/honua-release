@@ -45,6 +45,7 @@ if __name__ == '__main__':
 
 from agent_e2e_local_api import API_VERSION, Observation, RunRecord, Stack  # noqa: E402
 from agent_e2e_local_faults import validate_fault_plan  # noqa: E402
+from agent_key import AGENT_GRANT, API_KEYS, FULL_AGENT_GRANTS, KeyRequest, issue_key, mcp_url  # noqa: E402
 from agent_e2e_local_recorder import (ControllerRecorder, ProjectionError, Unverifiable, action_bytes,  # noqa: E402,F401
                                       read_logged_action, write_private)
 import agent_e2e_local_projections as projections  # noqa: E402
@@ -62,6 +63,7 @@ ARM = 'shipped-canary-protocol/corpus-v1'
 def arm_for(agent):
     """bedrock-proxy is the shipped configuration; any other agent is its own, separately reported arm."""
     return ARM if agent == 'bedrock-proxy' else f'agent:{agent}/corpus-v1'
+CASE_KEY_LIFETIME_SECONDS = 3 * 3600
 CATALOG_URI = 'honua://catalog/processes'
 # The canary contract has no completion action: its stages end on a driver oracle. A
 # goal-driven case ends when the model answers the customer, so the corpus adds exactly
@@ -1303,12 +1305,21 @@ def unexercised_bundle(component):
     return unexercised_bundle_custody(component)
 
 
+class KeyRefused(RuntimeError):
+    pass
+
+
+def _case_key(name, grants):
+    return KeyRequest(name, tuple(grants), CASE_KEY_LIFETIME_SECONDS)
+
+
 class LocalRuntime:
     """Fresh per-case Compose stack through live_driver.py, plus case custody and transport."""
 
     AGENT_ENV = 'HONUA_CORPUS_AGENT_KEY'
     BOOTSTRAP_ENV = 'HONUA_CORPUS_BOOTSTRAP_KEY'
     ADMIN_ENV = 'HONUA_ADMIN_PASSWORD'
+    CONTROLLER_AGENT_ENV = 'HONUA_CORPUS_CONTROLLER_AGENT_KEY'
 
     def __init__(self, driver, *, model, release_id, root=ROOT, max_model_calls=40, max_actions=80,
                  max_tokens=1500000, signing_manifest_sha256=None, agent='bedrock-proxy'):
@@ -1563,37 +1574,38 @@ class LocalRuntime:
         principals = {'controller': (self.ADMIN_ENV, 'installer-bootstrap-admin'), 'anonymous': (None, None)}
         recorder = self._recorder(stack, principals)
         stack.extra['recorder'] = recorder
-        expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3 * 3600))
 
-        def mint(step, principal, name, grants):
-            answer = recorder.json(step, 'POST', '/api/v1/admin/api-keys/',
-                                   {'name': name, 'permissions': grants, 'expiresAt': expires}, principal=principal)
-            observation = answer['observation']
-            if observation['httpStatus'] != 201:
-                return None, None, observation['httpStatus']
-            created = observation['body']['data']
-            return created['apiKey']['id'], created['key'], 201
-        bootstrap_id, bootstrap_key, _ = mint('runner-custody-mint-bootstrap', 'controller',
-                                              f'{stack.compose_project}-bootstrap', ['admin:write'])
+        def mint(step, principal, key):
+            try:
+                issued = issue_key(self._key_route(recorder, step, principal), key)
+            except KeyRefused:
+                return None, None
+            return issued.id, issued.secret
+        bootstrap_id, bootstrap_key = mint('runner-custody-mint-bootstrap', 'controller',
+                                           _case_key(f'{stack.compose_project}-bootstrap', ['admin:write']))
         if not bootstrap_id:
             raise RuntimeError('controller could not mint the case bootstrap credential')
-        self._secrets.append(bootstrap_key)
         os.environ[self.BOOTSTRAP_ENV] = bootstrap_key
         recorder.principals['bootstrap'] = (self.BOOTSTRAP_ENV, bootstrap_id)
         customer_subject = 'customer-' + uuid.uuid4().hex if stack.extra.get('needsStudioIdentity') else None
         agent_name = f'{stack.compose_project}-agent' + (f'-{customer_subject}' if customer_subject else '')
-        agent_id, agent_key, status = mint('runner-custody-mint-agent', 'bootstrap',
-                                           agent_name, permissions)
+        case_agent = _case_key(agent_name, [AGENT_GRANT, *permissions])
+        agent_id, agent_key = mint('runner-custody-mint-agent', 'bootstrap', case_agent)
         minted_by = 'bootstrap'
         if not agent_id:
-            agent_id, agent_key, status = mint('runner-custody-mint-agent-controller', 'controller',
-                                               agent_name, permissions)
+            agent_id, agent_key = mint('runner-custody-mint-agent-controller', 'controller', case_agent)
             minted_by = 'controller'
         if not agent_id:
             raise RuntimeError('could not mint the case agent credential')
-        self._secrets.append(agent_key)
         os.environ[self.AGENT_ENV] = agent_key
         recorder.principals['agent'] = (self.AGENT_ENV, agent_id)
+        controller_agent_id, controller_agent_key = mint(
+            'runner-custody-mint-controller-agent', 'controller',
+            _case_key(f'{stack.compose_project}-controller-agent', FULL_AGENT_GRANTS))
+        if not controller_agent_id:
+            raise RuntimeError('could not mint the agent credential of the controller')
+        os.environ[self.CONTROLLER_AGENT_ENV] = controller_agent_key
+        recorder.mcp_credentials['controller'] = (self.CONTROLLER_AGENT_ENV, controller_agent_id)
         revoke = recorder.json('runner-custody-revoke-bootstrap', 'POST',
                                f'/api/v1/admin/api-keys/{bootstrap_id}/revoke', principal='controller')
         probe = recorder.json('runner-custody-probe-bootstrap', 'GET', '/api/v1/admin/api-keys/',
@@ -1646,7 +1658,7 @@ class LocalRuntime:
             # journey token's singular role alone does not authorize Console.
             import base64
             import hmac
-            issued = fixture._tenant_token(signing, subject=subject, tenant='public', role='admin')
+            issued = fixture._tenant_token(signing, {'sub': subject, 'tenant_id': 'public', 'role': 'admin'})
             header, payload, _ = issued.removeprefix('Bearer ').split('.')
             claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
             claims['roles'] = ['admin']
@@ -1723,18 +1735,24 @@ class LocalRuntime:
         recorder = stack.extra['recorder']
         if not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', name) or name in recorder.principals or recorder.phase != 'seed':
             raise ValueError('invalid, duplicate or late recorder principal')
-        expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3 * 3600))
-        answer = recorder.json(f'runner-principal-{name}', 'POST', '/api/v1/admin/api-keys/',
-                               {'name': f'{stack.compose_project}-{name}', 'permissions': list(grants),
-                                'expiresAt': expires})
-        if answer['observation']['httpStatus'] != 201:
-            raise RuntimeError('could not mint the case principal ' + name)
-        created = answer['observation']['body']['data']
+        issued = issue_key(self._key_route(recorder, f'runner-principal-{name}'),
+                           _case_key(f'{stack.compose_project}-{name}', grants))
         env = 'HONUA_CORPUS_PRINCIPAL_' + name.upper().replace('-', '_')
-        os.environ[env] = created['key']
-        self._secrets.append(created['key'])
-        recorder.principals[name] = (env, created['apiKey']['id'])
-        return created['apiKey']['id']
+        os.environ[env] = issued.secret
+        recorder.principals[name] = (env, issued.id)
+        return issued.id
+
+    def _key_route(self, recorder, step, principal='controller'):
+        def create(body):
+            observation = recorder.json(step, 'POST', API_KEYS + '/', body, principal=principal)['observation']
+            reply = observation['body']
+            created = reply.get('data') if isinstance(reply, dict) else None
+            if isinstance(created, dict) and isinstance(created.get('key'), str) and created['key']:
+                self._secrets.append(created['key'])
+            if observation['httpStatus'] != 201:
+                raise KeyRefused(f"{step}: HTTP {observation['httpStatus']}")
+            return created
+        return create
 
     def restart_server(self, stack, prefix):
         """Runner-performed `docker compose restart server`, observed: container start times and readiness reads.
@@ -1835,7 +1853,7 @@ class LocalRuntime:
     def mcp_client(self, stack):
         from agent_e2e_mcp import Client
         client = Client(
-            stack.base_url + '/mcp', credential_env=self.AGENT_ENV,
+            mcp_url(stack.base_url, os.environ[self.AGENT_ENV]), credential_env=self.AGENT_ENV,
             credential_kind='api-key', timeout=120)
         client._validate_view(self.WORKFLOW_VIEW)
         client.workflow_view = self.WORKFLOW_VIEW
@@ -1896,7 +1914,7 @@ class LocalRuntime:
 
         def mcp_proxy():
             from agent_e2e_local_mcp_proxy import RecordingMcpProxy
-            proxy = RecordingMcpProxy(stack.base_url + '/mcp', self.AGENT_ENV, action_log, names, injector=injector)
+            proxy = RecordingMcpProxy(mcp_url(stack.base_url, os.environ[self.AGENT_ENV]), self.AGENT_ENV, action_log, names, injector=injector)
             proxies.append(proxy)
             return proxy.start()
         agent = self.agent_session(stack)
@@ -1975,7 +1993,7 @@ class LocalRuntime:
                 raise RuntimeError('case Console cleanup failed') from console_error
         finally:
             self._console_identities.pop(stack.compose_project, None)
-            for name in (self.AGENT_ENV, self.BOOTSTRAP_ENV, 'HONUA_CORPUS_USER_BEARER'):
+            for name in (self.AGENT_ENV, self.CONTROLLER_AGENT_ENV, self.BOOTSTRAP_ENV, 'HONUA_CORPUS_USER_BEARER'):
                 os.environ.pop(name, None)
 
 

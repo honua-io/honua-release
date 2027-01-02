@@ -35,7 +35,7 @@ def managed_receipt(role, runtime):
     limited = role == "limited"
     identifier = "22222222-2222-4222-8222-222222222222" if limited else "11111111-1111-4111-8111-111111111111"
     name = "mcp-owned-read-" + ("2" if limited else "1") * 24
-    permissions = ["read:*"] if limited else ["admin"]
+    permissions = ["agent", "read:*"] if limited else ["agent", "admin"]
     key = "controlled-limited-read-key" if limited else "controlled-full-key"
     salt = "a" * 32
     fingerprint = "scrypt:" + salt + ":" + hashlib.scrypt(key.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=32).hex()
@@ -57,15 +57,15 @@ def managed_receipt(role, runtime):
             "revokedAt": None if active else revoked, "observedAt": active_at if active else revoked_at}
 
     provisioned = {"id": identifier, "name": name, "permissions": permissions, "status": "active"}
-    active_effective = {**provisioned, "kind": "standard", "canAuthenticate": True}
+    active_effective = {**provisioned, "kind": "agent", "canAuthenticate": True}
     revoked_metadata = {**provisioned, "status": "revoked"}
-    revoked_effective = {**revoked_metadata, "kind": "standard", "canAuthenticate": False}
+    revoked_effective = {**revoked_metadata, "kind": "agent", "canAuthenticate": False}
     paths = ["/api/v1/admin/api-keys/", "/api/v1/admin/api-keys/" + identifier + "/effective-permissions",
         "/api/v1/admin/api-keys/" + identifier + "/revoke", "/api/v1/admin/api-keys/" + identifier + "/effective-permissions"]
     events = []
     for index, (method, path, data) in enumerate(zip(["POST", "GET", "POST", "GET"], paths,
             [None, active_effective, revoked_metadata, revoked_effective], strict=True)):
-        request = json.dumps({"name": name, "permissions": permissions, "expiresAt": expires}).encode() if index == 0 else b""
+        request = json.dumps({"name": name, "kind": "agent", "permissions": permissions, "expiresAt": expires}).encode() if index == 0 else b""
         # The create secret itself is deliberately absent from public controls.
         reply = b"controlled original create bytes not retained" if index == 0 else json.dumps({"success": True, "data": data}).encode()
         events.append({"method": method, "path": path, "status": 201 if index == 0 else 200,

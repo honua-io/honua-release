@@ -94,15 +94,15 @@ def profile_permissions(profile, service_id=None):
     if profile in ("admin", "limited-read"):
         if service_id is not None:
             raise ValueError("legacy managed profile cannot carry a service")
-        return ["admin"] if profile == "admin" else ["read:*"]
+        return ["agent", "admin"] if profile == "admin" else ["agent", "read:*"]
     if (profile != "workspace-reader" or not isinstance(service_id, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", service_id)):
         raise ValueError("exact workspace execution service required")
-    return ["read:*", "execute:" + service_id + "/geometry.area"]
+    return ["agent", "read:*", "execute:" + service_id + "/geometry.area"]
 
 
 class ManagedIdentityFixture:
-    """Restricted normal read:* fixture with owned cleanup and partial receipts.
+    """Restricted agent read:* fixture with owned cleanup and partial receipts.
 
     inspect_owned() must recheck the exact owned candidate tuple. The production
     adapter supplies its protected runtime inspector, not an arbitrary test hook.
@@ -208,7 +208,7 @@ class ManagedIdentityFixture:
     def create(self):
         self.ensure_owned()
         try:
-            result = self.http("POST", "/api/v1/admin/api-keys/", {"name": self.name, "permissions": self.permissions,
+            result = self.http("POST", "/api/v1/admin/api-keys/", {"name": self.name, "kind": "agent", "permissions": self.permissions,
                                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
             if isinstance(result, dict) and isinstance(result.get("apiKey"), dict):
                 self.key_id = guid(result["apiKey"].get("id"))
@@ -218,7 +218,7 @@ class ManagedIdentityFixture:
                 raise ValueError("created managed key differs from restricted request")
             self.key = result["key"]
             effective = self.http("GET", "/api/v1/admin/api-keys/" + self.key_id + "/effective-permissions")
-            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "standard" or effective.get("id") != self.key_id or effective.get("name") != self.name
+            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "agent" or effective.get("id") != self.key_id or effective.get("name") != self.name
                     or effective.get("permissions") != self.permissions or effective.get("status") != "active"
                     or effective.get("canAuthenticate") is not True):
                 raise ValueError("normal effective-permissions readback differs")
@@ -297,7 +297,7 @@ class ManagedIdentityFixture:
                 self.receipt["revocation"] = managed_record(identifier, self.key, self.permissions, execute=self.store, salt=self.salt, expected_name=self.name, active=False)
         if self.key_id is not None:
             effective = self.http("GET", "/api/v1/admin/api-keys/" + self.key_id + "/effective-permissions")
-            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "standard"
+            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "agent"
                     or effective.get("id") != self.key_id or effective.get("name") != self.name
                     or effective.get("status") != "revoked" or effective.get("canAuthenticate") is not False
                     or effective.get("permissions") != self.permissions):
@@ -406,7 +406,7 @@ def verify_receipt(receipt, candidate_runtime, profile, *, service_id=None):
         if event.get("method") == "POST" and event.get("path") == "/api/v1/admin/api-keys/":
             if "responseBytesBase64" in event: raise ValueError("one-time creation secret must not be retained")
             request = strict_json(raw_request)
-            if (not isinstance(request, dict) or set(request) != {"name", "permissions", "expiresAt"}
+            if (not isinstance(request, dict) or set(request) != {"name", "kind", "permissions", "expiresAt"} or request.get("kind") != "agent"
                     or request.get("name") != name or request.get("permissions") != permissions
                     or datetime.fromisoformat(request["expiresAt"].replace("Z", "+00:00")) != datetime.fromisoformat(before["ExpiresAt"].replace("Z", "+00:00"))
                     or not re.fullmatch(r"sha256:[a-f0-9]{64}", event.get("responseSha256", ""))):
@@ -425,7 +425,7 @@ def verify_receipt(receipt, candidate_runtime, profile, *, service_id=None):
                 raise ValueError("normal original revoke response differs")
         if event.get("method") == "GET" and event.get("path") == "/api/v1/admin/api-keys/" + identifier + "/effective-permissions":
             effective.append(value.get("data"))
-    active_effective = {"id": identifier, "name": name, "status": "active", "kind": "standard", "permissions": permissions, "canAuthenticate": True}
+    active_effective = {"id": identifier, "name": name, "status": "active", "kind": "agent", "permissions": permissions, "canAuthenticate": True}
     revoked_effective = {**active_effective, "status": "revoked", "canAuthenticate": False}
     if (not same_json(effective, [active_effective, revoked_effective]) or not same_json(receipt.get("effectivePermissions"), active_effective)
             or not same_json(receipt.get("revokedEffectivePermissions"), revoked_effective)):

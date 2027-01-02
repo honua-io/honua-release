@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.append(str(ROOT / "certification" / "installed-clients"))
 
 from blocks import Block, extract  # noqa: E402
 import grpc_tls  # noqa: E402
@@ -51,6 +53,7 @@ from registry_guard import pins_from_manifest, NPM_HONUA, pypi_normalize  # noqa
 import source_build  # noqa: E402
 import publish_inputs  # noqa: E402
 import stage_paths  # noqa: E402
+import regression  # noqa: E402
 
 # https://github.com/cli/cli/releases/tag/v2.105.0
 GH_VERSION = "2.105.0"
@@ -1336,6 +1339,15 @@ def boot_candidate() -> None:
         raise RunError("the candidate fixture could not be seeded")
 
 
+AGENT_KEY = "candidate.agentKey"
+
+
+def mint_agent_key(base_url: str, admin_key: str) -> str:
+    """The key a document's /mcp calls present: the server accepts only an agent key there."""
+    api = regression.AdminApi(base_url, admin_key)
+    return regression.mint_principal(api, f"docs-{secrets.token_hex(4)}", "agent")["key"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--manifest", type=Path, default=ROOT / "platform-manifest.yaml")
@@ -1365,6 +1377,7 @@ def main() -> int:
         print("executable-docs input error: HONUA_SERVER_IMAGE overrides the manifest candidate", file=sys.stderr)
         return 2
     api_key = os.environ.get("E2E_API_KEY", "honua-console-dev-key")
+    run_secrets = [api_key]
     base_url = "http://localhost:8080"   # what the docs' readers see: the candidate on its own port
     context: dict[str, Any] = {"candidate.baseUrl": base_url, "candidate.apiKey": api_key,
                                "candidate.adminPassword": api_key, "candidate.image": image,
@@ -1397,7 +1410,7 @@ def main() -> int:
         outcome = exception_outcome()
         row.setdefault("blocks", [])
         row.setdefault("checks", []).append({"check": check, "status": "fail",
-                                            "detail": scrub(outcome.stderr, [api_key])})
+                                            "detail": scrub(outcome.stderr, run_secrets)})
         summarize(row)
 
     def close_session(session: Session) -> None:
@@ -1439,6 +1452,9 @@ def main() -> int:
                     session.env.update(tls_fixture.session_env(session.state))
                     context["candidate.grpcTlsAddress"] = grpc_tls.ADDRESS
                     row["grpcTlsFixture"] = dict(tls_fixture.evidence)
+                if AGENT_KEY in json.dumps(variables) and AGENT_KEY not in context:
+                    context[AGENT_KEY] = mint_agent_key(os.environ.get("E2E_BASE", base_url), api_key)
+                    run_secrets.append(context[AGENT_KEY])
                 print(f"== {ident} @ {revision[:12]}", flush=True)
                 checkout_context(document, revision, session, token)
                 if document.get("stagePaths"):
@@ -1450,7 +1466,7 @@ def main() -> int:
                 binding = source_build.derive(document, revision, text,
                     lambda path: resolver.read({**document, "path": path}, revision).encode())
                 document_context = dict(context)
-                document_secrets = [api_key]
+                document_secrets = list(run_secrets)
                 if token:
                     document_secrets.append(token)
                 if ident == publish_inputs.DOCUMENT:
@@ -1472,12 +1488,12 @@ def main() -> int:
                     for block in extract(text, "html" if document.get("format") == "html" else "markdown"):
                         if block.index not in recorded:
                             row["blocks"].append({**block.record(), "status": "fail", "detail": outcome.detail,
-                                                  "command": scrub(block.code, [api_key]),
-                                                  "stderrTail": scrub(outcome.stderr, [api_key])})
+                                                  "command": scrub(block.code, run_secrets),
+                                                  "stderrTail": scrub(outcome.stderr, run_secrets)})
                 add_exception(row, "runner")
             if last_of_session.get(key) == ident and key in sessions:
                 try:
-                    run_teardowns(sessions[key], [api_key])
+                    run_teardowns(sessions[key], run_secrets)
                     close_session(sessions[key])
                 except Exception:
                     add_exception(row, "cleanup")
@@ -1495,7 +1511,7 @@ def main() -> int:
             network = "host" if args.network == "host" else f"container:{candidate_container()}"
             run_phase(client_docs, network, tools)
     except Exception:
-        exc = scrub(tail(traceback.format_exc()), [api_key])
+        exc = scrub(tail(traceback.format_exc()), run_secrets)
         report_docs.append({"id": "candidate", "repo": "honua-io/honua-release", "path": "-", "revision": "-",
                             "url": args.evidence_uri, "status": "fail", "counts": {"fail": 1}, "blocks": [],
                             "checks": [{"check": "candidate", "status": "fail", "detail": str(exc)}]})

@@ -86,7 +86,7 @@ def issued_original(durable, configuration, *, ecs):
             'installed MCP issued key has no original active native identity')
     permissions = key['permissions']
     require(isinstance(permissions, list) and all(isinstance(v,str) for v in permissions) and len(set(permissions)) == len(permissions) and
-            {'admin:read', 'agent:workspace', 'agent:runtime-task:'+c['runtimeId']} <= set(permissions) and
+            {'agent', 'admin:read', 'agent:workspace', 'agent:runtime-task:'+c['runtimeId']} <= set(permissions) and
             [v for v in permissions if v.startswith('agent:runtime-task:')] == ['agent:runtime-task:'+c['runtimeId']] and all(isinstance(v, str) and v != '*' and
                 not v.startswith('agent:runtime-control:') and (not v.startswith('admin:') or v == 'admin:read') for v in permissions) and
             sorted(key['effectivePermissions']['permissions']) == sorted(permissions),

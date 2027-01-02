@@ -23,6 +23,7 @@ on:
       - e2e/runner/cloud.py
       - e2e/harness/cloud/seed.py
       - tools/terminal_model_canary.py
+      - tools/agent_key.py
       - tools/terminal_transcript.py
       - tools/test_terminal_model_canary.py
       - tools/test_terminal_transcript_v2.py

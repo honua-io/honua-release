@@ -237,7 +237,7 @@ def provision(config, durable, *, connection, secrets, root_key, native):
     sql_result = sql_identities(connection, config, {kind: os.environ['HONUA_AGENT_FIXTURE_'+kind.upper()+'_DSN'] for kind in ('cleanup', 'observer')}, guard=guard)
     retain('sql', sql_result)
     permission_sets = {'setup': ['admin:write'], 'observer': ['admin:read'], 'agent': [
-        'admin:read', 'agent:workspace', 'agent:propose-publication', 'agent:studio-compose:'+config['itemId'],
+        'agent', 'admin:read', 'agent:workspace', 'agent:propose-publication', 'agent:studio-compose:'+config['itemId'],
         'agent:studio-propose-publication:'+config['itemId'], *config['readGrants'],
         *('agent:studio-restore:'+item for item in config.get('studioRestoreItemIds', [])),
         *('agent:dataset-import:'+scope for scope in config['datasetImportScopes']),

@@ -86,10 +86,10 @@ its cell (#377). The schema and
 `cloud_journey.validate_attempt` bind every live source to the receipt's own kind and that kind to
 the cell. Preview and stub cells keep the documented blocked build receipt.
 
-- **Principals.** `local_fixture.credentials` mints the operator, proposer, approver and viewer keys
+- **Principals.** `local_fixture.credentials` mints the operator, agent, proposer, approver and viewer keys
   through the cell's admin REST API with the cell's bootstrap credential
-  (`HONUA_CLOUD_JOURNEY_ADMIN`). Operator, approver and viewer get the same grants as on local
-  Docker. Without a declared tenant fixture the proposer is a `write:journey` key, and its
+  (`HONUA_CLOUD_JOURNEY_ADMIN`). Operator, agent, approver and viewer get the same grants as on local
+  Docker. Without a declared tenant fixture the proposer is an agent key with `write:journey`, and its
   StudioDraft author grants go on the `layer-write-key` role the server stamps on it. A server
   that reserves that role name refuses the grant, so such a cell has no Studio author on it
   (#1552). They expire after an hour and the run revokes them when it ends, best effort
@@ -344,9 +344,11 @@ SDK checkout never substitutes for the pin. The standalone
 `exercise_sdk_bridge.py --dll PATH` exercise runs five actual published SDK HTTP calls
 against an authored loopback peer. It is serialization/transport evidence only.
 
-The local fixture mints three short-lived keys and one signed author: an
-`operator` key (`admin:write`) that publishes, styles and runs GP; a non-admin
-Studio `proposer`, a fresh five-minute bearer signed with the run's own issuer
+The local fixture mints four short-lived keys and one signed author: an
+`operator` key (`admin:write`) for the person's own steps (connection, upload, stored
+style, read-backs); an `agent` key (`agent`, `admin:write`) that publishes, styles and
+runs GP over `/mcp`, which accepts only an agent's credential; a non-admin
+Studio `proposer`, a fresh five-minute agent bearer signed with the run's own issuer
 key on the default tenant and carrying the fixture-owned `journey-studio-author`
 role, which receives StudioDraft Create/Read/Update/Publish operator grants in
 the isolated stack, because an admin caller publishes immediately and never
@@ -356,8 +358,8 @@ the server stamps every key with a role name it reserves, and a stored role, and
 so a StudioDraft grant, cannot use one of those names. Stage 6 reads
 the map family's `currentSchemaVersion` from `GET /api/v1/studio/package-families`.
 Cloud cells mint these through the cell admin API (see [Cloud cells](#cloud-cells)).
-Other targets need environment references for `HONUA_JOURNEY_OPERATOR_KEY` (optional;
-the proposer is used when absent), `HONUA_JOURNEY_PROPOSER_KEY`,
+Other targets need environment references for `HONUA_JOURNEY_OPERATOR_KEY` and
+`HONUA_JOURNEY_AGENT_KEY` (optional; the proposer is used when absent), `HONUA_JOURNEY_PROPOSER_KEY` (also an agent key),
 `HONUA_JOURNEY_APPROVER_KEY` and `HONUA_JOURNEY_DATASOURCE_PASSWORD`; approval
 requires different credentials and server-reported actor separation. Configure
 `viewer` and `other-tenant` principal environment references for the final RBAC

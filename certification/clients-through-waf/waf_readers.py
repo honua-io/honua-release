@@ -33,9 +33,10 @@ OGR_FEATURE = re.compile(r"^OGRFeature\(", re.MULTILINE)
 
 @dataclass(frozen=True)
 class Target:
-    """The published journey layer on one stack, and where this run installs its clients."""
+    """The published journey layer on one stack, the keys that read it (agent_key on /mcp) and the clients' directory."""
     origin: str
     key: str
+    agent_key: str
     collection_id: str
     service: str
     pins: dict[str, Any]
@@ -210,7 +211,7 @@ def read_mcp(target: Target) -> Reading:
 def mcp_feature_count(target: Target, probes: ModuleType, proxy: Path) -> tuple[int, int]:
     clients = installed_clients()
     address = load_module("mcp_layer_address", INSTALLED_CLIENTS / "mcp_layer_address.py")
-    with probes.McpProxySession([str(proxy)], f"{target.origin}/mcp", env={"HONUA_API_KEY": target.key}) as session:
+    with probes.McpProxySession([str(proxy)], f"{target.origin}/mcp", env={"HONUA_API_KEY": target.agent_key}) as session:
         clients.validate_initialize(session.initialize())
         tools = session.list_tools()
         listed = address.address_for_service(

@@ -57,7 +57,8 @@ def native_context(durable, config):
     issued = durable.state.get('scenarioOperations', {}).get(native_key+'/key-agent', {})
     require(issued.get('producer') == 'private-native-bootstrap' and issued.get('candidateKey') == config['candidateKey'], 'native context lacks actual retained agent key issuance')
     key_record = issued['value']
-    require('agent:workspace' in key_record['permissions'] and isinstance(key_record['apiKeyId'], str), 'native context key lacks observed workspace grant')
+    require({'agent', 'agent:workspace'} <= set(key_record['permissions']) and isinstance(key_record['apiKeyId'], str),
+            'native context key lacks the observed agent or workspace grant')
     # One original operation owns this namespace even if a caller substitutes a
     # different issued key. Exact public key identity remains in retained custody.
     phase_identity = {'kind': 'native-agent-context', 'candidateKey': config['candidateKey'], 'operation': config['operation'], 'nativeBootstrapOperationId': config['nativeBootstrapOperationId'], 'humanCreator': human}

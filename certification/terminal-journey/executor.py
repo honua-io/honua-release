@@ -59,7 +59,10 @@ STAGE_TOOLS = {
 # no operator credential fall back to the proposer for every stage. Stages 1-2 (install/handoff and
 # credential preflight) verify the operator's own install: honua_list_capabilities needs Catalog Discover,
 # which the proposer's write:journey key does not carry (permission_denied, trunk run 39850688596).
-STAGE_PRINCIPALS = {1: "operator", 2: "operator", 3: "operator", 4: "operator", 5: "operator",
+# /mcp accepts only an agent's credential, so the agent makes the tool calls and reads back what they
+# made; the proposer is an agent too. A person's own steps (connection, upload, stored style) and the
+# independent stage 8 reads act as the operator.
+STAGE_PRINCIPALS = {1: "agent", 2: "agent", 3: "agent", 4: "agent", 5: "agent",
                     6: "proposer", 7: "proposer", 8: "operator"}
 SDK_METHODS = {"CreateConnectionAsync", "TestConnectionAsync"}
 # A model may select the authored datasource without round-tripping credential
@@ -89,7 +92,17 @@ class JourneyExecutor(GatedApprovals):
         self.fixture = target.get("execution") or {}
 
     def principal(self, number):
+        return self._available(STAGE_PRINCIPALS.get(number, "proposer"))
+
+    def tool_principal(self, number):
         wanted = STAGE_PRINCIPALS.get(number, "proposer")
+        return self._available("agent" if wanted == "operator" else wanted)
+
+    @property
+    def operator(self):
+        return self._available("operator")
+
+    def _available(self, wanted):
         return wanted if self.transport.credentials.get(wanted) else "proposer"
 
     @property
@@ -196,7 +209,7 @@ class JourneyExecutor(GatedApprovals):
             uri = action.get("uri")
             if number != 5 or uri != "honua://catalog/processes":
                 raise ActionRejected("model action", "resource is outside the current stage and bounded view")
-            result = self.transport.resource_read(uri, view, self.principal(number))
+            result = self.transport.resource_read(uri, view, self.tool_principal(number))
             return {"status": "pass", "accepted": True, "resource": result}
         if kind != "tool_call":
             raise ActionRejected("model action", "only structured calls from the bounded server view may execute")
@@ -238,7 +251,7 @@ class JourneyExecutor(GatedApprovals):
         if name == "honua_studio_propose_publication":
             self.prepare_publication(arguments)
         try:
-            result = self.transport.tool(name, send_arguments, view, self.principal(number))
+            result = self.transport.tool(name, send_arguments, view, self.tool_principal(number))
         except ExecutionError as exc:
             if injected_now:
                 fault["status"] = "failed"
@@ -448,7 +461,7 @@ class JourneyExecutor(GatedApprovals):
         if spec.get("targetSchema"):
             body["TargetSchema"] = spec["targetSchema"]
         self.evidence["actions"].setdefault("3", []).append(UPLOAD_COMMAND)
-        code, document = self.transport.cli_admin("import", "uploadImportFile", self.principal(3), body=body,
+        code, document = self.transport.cli_admin("import", "uploadImportFile", self.operator, body=body,
                                                   content_type="multipart/form-data", yes=True)
         if code or not isinstance(document, dict):
             raise ExecutionError(UPLOAD_COMMAND, "typed CLI multipart upload failed")
@@ -458,7 +471,7 @@ class JourneyExecutor(GatedApprovals):
             job_id = identity(document["jobId"], UPLOAD_COMMAND)
 
             def read():
-                status_code, status = self.transport.cli_admin("import", "getImportJobStatus", self.principal(3),
+                status_code, status = self.transport.cli_admin("import", "getImportJobStatus", self.operator,
                                                                path={"jobId": job_id})
                 if status_code or not isinstance(status, dict):
                     raise ExecutionError("honua admin import getImportJobStatus", "typed CLI job read failed")
@@ -573,7 +586,7 @@ class JourneyExecutor(GatedApprovals):
         if not self.state.get("sdkBinding") and self.manifest is not None:
             self.state["sdkBinding"] = sdk.prepare(self.manifest, self.transport.workdir)
         result = sdk.invoke(self.state.get("sdkBinding"), method, arguments,
-                            base_url=self.transport.base_url, credential=self.transport.credentials[self.principal(3)])
+                            base_url=self.transport.base_url, credential=self.transport.credentials[self.operator])
         if not isinstance(result, dict):
             raise ExecutionError(method, "published SDK omitted a typed result")
         identity_key = {"TestConnectionAsync": "connectionId", "GetGeoservicesImportJobStatusAsync": "jobId"}.get(method)
@@ -594,7 +607,7 @@ class JourneyExecutor(GatedApprovals):
 
     def check_features(self):
         tenant = self._author_tenant()
-        kwargs = {"principal": self.principal(3)}
+        kwargs = {"principal": self.operator}
         if tenant:
             kwargs["extra_headers"] = {"X-Honua-Tenant": tenant}
         return self._check(3, "imported-content", "GET imported layer features", lambda: oracles.prove_features(
@@ -1297,7 +1310,7 @@ class JourneyExecutor(GatedApprovals):
             if "serviceLayerIndex" not in self.resources:
                 raise ExecutionError("honua_apply_style_preset", "imported published layer is unavailable", blocked=True)
             params = {"serviceId": self.fixture["serviceId"], "serviceLayerIndex": self.resources["serviceLayerIndex"]}
-            self.transport.http("POST", "/ogc/styles", principal=self.principal(4), body=self.fixture["style"], expected=(201,),
+            self.transport.http("POST", "/ogc/styles", principal=self.operator, body=self.fixture["style"], expected=(201,),
                                 extra_headers={"X-Style-Id": self.fixture["styleId"]})
             call(4, "honua_get_style", {"styleId": self.fixture["styleId"], "includeStylesheet": True})
             call(4, "honua_apply_style_preset", {**params, "styleId": self.fixture["styleId"]})

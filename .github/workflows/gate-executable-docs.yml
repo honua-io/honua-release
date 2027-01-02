@@ -48,6 +48,7 @@ on:
       - "e2e/harness/boot.sh"
       - "e2e/harness/compose.candidate.yml"
       - "e2e/harness/seed/**"
+      - "tools/agent_key.py"
   workflow_call:
     inputs:
       platform_lock_digest: { description: "Signed candidate manifest digest for promise receipts", required: false, type: string, default: "" }

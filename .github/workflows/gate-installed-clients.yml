@@ -28,6 +28,7 @@ on:
       - e2e/harness/seed/**
       - e2e/licensing.py
       - platform-manifest.yaml
+      - tools/agent_key.py
       - .github/workflows/gate-installed-clients.yml
   workflow_dispatch:
     inputs:

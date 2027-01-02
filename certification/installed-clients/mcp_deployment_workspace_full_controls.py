@@ -79,7 +79,7 @@ def gp(authored,identity,tenant,requested_tenant,label,seconds):
             startedAt=at(seconds+index),completedAt=at(seconds+index+.1))
     claims=[{'type':'api_key_id','value':identity['keyId']},{'type':'api_key_name','value':identity.get('keyName','explicit-offline-managed-key')},
         *({'type':'permission','value':permission} for permission in identity['permissions']),
-        {'type':'http://schemas.microsoft.com/ws/2008/06/identity/claims/role','value':'admin' if identity['permissions']==['admin'] else 'scoped-api-key'}]
+        {'type':'http://schemas.microsoft.com/ws/2008/06/identity/claims/role','value':'admin' if 'admin' in identity['permissions'] else 'scoped-api-key'}]
     security={'principalId':identity['canonicalActorId'],'tenantId':tenant,'ownerActorId':identity['canonicalActorId'],
         'workspaceOwnerId':identity['workspaceOwnerId'],'roleClaimType':'http://schemas.microsoft.com/ws/2008/06/identity/claims/role','claims':claims}
     raw=json.dumps({'operationId':job,'status':3,'audit':{'requestedBy':identity['canonicalActorId'],'submitterSecurityContext':security}}).encode()
