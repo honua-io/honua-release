@@ -223,24 +223,24 @@ def test_malformed_evidence_url_and_symlinked_record_and_nan_json_are_refused(tm
     checkout, release, outside = tmp_path / "server", tmp_path / "release", tmp_path / "outside.json"
     commit_skills(checkout, {"skills/s/SKILL.md": "# s"})
     digest = skill_evals.tree_digest(checkout, "s")
-    results_dir = release / "certification" / "skill-evals"
+    results_dir = release / POLICY["resultsDir"]
     results_dir.mkdir(parents=True)
     record = {**result(), "skill": "s", "skillTreeSha256": digest}
     outside.write_text(json.dumps(record), encoding="utf-8")
     (results_dir / "s.json").symlink_to(outside)
     ctx = skill_evals.SkillContext(POLICY, release, NOW)
     rows = skill_evals.evaluate_skills(checkout, ctx)
-    assert rows[0]["gap"] is not None
+    assert "escapes repository root" in (rows[0]["gap"] or "")
 
     (results_dir / "s.json").unlink()
     (results_dir / "s.json").write_text(
         json.dumps(record).replace('"runs": 3', '"runs": NaN', 1), encoding="utf-8"
     )
     rows = skill_evals.evaluate_skills(checkout, ctx)
-    assert rows[0]["gap"] is not None
+    assert "non-standard JSON constant" in (rows[0]["gap"] or "")
 
     # Duplicate keys in the eval JSON must also fail closed.
     raw = json.dumps(record)[:-1] + ', "skill": "s"}'
     (results_dir / "s.json").write_text(raw, encoding="utf-8")
     rows = skill_evals.evaluate_skills(checkout, ctx)
-    assert rows[0]["gap"] is not None
+    assert "duplicate JSON key" in (rows[0]["gap"] or "")

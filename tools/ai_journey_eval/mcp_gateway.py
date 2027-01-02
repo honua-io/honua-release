@@ -74,7 +74,15 @@ def response_messages(content_type: str, body: bytes) -> list[dict]:
     text = body.decode('utf-8', 'replace')
     parts = [text] if 'event-stream' not in content_type else [
         line.removeprefix('data:') for line in text.splitlines() if line.startswith('data:')]
-    return [json.loads(part) for part in parts if part.strip()]
+    messages = [json.loads(part) for part in parts if part.strip()]
+    if not all(isinstance(message, dict) for message in messages):
+        raise ValueError('a JSON-RPC message is an object')
+    return messages
+
+
+def _unreadable_reply(request_id: object, status: int) -> dict:
+    return {'jsonrpc': '2.0', 'id': request_id,
+            'error': {'code': -32000, 'message': f'unreadable upstream response (HTTP {status})'}}
 
 
 @dataclass(frozen=True)
@@ -175,8 +183,15 @@ class McpGateway:
         if status in EDGE_REFUSALS and 'json' not in content_type and 'event-stream' not in content_type:
             self.refused_at_edge.append(f'{method}: {status}')  # The server itself always answers with JSON.
             return status, {}, b''
-        messages = response_messages(content_type, answer) if answer else []
-        if (method == 'resources/list' or tool == CAPABILITIES_TOOL) and messages:
+        lists_resources = method == 'resources/list' or tool == CAPABILITIES_TOOL
+        try:
+            messages = response_messages(content_type, answer) if answer else []
+        except ValueError:
+            messages = [_unreadable_reply(message.get('id'), status)]
+            if lists_resources and 200 <= status < 300:  # Blocked resources could pass unseen.
+                self._keep(name, message, messages, received_at)
+                return HTTPStatus.BAD_GATEWAY, {'Content-Type': 'application/json'}, json.dumps(messages[0]).encode()
+        if lists_resources and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
         if self._loses(messages):
             messages = [{'jsonrpc': '2.0', 'id': message.get('id'), 'error': LOST_REPLY}]
@@ -203,9 +218,12 @@ class McpGateway:
     def _keep(self, name: str, request: dict, responses: list[dict], received_at: str) -> None:
         with self._lock:
             if request.get('method') == 'tools/list':
-                self.listed.add(name)
-                self.allowed |= {tool['name'] for response in responses
-                                 for tool in response.get('result', {}).get('tools', ())}
+                results = [response.get('result') for response in responses]
+                listings = [result['tools'] for result in results if isinstance(result, dict) and isinstance(result.get('tools'), list)]
+                if listings:
+                    self.listed.add(name)
+                self.allowed |= {tool['name'] for tools in listings for tool in tools
+                                 if isinstance(tool, dict) and isinstance(tool.get('name'), str)}
             if request.get('method') not in ('tools/call', 'resources/read'):
                 return
             call = {'at': received_at, 'view': name, 'method': request['method'],

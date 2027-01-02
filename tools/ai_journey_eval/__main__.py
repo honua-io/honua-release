@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Iterable
 import hashlib
 from itertools import product
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import sys
 
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan_trials, run_trials, tree_digest
+from ai_journey_eval.candidate_binding import CASE_RESULTS_FILE, CandidateBinding
 from ai_journey_eval.install_intake import InstallIntake
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
@@ -33,7 +35,7 @@ from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL, JourneyPart
 from ai_journey_eval.operate import Operate
 from ai_journey_eval.operate_installed import (KeyFiles, OperateInstalled, connect, name_for_a_run, remove_leftovers,
                                                tasks_of_run)
-from ai_journey_eval.pass_rule import (CHOSEN_TASKS_RULE, OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE,
+from ai_journey_eval.pass_rule import (CHOSEN_TASKS_RULE, INVALID, OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE,
                                        WAIVED_MODELS, PassRule, Terms, execution_problems, judge, rule_code_digest, split_summary,
                                        trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
@@ -147,7 +149,8 @@ def run(arguments: argparse.Namespace) -> int:
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
     campaign = Campaign(part, task_set, skill, hidden, arguments.output)
-    header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
+    header = {'schema': CAMPAIGN_SCHEMA, 'startedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'taskSetSha256': _file_digest(tasks), **part.identity(),
               'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
               'passRule': _rule(arguments, task_set).declared(),
@@ -157,7 +160,7 @@ def run(arguments: argparse.Namespace) -> int:
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
     seal_campaign(arguments.output)
-    return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
+    return _sealed_report_of(arguments.output)
 
 
 def _keep_crash(output: Path, name: str) -> None:
@@ -195,7 +198,7 @@ def retry(arguments: argparse.Namespace) -> int:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
     seal_campaign(output)
-    return report(argparse.Namespace(directories=[output], reveal_held_out=False))
+    return _sealed_report_of(output)
 
 
 def _require_same_kinds_of_task(header: dict, task_set: TaskSet) -> None:
@@ -232,7 +235,7 @@ def rescore(arguments: argparse.Namespace) -> int:
                **_about_tasks(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     seal_campaign(arguments.output)
-    return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
+    return _sealed_report_of(arguments.output)
 
 
 def _sealed_report(trials: list[dict], held_out: frozenset[str]) -> dict:
@@ -272,33 +275,50 @@ def _rescored_from(directories: list[Path]) -> dict[str, str]:
     return {name: plan['rescoredFrom'] for name, plan in plans.items() if plan.get('rescoredFrom')}
 
 
+def _candidate_binding(arguments: argparse.Namespace) -> CandidateBinding | None:
+    if not arguments.lock:
+        return None
+    return CandidateBinding(arguments.lock.read_bytes(), arguments.skill_sha256, arguments.evidence_url)
+
+
+def _sealed_report_of(directory: Path) -> int:
+    return report(argparse.Namespace(directories=[directory], reveal_held_out=False, lock=None))
+
+
 def report(arguments: argparse.Namespace) -> int:
-    seals = {str(directory): require_unchanged(directory) for directory in arguments.directories}
-    planned, trials, terms = load_campaigns(arguments.directories)
-    if not terms.held_out or execution_problems(planned, trials):
+    directories, last = arguments.directories, arguments.directories[-1]
+    (last / CASE_RESULTS_FILE).unlink(missing_ok=True)
+    binding = _candidate_binding(arguments)
+    seals = {str(directory): require_unchanged(directory) for directory in directories}
+    planned, trials, terms = load_campaigns(directories)
+    plans = [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
+    if problems := binding.problems(plans, seals) if binding else []:
+        result = {'verdict': INVALID, 'problems': problems, 'models': {}}
+    elif not terms.held_out or execution_problems(planned, trials):
         result = judge(planned, trials, terms)
     elif arguments.reveal_held_out:
         result = _revealed_report(planned, trials, terms)
     else:
         result = _sealed_report(trials, terms.held_out)
-    result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
-    if failures := _reader_failures(arguments.directories):
+    result['crashedAttempts'] = sum(1 for directory in directories for _ in directory.glob(f'{CRASHED}/*/*'))
+    if failures := _reader_failures(directories):
         by_arm = ', '.join(f'{count} {arm}' for arm, count in sorted(failures.items()))
         result['readerFailures'] = (f'{failures.total()} attempts ({by_arm}) have no score because the reader gave no usable reading; '
                                     'they are never passes, and the verdict stays invalid until they are run again')
-    header = json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())
+    header = plans[-1]
     result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
                'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(
                    terms.taught if arguments.reveal_held_out else terms.taught - terms.held_out),
-               'rescoredFrom': _rescored_from(arguments.directories),
+               'rescoredFrom': _rescored_from(directories),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
                'scoringChangedAfterResults': header.get('changedAfterResults', []), 'limits': header.get('limits', []),
                'selection': header.get('selection')}
     text = json.dumps(result, indent=2) + '\n'
-    last = arguments.directories[-1]
     (last / 'report.json').write_text(text, encoding='utf-8')
     if seals[str(last)]:
         seal_campaign(last)
+    if binding:
+        binding.write_case_results(last, plans, result)
     print(text, end='')
     return 0 if result['verdict'] == PASS else 1
 
@@ -352,6 +372,9 @@ def main(argv: list[str] | None = None) -> int:
     judge_runs = commands.add_parser('report', help='judge one or more finished runs of the same task set')
     judge_runs.add_argument('directories', type=Path, nargs='+')
     judge_runs.add_argument('--reveal-held-out', action='store_true', help='only when the skill is final')
+    judge_runs.add_argument('--lock', type=Path, help='candidate-lock.json to bind case-results.json to')
+    judge_runs.add_argument('--skill-sha256', help='expected skill tree digest (required with --lock)')
+    judge_runs.add_argument('--evidence-url', help='honua-io Actions run URL for this evaluation (required with --lock)')
     judge_runs.set_defaults(action=report)
     cleaner = commands.add_parser('clean', help='remove what a run that was cut short left on an installed server')
     cleaner.add_argument('directory', type=Path)
