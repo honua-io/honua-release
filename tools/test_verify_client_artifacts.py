@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
+import ssl
 import tarfile
 import zipfile
 
@@ -520,6 +522,49 @@ def test_verifier_cli_reports_a_registry_outage_with_its_own_exit_status(monkeyp
         raise vca.RegistryUnavailable('transient-registry-unavailable: registry did not answer')
 
     monkeypatch.setattr(vca, 'verify_manifest', outage)
+    assert vca.main(['--manifest', str(manifest)]) == 75
+    assert 'TRANSIENT' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('error', [
+    http.client.IncompleteRead(b'{"o', 10),
+    ssl.SSLError('EOF occurred in violation of protocol'),
+])
+def test_registry_incomplete_read_is_retried_with_backoff_then_succeeds(monkeypatch, error):
+    calls, sleeps = [], []
+    answers = [error, error, b'{"ok": true}']
+
+    def open_(url, headers):
+        calls.append(url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(vca, '_open', open_)
+    monkeypatch.setattr(vca, '_sleep', sleeps.append)
+    assert vca._request(PYPI_PROVENANCE) == b'{"ok": true}'
+    assert len(calls) == 3
+    assert sleeps == list(vca.REQUEST_DELAYS[1:3])
+
+
+def test_registry_incomplete_read_that_outlasts_retries_exits_transient(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def open_(url, headers):
+        calls.append(url)
+        raise http.client.IncompleteRead(b'{"partial', 20)
+
+    monkeypatch.setattr(vca, '_open', open_)
+    monkeypatch.setattr(vca, '_sleep', lambda seconds: None)
+    with pytest.raises(vca.RegistryUnavailable, match='transient-registry-unavailable') as caught:
+        vca._request(PYPI_PROVENANCE)
+    assert len(calls) == len(vca.REQUEST_DELAYS)
+    assert caught.value.outcome == 'transient-registry-unavailable'
+
+    manifest = tmp_path / 'm.yaml'
+    manifest.write_text('clientArtifacts: {}\n')
+    monkeypatch.setattr(vca, 'verify_manifest', lambda *args, **kwargs: vca._request(PYPI_PROVENANCE))
     assert vca.main(['--manifest', str(manifest)]) == 75
     assert 'TRANSIENT' in capsys.readouterr().out
 

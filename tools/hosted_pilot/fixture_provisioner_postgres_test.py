@@ -67,19 +67,39 @@ def current_owners(dsn, request):
             ([table['oid'] for table in request['tables']],)).fetchall()]
 
 
+def app_role_dsn(dsn):
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    password = 'local-app-only'
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL(
+            'ALTER ROLE fixture_app LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS'
+        ).format(sql.Literal(password)))
+        admin.execute('GRANT fixture_cleanup TO fixture_app')
+    settings = conninfo_to_dict(dsn)
+    settings.update(user='fixture_app', password=password, sslmode='require')
+    return make_conninfo(**settings)
+
+
 def test_real_tls_transfer_preserves_oids_and_transfers_only_observed_tables(tls_fixture):
     import psycopg
+    from psycopg import sql
     from psycopg.rows import dict_row
     request = request_for(tls_fixture)
-    with psycopg.connect(tls_fixture[1], sslmode='require', row_factory=dict_row, autocommit=True) as connection:
+    app_dsn = app_role_dsn(tls_fixture[1])
+    with psycopg.connect(app_dsn, row_factory=dict_row, autocommit=True) as connection:
+        flags = connection.execute(
+            'SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user'
+        ).fetchone()
+        assert flags == {'rolsuper': False, 'rolcreaterole': True}
         result = provisioner.transfer(connection, request, authorize=lambda: None)
     assert result == [table | {'owner': 'fixture_cleanup'} for table in request['tables']]
     assert current_owners(tls_fixture[1], request) == ['fixture_cleanup']*3
-    with psycopg.connect(tls_fixture[1]) as connection:
-        connection.execute('SET ROLE fixture_app')
+    with psycopg.connect(app_dsn, autocommit=True) as connection:
         for table in request['tables']:
-            from psycopg import sql
-            connection.execute(sql.SQL('SELECT * FROM {}').format(sql.Identifier(table['schema'], table['name']))).fetchall()
+            target = sql.Identifier(table['schema'], table['name'])
+            connection.execute(sql.SQL('SELECT * FROM {}').format(target)).fetchall()
 
 
 @pytest.mark.parametrize('failure', ['stale-fence-before-commit', 'replaced-oid', 'wrong-database', 'plaintext'])

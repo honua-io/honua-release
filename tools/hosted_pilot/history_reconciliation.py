@@ -69,6 +69,8 @@ def verify_sources(repo, sha, mapping, call):
 
 
 def file_hashes(paths):
+    missing=[path for path in paths if not (ROOT/path).is_file()]
+    require(not missing,'required producer source missing from working tree: '+', '.join(missing))
     return {path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
 
 
@@ -123,15 +125,15 @@ def authenticate(record, *, call=invoke):
     require(0<len(jobs['jobs'])==jobs['total_count'] and all(job['head_sha']==p['sourceSha'] and job['status']=='completed' and
         job['conclusion'] in ('success','skipped') for job in jobs['jobs']),'original producer jobs incomplete or failed')
     if environment:
-        if kind=='github-environment-only':
-            paths=[p['workflow'],'tools/hosted_pilot/foundation_environment.py','tools/hosted_pilot/bind_github.py','tools/hosted_pilot/deploy.py',
-                'certification/hosted-pilot/'+('accounting' if 'accounting-environment' in p['workflow'] else 'foundation')+'-environment.json']
-        elif kind=='github-binding-only':
-            paths=[p['workflow'],'tools/hosted_pilot/bind_github.py','tools/hosted_pilot/deploy.py','certification/hosted-pilot/github-bindings.json']
-        else:paths=[p['workflow']]
-        approved=file_hashes(paths)
         if p['sourceSha']=='7342099da90f715f44a181f9d025c5740149b15a' and p['workflow']=='.github/workflows/hosted-pilot-foundation-environment.yml':
             approved=ENV_ORIGINAL
+        elif kind=='github-environment-only':
+            approved=file_hashes([p['workflow'],'tools/hosted_pilot/foundation_environment.py','tools/hosted_pilot/bind_github.py','tools/hosted_pilot/deploy.py',
+                'certification/hosted-pilot/'+('accounting' if 'accounting-environment' in p['workflow'] else 'foundation')+'-environment.json'])
+        elif kind=='github-binding-only':
+            approved=file_hashes([p['workflow'],'tools/hosted_pilot/bind_github.py','tools/hosted_pilot/deploy.py','certification/hosted-pilot/github-bindings.json'])
+        else:
+            approved=file_hashes([p['workflow']])
         verify_sources(p['repository'],p['sourceSha'],approved,call)
         require(record['artifact'] is None and record['planArtifact'] is None and not record['cloudEvents'],
                 'environment-only history cannot claim AWS effects')

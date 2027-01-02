@@ -64,7 +64,7 @@ GP_KEY = ("honua-io/honua-site", "docs/geoprocessing/index.md")
 # The page's three install blocks as sources.json binds them at the current honua-site revision; the
 # three snippets are byte-identical to the frozen binding.
 GP_INSTALL_SHA256 = {0: "3eae44ba7291903b6fa7c19e5cf264a9784b743713dbaa064d3fa814e131b8fa",
-                     2: "a929c04c55bb046f5efd9982b6c64bf887357d7561adb93418737dd678a17839",
+                     2: "141522604dd630c185e28431fb3e45c986174bc9d8fcc7f32bb0e243b780e655",
                      4: "fb1a495bd3324658fc081eb62ff7d848d22b25cf133503728d5197b68e2bcd6a"}
 
 

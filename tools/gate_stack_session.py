@@ -327,7 +327,8 @@ def gate_operator(stack_url: str) -> tuple[str, Operator]:
 
 def operator_environment(environment: dict[str, str], operator: Operator) -> dict[str, str]:
     """The command's environment: the operator's sign-in, and no cloud credentials."""
-    kept = {name: value for name, value in environment.items() if not name.startswith('AWS_')}
+    kept = {name: value for name, value in environment.items()
+            if not name.startswith(('AWS_', 'ACTIONS_ID_TOKEN_REQUEST_'))}
     return {**kept, 'HONUA_GATE_OPERATOR_USERNAME': operator.username,
             'HONUA_GATE_OPERATOR_PASSWORD': operator.password, 'HONUA_GATE_IDP_ORIGIN': operator.identity_provider}
 

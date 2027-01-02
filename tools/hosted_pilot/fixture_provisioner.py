@@ -121,13 +121,17 @@ def transfer(connection, request, *, authorize):
             require(len(markers) == len(rows) and all(row['marker'] == 'honua:import-owned:v1' for row in markers),
                     'model import output lost its actual native import-owned table marker')
         authorize()
+        original_role = connection.execute('SELECT current_user AS role').fetchone()['role']
         for table in rows:
+            target = sql.Identifier(table['schema'], table['name'])
             connection.execute(sql.SQL('ALTER TABLE {} OWNER TO {}').format(
-                sql.Identifier(table['schema'], table['name']), sql.Identifier(request['expectedCleanupRole'])))
+                target, sql.Identifier(request['expectedCleanupRole'])))
+            connection.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(request['expectedCleanupRole'])))
             # The read-only P10 model still queries through the application.
             # Changing ownership must retain that exact original app's SELECT.
             connection.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(
-                sql.Identifier(table['schema'], table['name']), sql.Identifier(table['owner'])))
+                target, sql.Identifier(table['owner'])))
+            connection.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(original_role)))
         after = connection.execute('''SELECT c.oid::bigint AS oid, n.nspname AS schema, c.relname AS name,
             pg_get_userbyid(c.relowner) AS owner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.oid = ANY(%s::oid[]) ORDER BY c.oid''', ([table['oid'] for table in rows],)).fetchall()

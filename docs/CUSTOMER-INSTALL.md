@@ -9,11 +9,13 @@ represent the site copy as available.
 This is an explicitly **pre-cut rehearsal** profile, not a signed release lock
 or a change to `components.honua-server` / the certification ledger. The guide's
 default server image is the one `platform-manifest.yaml` pins as
-`components.honua-server` (`nightly-aot-de512e8`, by digest), which contains the
+`components.honua-server` (`nightly-aot-4b5ae4f`, by digest), which contains the
 licensing-disabled mode
 ([release issue #416](https://github.com/honua-io/honua-release/issues/416)) and the
 compiled health probe the Compose example uses. The manifest's preserved rehearsal
-record still names `nightly-87966c3`; that older image has no such probe.
+record historically names `nightly-87966c3`
+(`sha256:069f196bfa5c7201223d4d89868934242c4ace8805a6e48c122a88d84fa6eb1a`,
+`linux/arm64`); that older image has no such probe.
 The licensing-disabled runtime assertion has not been run against this profile,
 so it does not claim candidate or clean-Windows qualification. Both Honua Python clients are pinned in `platform-manifest.yaml`; their wheel identities
 and the MCP transport wheel come from the linked version-specific PyPI JSON.
@@ -22,9 +24,10 @@ the pinned wheel. Alternative npm and NuGet pins are copied from the platform ma
 they are not required by the Python journey and are not new compatibility claims.
 
 Every artifact in this profile is public and requires no package-read credential:
-GHCR, npm, PyPI, and the optional .NET client `Honua.Sdk` 1.10.3, which installs
-anonymously from nuget.org (`dotnet add package Honua.Sdk --version 1.10.3`; no
-GitHub Packages feed, PAT, or `nuget.config` source is needed). Do not require
+GHCR, npm, PyPI, and the optional .NET client `Honua.Sdk` 2.2.0, which installs
+anonymously from nuget.org (`dotnet add package Honua.Sdk --version 2.2.0`; no
+GitHub Packages feed, PAT, or `nuget.config` source is needed; the preserved
+historical pre-cut rehearsal record retains `Honua.Sdk` 1.10.4). Do not require
 GitHub login for any journey.
 
 ## Start the pinned server
@@ -35,9 +38,11 @@ following file as `compose.yaml`. It uses the digest-pinned server and the
 checking a newer signed release lock, set `HONUA_SERVER_IMAGE` to that lock's
 digest-pinned server image before starting.
 
-2026.1 qualifies linux/amd64 only. The `honua` service sets `platform: linux/amd64`
-so an arm64 host pulls that child and runs it under emulation.
-Emulation is not a supported 2026.1 topology.
+Production 2026.1 qualification targets `linux/arm64` on AWS ECS Fargate (see
+`customer-install-manifest.json` and `docs/2026.1-operating-envelope.md`). This
+local Compose evaluation quickstart sets `platform: linux/amd64` so an arm64
+host pulls that child and runs it under emulation; Compose emulation is
+not a supported 2026.1 topology.
 
 <!-- doc-run: file=compose.yaml -->
 ```yaml
@@ -57,7 +62,7 @@ services:
       retries: 30
 
   honua:
-    image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server@sha256:1eb5a482778bc8aeb349f4a32732580534e3b5b0067bbcc0060e9159bf07ed6b}
+    image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server@sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d}
     platform: linux/amd64
     depends_on:
       db:
