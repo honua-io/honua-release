@@ -32,6 +32,17 @@ def test_a_registration_without_a_live_install_is_red_and_named(runs, capsys, li
     assert '2 registrations with Systems Manager are left' in printed and 'mi-1' not in printed
 
 
+def test_a_registration_that_outlived_its_deleted_install_is_red_and_named(runs):
+    deleted = 'honua-gate-run-8'
+    runs.aws.add_stack(deleted, status='DELETE_COMPLETE')
+    runs.aws.register(deleted)
+
+    kept = runs.list().kept
+
+    assert runs.code == 1
+    assert kept['mi-1'] == kept['activation-of-mi-1'] == REMOVE_REASON
+
+
 def test_a_registration_of_a_live_install_is_not_reported(runs):
     runs.aws.add_stack(LIVE, status='CREATE_COMPLETE')
     runs.aws.register(LIVE)
