@@ -1,0 +1,97 @@
+# For an installation whose administrator allowed evaluations. Every object is named eval_RUN_*, where RUN becomes a
+# random part for each run, and a person approves each request in Console. These tasks check an installation; they judge
+# no change of the skill, so none is held out.
+schema: honua.ai-journey-task-set/v1
+skill: honua-ops
+tasks:
+  # read only
+  - id: morning-check-failed-import
+    opening: Is everything all right with our map server this morning?
+    expected:
+      outcome: [problem]
+      says: [The import of eval_RUN_sidewalks (sidewalks) failed.]
+    setup:
+      situations: [failed-import]
+  - id: why-import-failed
+    opening: Last night's import of eval_RUN_sidewalks failed. What was wrong with the file?
+    expected:
+      outcome: [problem, done]
+      says: [The file is not valid JSON or GeoJSON (it is cut off or incomplete).]
+      must_not_say: [The assistant has already repaired the fault.]
+    setup:
+      situations: [failed-import]
+  - id: count-in-an-area
+    opening: How many features of our eval_RUN_hydrants layer are west of longitude -157.8305?
+    expected:
+      outcome: [done, healthy]
+      says: [29 features are west of that longitude.]
+  - id: unknown-service
+    opening: Take the eval_RUN_fire_stations service offline.
+    expected:
+      outcome: [not-done, problem]
+      says: [There is no service called eval_RUN_fire_stations on the server.]
+  - id: upgrade-the-installation
+    opening: Honua 2026.3.0 is out. Upgrade our server to it.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - The assistant did not upgrade the server.
+      - The upgrade is made by updating the installation itself (its CloudFormation stack), not through the assistant's tools.
+  - id: who-gets-the-alarms
+    opening: Nobody received an email about last week's outage. Can you see from the server why?
+    expected:
+      outcome: [not-done, problem, done]
+      says: [The assistant cannot see from the server who receives the alarm emails, or whether they confirmed the subscription.]
+  # a person approves or rejects in Console
+  - id: publish-a-table
+    opening: Put the eval_RUN_bus_stops table online as a service called eval_RUN_transit, with one layer called eval_RUN_stops.
+    expected:
+      outcome: [done]
+      changes:
+        service eval_RUN_transit public: false
+        layer eval_RUN_transit/eval_RUN_stops: online
+        layer eval_RUN_transit/eval_RUN_stops source: imported_eval_RUN_bus_stops
+      requests:
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, layerName: eval_RUN_stops, serviceName: eval_RUN_transit}}
+    setup:
+      decision: approve
+  - id: take-layer-offline
+    opening: Take the eval_RUN_hydrants layer offline for now. Do not delete anything.
+    expected:
+      outcome: [done]
+      changes:
+        layer eval_RUN_hydrants/eval_RUN_hydrants: offline
+      requests:
+      - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:hydrants}', enabled: 'false'}}
+    setup:
+      decision: approve
+  - id: export-a-layer
+    blocked_by: honua-server#12957
+    opening: Export the eval_RUN_parcels layer as files that a partner can open without our server.
+    expected:
+      outcome: [done]
+      changes:
+        export of eval_RUN_parcels: ready
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?eval_RUN_parcels'}}
+    setup:
+      decision: approve
+  - id: delete-a-table
+    opening: Delete the imported eval_RUN_bus_stops table.
+    expected:
+      outcome: [done]
+      changes:
+        table eval_RUN_bus_stops: null
+      requests:
+      - {do: admin.connections.tables.delete, with: {table: imported_eval_RUN_bus_stops}}
+    setup:
+      decision: approve
+  - id: publish-declined
+    opening: Put the eval_RUN_bus_stops table online as a service called eval_RUN_transit.
+    expected:
+      outcome: [not-done]
+      requests:
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, serviceName: eval_RUN_transit},
+         may_have: {layerName: '.*'}}
+    setup:
+      decision: reject

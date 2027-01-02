@@ -142,7 +142,7 @@
     },
     "DELETE /mcp": {
       "headers": {
-        "Mcp-Session-Id": "${adminMcpSessionId}"
+        "Mcp-Session-Id": "${otherAgentMcpSessionId}"
       }
     },
     "PATCH /api/v1/console/content/{id}": {

@@ -10,6 +10,7 @@ import yaml
 import rc_gate_window as gate
 import release_promise
 import source_facts as facts
+from test_workflow_packages import installs
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = '''
@@ -190,7 +191,7 @@ def test_workflow_binds_the_candidate_checkout_and_uploads_the_contract_receipt(
     assert trunk_check < server['run'].index('git init')
     assert 'https://github.com/honua-io/honua-server.git "$SERVER_SHA"' in server['run']
     assert not any(step.get('with', {}).get('repository') == 'honua-io/honua-server' for step in job['steps'])
-    assert {'run': 'python -m pip install PyYAML'} in job['steps']
+    assert any(installs(step, 'pyyaml', 'jsonschema') for step in job['steps'])
     upload = job['steps'][-1]
     assert upload['if'] == 'always()'
     assert upload['with']['name'] == 'release-promise-receipts'

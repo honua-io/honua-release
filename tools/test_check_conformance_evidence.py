@@ -272,6 +272,19 @@ def _scoped_config():
 def test_only_wholly_non_implemented_capabilities_leave_the_verdict():
     assert non_implemented_cite_suites(MATRIX) == {"WMTS 1.0": "serve.wmts preview"}
     assert non_implemented_cite_suites(None) == {}
+    experimental_matrix = {
+        "capabilities": [
+            {"key": "serve.i3s-scene", "status": "experimental", "maturity": {"implemented": 16}, "cite": ["I3S 1.0"]},
+        ]
+    }
+    assert non_implemented_cite_suites(experimental_matrix) == {"I3S 1.0": "serve.i3s-scene experimental"}
+
+
+def test_shared_suite_joined_to_ga_and_non_ga_capability_stays_enforced():
+    ga_cap = {"key": "serve.wfs", "status": "live", "maturity": {"implemented": 2}, "cite": ["WFS 2.0"]}
+    non_ga_cap = {"key": "serve.wfs-beta", "status": "experimental", "maturity": {"implemented": 1}, "cite": ["WFS 2.0"]}
+    assert non_implemented_cite_suites({"capabilities": [ga_cap, non_ga_cap]}) == {}
+    assert non_implemented_cite_suites({"capabilities": [non_ga_cap, ga_cap]}) == {}
 
 
 def test_a_preview_suite_regression_is_reported_but_does_not_fail():

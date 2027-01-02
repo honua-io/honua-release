@@ -142,7 +142,9 @@ def test_ai_capability_fails_unless_every_named_evaluation_passed(outcomes):
 
 
 @pytest.mark.parametrize('overrides', [{'status': 'preview'}, {'status': 'experimental'},
-                                       {'status': 'internal'}, {'noSurface': {'reason': 'config-flag'}},
+                                       {'status': 'internal'}, {'status': 'deferred'},
+                                       {'status': 'roadmap'}, {'status': ' Experimental '},
+                                       {'noSurface': {'reason': 'config-flag'}},
                                        {'maturity': {'experimental': 2}}])
 def test_capabilities_outside_ga_are_not_judged(overrides):
     entries = {**GOOD, 'raster.x': capability('raster.x', provingTestCount=0, **overrides)}

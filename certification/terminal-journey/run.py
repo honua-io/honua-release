@@ -184,6 +184,17 @@ def roster_source(rest_path: Path | None, mcp_path: Path | None, source_sha: str
 
 
 # Live observation against the pinned candidate
+def discover_setup_view(target: dict[str, Any], base_url: str, proxy: Path | None) -> dict[str, Any]:
+    import discovery
+    from transport import ExecutionError
+    try:
+        with local_fixture.discovery_agent_key(target, base_url) as key:
+            return discovery.capture_setup_view(proxy, base_url + target["endpoints"]["mcp"], key)
+    except (ExecutionError, KeyError, ValueError, TypeError) as exc:
+        reason = f"{exc.command}: {exc.reason}" if isinstance(exc, ExecutionError) else "candidate returned no agent key"
+        return discovery.undiscovered_setup_view(f"setup discovery needs an agent key: {reason}")
+
+
 def observe(
     target: dict[str, Any],
     base_url: str,
@@ -260,8 +271,7 @@ def observe(
     discovery.mark_step("observe: setup discovery")
     proxy = bindir / "honua-mcp-proxy" if bindir else None
     observation.proxy_available = proxy is not None and proxy.is_file()
-    observation.setup_discovery = discovery.capture_setup_view(proxy, base_url + endpoints["mcp"],
-        probes.resolve_env_default(target["adminPassword"]["env"], target["adminPassword"]["default"]))
+    observation.setup_discovery = discover_setup_view(target, base_url, proxy)
     observation.setup_view_present = observation.setup_discovery["status"] == "pass"
     if observation.setup_view_present:
         observation.tool_names = tuple(observation.setup_discovery["catalogToolNames"])
@@ -569,8 +579,7 @@ def run_live(
                                "verdict and the instances it observed are in that check's detail.")
             for name, reason in sorted((target.get("unavailablePrincipals") or {}).items()):
                 notices.append(f"Principal {name} unavailable on this target: {reason.get('reason')}")
-        credentials.setdefault("proposer", probes.resolve_env_default(
-            target["adminPassword"]["env"], target["adminPassword"]["default"]))
+        credentials.setdefault("proposer", "")
         state = {"workspaceId": workdir.name, "workdir": str(workdir)}
         if observation.setup_view_present and workspace.status == "pass":
             discovery.mark_step("prepare published SDK")

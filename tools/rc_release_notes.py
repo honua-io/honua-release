@@ -71,9 +71,7 @@ def render(manifest: dict, gate_md: str, label: str, server_image: str | None, s
                  "check count and no failures, and observes the honua-server digest, installer, Console bundle, "
                  "Studio and SDK identities the platform lock pins. The receipt comes from the newest completed "
                  "`trunk` run of each producer inside the 7-day window, and a newer failed run supersedes an older "
-                 "green one. A green run without such a receipt does not pass. The only override is a waiver for "
-                 "this candidate ID in `certification/rulings.v1.json`; the install, installed journey, clients "
-                 "through the WAF, live regression, exploratory and open high-security rows cannot be waived.\n")
+                 "green one. A green run without such a receipt does not pass, and no row can be waived.\n")
     parts.append("The AI gates, `gate-agent-e2e` and `terminal-model-canary`, are out of RC admission under the "
                  "2026-10-25 founder re-tier (honua-release#376); their runs are reported as Preview evidence in the "
                  "gate record and never admit or refuse this candidate. The gate-window record describes "

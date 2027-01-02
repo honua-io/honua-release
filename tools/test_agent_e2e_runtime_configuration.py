@@ -36,7 +36,7 @@ def declaration(interactive, tmp_path):
     keys = {}
     for kind, key_id, permissions in (
         ('control', '11111111-1111-4111-8111-111111111111', ['admin:read', 'agent:runtime-control:runtime-original']),
-        ('agent', '22222222-2222-4222-8222-222222222222', ['admin:read', 'agent:workspace', 'agent:runtime-task:runtime-original',
+        ('agent', '22222222-2222-4222-8222-222222222222', ['agent', 'admin:read', 'agent:workspace', 'agent:runtime-task:runtime-original',
             'agent:studio-create-map-runtime:runtime-original', 'agent:studio-compose-runtime:runtime-original'])):
         issued = {'apiKeyId': key_id, 'secretArn': 'arn:aws:secretsmanager:us-east-1:585192672263:secret:'+kind+'-abcdef',
             'versionId': ('1' if kind == 'control' else '2')*32, 'permissions': permissions,

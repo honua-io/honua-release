@@ -4,6 +4,7 @@ on:
     paths:
       - 'tools/gp_native_cancellation.py'
       - 'tools/test_gp_native_cancellation.py'
+      - 'tools/agent_key.py'
       - 'tools/gp_native_mcp*.mjs'
       - 'certification/sources/geospatial-mcp/package*.json'
       - '.github/workflows/gp-native-cancellation-controls.yml'
@@ -12,6 +13,7 @@ on:
     paths:
       - 'tools/gp_native_cancellation.py'
       - 'tools/test_gp_native_cancellation.py'
+      - 'tools/agent_key.py'
       - 'tools/gp_native_mcp*.mjs'
       - 'certification/sources/geospatial-mcp/package*.json'
       - '.github/workflows/gp-native-cancellation-controls.yml'

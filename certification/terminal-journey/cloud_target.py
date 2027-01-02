@@ -224,7 +224,7 @@ def validate(target, *, template=None):
         raise TargetError("cloud tenant fixture must equal the reviewed same-subject tenant pair")
     expected_principals = set(MINTED_PRINCIPALS) | ({"other-tenant"} if fixture is not None else set())
     if not isinstance(principals, dict) or set(principals) != expected_principals:
-        raise TargetError("cloud principals are exactly the four minted journey principals")
+        raise TargetError("cloud principals are exactly the minted journey principals")
     if not all(isinstance(ref, str) and ENV_NAME.match(ref) for ref in principals.values()):
         raise TargetError("principals must be environment references, never values")
     expected_source = "cell-admin-api-and-run-owned-jwt" if fixture is not None else "cell-admin-api"

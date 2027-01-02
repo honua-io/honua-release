@@ -24,12 +24,17 @@ IMAGE = re.compile(r"ghcr\.io/honua-io/honua-server@sha256:[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
+from agent_key import API_KEYS, admit_listed_key, mcp_path  # noqa: E402
 from digests import ascii_canonical_bytes, sha256_digest  # noqa: E402
 from release_rollback import atomic_write  # noqa: E402
 from image_platforms import registry_image_platform_digests, verify_image_platform_digests  # noqa: E402
 from mcp_result_view import FrameError, unframe_tool_result  # noqa: E402
 
-CREDENTIAL_ENVS = ("HONUA_ECS_QUAL_PROPOSER_KEY", "HONUA_ECS_QUAL_DATA_KEY")
+# /mcp accepts only an agent key and the deploy plan route refuses one, so the proposer and the
+# control reader are separate credentials.
+PROPOSER_ENV, CONTROL_ENV, DATA_ENV = ("HONUA_ECS_QUAL_PROPOSER_KEY", "HONUA_ECS_QUAL_CONTROL_KEY",
+                                       "HONUA_ECS_QUAL_DATA_KEY")
+CREDENTIAL_ENVS = (PROPOSER_ENV, CONTROL_ENV, DATA_ENV)
 
 
 class QualificationError(ValueError):
@@ -139,7 +144,7 @@ class Http:
     def request(self, path, body=None, method=None):
         require(path.startswith("/") and not path.startswith("//"), "relative route required")
         headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-        if path == "/mcp":
+        if self.sequence:
             headers["MCP-Protocol-Version"] = self.protocol
         if self.key:
             headers["X-API-Key"] = self.key
@@ -168,16 +173,17 @@ class Http:
             raise QualificationError(f"HTTP status {error.code}; inspect server audit with request identity") from None
 
     def tool(self, name, arguments):
+        path = mcp_path(self.key)
         self.sequence += 1
         if self.sequence == 1:
-            initialized = self.request("/mcp", {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            initialized = self.request(path, {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
                 "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "honua-ecs-recovery-qualification", "version": "1"}}})
             require(initialized and "result" in initialized, "MCP initialization failed")
             negotiated = initialized["result"].get("protocolVersion")
             require(negotiated in ("2025-03-26", "2025-06-18", "2025-11-25"), "unsupported negotiated MCP protocol")
             self.protocol = negotiated
-            self.request("/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"})
-        reply = self.request("/mcp", {"jsonrpc": "2.0", "id": self.sequence, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+            self.request(path, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        reply = self.request(path, {"jsonrpc": "2.0", "id": self.sequence, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
         require("error" not in reply, "canonical tool refused; inspect server audit")
         try:
             result = unframe_tool_result(reply.get("result", {}))
@@ -198,13 +204,11 @@ def aws(scope, *arguments):
     return json.loads(result.stdout)
 
 
-def proposer_binding(scope, control):
+def proposer_binding(scope, control, proposer_key):
     key_id = scope["proposerPrincipalId"].split(":")[-1]
-    envelope = control.request("/api/v1/admin/api-keys")
-    records = envelope.get("data", [])
-    matches = [record for record in records if record.get("id") == key_id and record.get("status") == "active" and
-               record.get("keyPrefix") and control.key.startswith(record["keyPrefix"])]
-    require(len(matches) == 1, "control credential does not match the reviewed stored proposer identity")
+    record = admit_listed_key(control.request(API_KEYS), proposer_key)
+    require(record is not None and record.get("id") == key_id,
+            "proposer credential is not the reviewed stored agent key")
     effective = control.request(f"/api/v1/admin/api-keys/{key_id}/effective-permissions").get("data", {})
     require(effective.get("id") == key_id and effective.get("status") == "active" and effective.get("canAuthenticate") is True,
             "proposer credential is not currently active")
@@ -464,11 +468,18 @@ def main(argv=None):
                   "next": "Review exact target/data/snapshot/schema/cost scope before baseline/proposal commands; use separate human approval inbox."}
     else:
         require(args.reviewed_scope_digest == binding, "exact root-reviewed scope digest required")
-        require(all(os.getenv(name) for name in CREDENTIAL_ENVS), "required scoped transport credentials absent")
-        require(os.environ[CREDENTIAL_ENVS[0]] != os.environ[CREDENTIAL_ENVS[1]], "separate control and data credentials required")
-        control = Http(scope["controlOrigin"], os.environ[CREDENTIAL_ENVS[0]])
-        data = Http(scope["servingOrigin"], os.environ[CREDENTIAL_ENVS[1]])
-        proposer_binding(scope, control)
+        missing = [name for name in CREDENTIAL_ENVS if not os.getenv(name)]
+        if missing:
+            result = {**base, "status": "unrun", "missingCredentials": missing}
+            atomic(args.evidence / f"{args.command}.unrun.json", result)
+            print(f"ECS qualification not run; set {', '.join(missing)}", file=sys.stderr)
+            return 1
+        require(len({os.environ[name] for name in CREDENTIAL_ENVS}) == len(CREDENTIAL_ENVS),
+                "separate proposer, control and data credentials required")
+        proposer = Http(scope["controlOrigin"], os.environ[PROPOSER_ENV])
+        control = Http(scope["controlOrigin"], os.environ[CONTROL_ENV])
+        data = Http(scope["servingOrigin"], os.environ[DATA_ENV])
+        proposer_binding(scope, control, proposer.key)
         def evidence(name):
             value = json.loads((args.evidence / f"{name}.json").read_text())
             require(value.get("scopeDigest") == binding, "prior evidence belongs to another scope")
@@ -496,7 +507,7 @@ def main(argv=None):
             arguments = {"targetId": scope["deployTargetId"], "reason": f"Isolated version recovery qualification {scope['runId']}",
                          "idempotencyKey": f"{scope['runId']}:{args.command}:{binding[-24:]}"}
             arguments["toRevision" if recovery else "desiredRevision"] = scope[role]["taskDefinition"]
-            output = control.tool(tool, arguments)
+            output = proposer.tool(tool, arguments)
             require(output.get("requiresApproval") is True and output.get("proposalId") and not output.get("executionOperationId"), "canonical proposal bypassed human approval")
             require(re.fullmatch(r"[A-Za-z0-9_-]{1,200}", output["proposalId"]), "invalid canonical proposal reference")
             result = {**base, "status": "awaiting-human-inbox", "proposalId": output["proposalId"], "tool": tool, "provenance": provenance_receipts}

@@ -13,12 +13,16 @@ import subprocess
 import sys
 from typing import Any, Callable, Sequence
 
+from cfn_template import parse_template_body
+from gate_reservation import is_of_soak
+from gate_stack_protection import require_disposable_gate_stack, turn_off_termination_protection
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
 from live_failure_evidence import collect
+from live_failure_suite import fault_agent
 from live_failure_suite.assertions import redact_value
-from live_failure_suite.aws_calls import all_pages
+from live_failure_suite.aws_calls import REFUSAL_FILE, RecordedAws, RefusedCall, all_pages
 from live_failure_suite.gate_stack import discover_installation
 from live_failure_suite.models import GATE_STACK_NAME_RE, StackVariant
 from live_failure_suite.waiting import Clock, Deadline, StepTimeout
@@ -30,6 +34,10 @@ DISPOSABLE_BUILDER = Path("aws/scripts/disposable_template.py")
 CUSTOMER_TEMPLATE = Path("aws/cloudformation/container-product/deploy.yaml")
 INSTALL_TEMPLATE = Path("aws/cloudformation/chaos/ephemeral-test-stack.yaml")
 EXPERIMENTS_TEMPLATE = Path("aws/cloudformation/chaos/fis-experiments.yaml")
+HARD_KILL_EXPERIMENT = Path(__file__).parent / "live_failure_suite/hard-kill-experiment.yaml"
+# The other experiments need these too; the hard-kill template has only one, against a task.
+ONLY_OTHER_EXPERIMENTS_TAKE = frozenset({
+    "TargetStackVariant", "TargetDatabaseArn", "TargetDatabaseInstanceIdentifier", "BudgetNotificationEmail"})
 BUILD_TIMEOUT_SECONDS = 300
 CREATE_TIMEOUT_MINUTES = 50
 CONTAINER_INSIGHTS_RETENTION_DAYS = 1
@@ -43,6 +51,11 @@ OIDC_PARAMETERS = {
     "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
     "OidcClientId": "HONUA_GATE_OIDC_CLIENT_ID",
     "OidcClientSecretArn": "HONUA_GATE_OIDC_CLIENT_SECRET_ARN",
+}
+HARD_KILL_OIDC_PARAMETERS = {
+    "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
+    "OidcClientId": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID",
+    "OidcClientSecretArn": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN",
 }
 
 
@@ -127,10 +140,11 @@ def build_disposable_template(config: InstallConfig, run: Callable[..., Any] = s
     return built
 
 
-def require_no_other_install(aws: Any) -> None:
+def require_no_other_install(aws: Any, soak_run: str = "") -> None:
     """Concurrent installs share the account's threat detector and configuration recorder, and deleting one
-    install removes them from the other. Any gate stack may hold them, whoever made it and whatever it is called."""
-    live = live_gate_stack_names(aws)
+    install removes them from the other. Any gate stack may hold them, whoever made it and whatever it is called.
+    Only the parts of one soak live side by side, after gate_reservation found that no install owns the two."""
+    live = {name for name in live_gate_stack_names(aws) if not (soak_run and is_of_soak(name, soak_run))}
     require(not live, f"another gate stack is live: {', '.join(sorted(live))}; run again when it is gone")
 
 
@@ -139,32 +153,68 @@ def sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
     return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM} if given else {}
 
 
+def hard_kill_sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
+    """All of them, because an install without them makes its own user pool, in which the suite has no user."""
+    missing = [variable for variable in HARD_KILL_OIDC_PARAMETERS.values() if not environ.get(variable)]
+    if missing:
+        raise ValueError(f"the hard-kill install needs {', '.join(missing)}")
+    given = {parameter: environ[variable] for parameter, variable in HARD_KILL_OIDC_PARAMETERS.items()}
+    return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM}
+
+
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
     name = stack_names(config)["install"]
+    hard_kill = variant is StackVariant.HARD_KILL
     parameters = {
-        "TemplateUrl": config.template_url, "ServerImageUri": config.image, "StackVariant": variant.value,
+        "TemplateUrl": template_url(config, hard_kill_template_key(config)) if hard_kill else config.template_url,
+        "ServerImageUri": config.image, "StackVariant": variant.template_value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
-        **sign_in_parameters(environ)}
+        **(hard_kill_sign_in_parameters(environ) if hard_kill else sign_in_parameters(environ))}
+    if hard_kill:
+        fault_agent.refuse_outside_secrets(parameters)
     # The installer's update script adds HonuaStack to an update that lacks it, which would then change every resource.
-    return StackRequest(name, install_template_url(config), config.cfn_role_arn, parameters, {
+    return StackRequest(name, template_url(config, install_template_key(config)), config.cfn_role_arn, parameters, {
         **owner_tags(config), "HonuaStack": name, "honua:qualification": "true", "honua:chaos-target": "true",
         "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
-        "honua:stack-variant": variant.value, "honua:stack-name": name})
+        "honua:stack-variant": variant.template_value, "honua:stack-name": name,
+        **(fault_agent.VARIANT_TAG if hard_kill else {})})
 
 
 def install_template_key(config: InstallConfig) -> str:
     return f"templates/{config.template_version}/{INSTALL_TEMPLATE.name}"
 
 
-def install_template_url(config: InstallConfig) -> str:
-    return f"https://{config.template_bucket}.s3.{config.region}.amazonaws.com/{install_template_key(config)}"
+def hard_kill_template_key(config: InstallConfig) -> str:
+    return f"templates/{config.template_version}/hard-kill.yaml"
+
+
+def template_url(config: InstallConfig, key: str) -> str:
+    return f"https://{config.template_bucket}.s3.{config.region}.amazonaws.com/{key}"
+
+
+def upload_template(config: InstallConfig, aws: Any, template: tuple[str, Path]) -> None:
+    key, path = template
+    aws("s3api", "put-object", "--bucket", config.template_bucket, "--key", key,
+        "--body", str(path), "--content-type", "application/yaml")
 
 
 def publish_install_template(config: InstallConfig, aws: Any) -> None:
     """The installer's update script takes a template by its URL only."""
-    aws("s3api", "put-object", "--bucket", config.template_bucket, "--key", install_template_key(config),
-        "--body", str(config.harness_dir / INSTALL_TEMPLATE), "--content-type", "application/yaml")
+    upload_template(config, aws, (install_template_key(config), config.harness_dir / INSTALL_TEMPLATE))
+
+
+def publish_hard_kill_template(config: InstallConfig, aws: Any) -> dict[str, Any]:
+    """Made from the gate copy that the installer has checked and published, so everything else in it is the same.
+    Returns how it differs from a customer's."""
+    published, changed = config.journal_dir / "published.yaml", config.journal_dir / "hard-kill.yaml"
+    aws("s3api", "get-object", "--bucket", config.template_bucket,
+        "--key", f"templates/{config.template_version}/{CUSTOMER_TEMPLATE.name}", str(published))
+    customer = parse_template_body(published.read_text(encoding="utf-8"))
+    template = fault_agent.add_fault_agent(customer, stack_names(config)["install"])
+    changed.write_text(json.dumps(template), encoding="utf-8")
+    upload_template(config, aws, (hard_kill_template_key(config), changed))
+    return fault_agent.evidence(customer, template)
 
 
 def owner_tags(config: InstallConfig) -> dict[str, str]:
@@ -176,9 +226,10 @@ def create_install(config: InstallConfig, aws: Any, variant: StackVariant) -> No
     validate_config(config)
     config.journal_dir.mkdir(parents=True, exist_ok=True)
     journal = Journal(config.journal_dir / "stacks.json")
-    require_no_other_install(aws)
     publish_bound_template(config, build_disposable_template(config))
     publish_install_template(config, aws)
+    if variant is StackVariant.HARD_KILL:
+        journal.record("install", faultAgent=publish_hard_kill_template(config, aws))
     request = install_request(config, variant, dict(os.environ))
     require(GATE_STACK_NAME_RE.fullmatch(request.name) is not None, "the stack name is not a gate stack name")
     stack = create(aws, request, lambda **facts: journal.record(
@@ -201,7 +252,7 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
     alarm = prefix.format(service="cloudwatch") + "alarm:"
     database = installation.resources["Database"]
     parameters = {
-        "TargetStackName": install["name"], "TargetStackVariant": install["variant"],
+        "TargetStackName": install["name"], "TargetStackVariant": StackVariant(install["variant"]).template_value,
         "TargetClusterArn": prefix.format(service="ecs") + f"cluster/{installation.cluster_name}",
         "TargetServiceName": installation.service_name,
         "TargetDatabaseArn": prefix.format(service="rds") + f"db:{database}",
@@ -212,6 +263,9 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
         "PermissionsBoundaryArn": f"arn:{partition}:iam::{account}:policy/HonuaGateFisBoundary",
     }
     template = config.harness_dir / EXPERIMENTS_TEMPLATE
+    if StackVariant(install["variant"]) is StackVariant.HARD_KILL:
+        template = HARD_KILL_EXPERIMENT
+        parameters = {name: value for name, value in parameters.items() if name not in ONLY_OTHER_EXPERIMENTS_TAKE}
     return StackRequest(stack_names(config)["experiments"], template, config.cfn_role_arn, parameters, {
         **owner_tags(config), "honua:chaos-target": "true", "honua:stack-role": "fis-harness",
         "honua:stack-name": install["name"]})
@@ -300,6 +354,7 @@ def cancel_update(config: InstallConfig, aws: Any, stack_ref: str) -> None:
     try:
         stack = aws("cloudformation", "describe-stacks", "--stack-name", stack_ref)["Stacks"][0]
         if stack["StackStatus"] == "UPDATE_IN_PROGRESS" and owns(config, stack):
+            require_disposable_gate_stack(stack)
             aws("cloudformation", "cancel-update-stack", "--stack-name", stack["StackId"])
     except (AwsCommandError, RetryableStackRead) as error:
         print(f"::warning::the update in flight was not cancelled, so teardown waits for it: {redact_value(str(error))}",
@@ -313,8 +368,11 @@ def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> 
     stack = settled(aws, stack_ref)
     own = owns(config, stack)
     require(own or stack["StackStatus"] == DELETED, "it does not belong to this run")
+    if stack["StackStatus"] != DELETED:
+        require_disposable_gate_stack(stack)
     facts.update(id=stack["StackId"], own=own)
     if stack["StackStatus"] != DELETED:
+        turn_off_termination_protection(aws, stack, config.cfn_role_arn)
         aws("cloudformation", "delete-stack", "--stack-name", stack["StackId"])
 
 
@@ -366,6 +424,15 @@ def write_teardown_report(path: Path | None, problems: list[str]) -> None:
         path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
+def record_refusal(args: argparse.Namespace, call: RefusedCall | None) -> None:
+    """Tell an install that AWS refused to the suite from one that the product did not survive."""
+    if call is not None and args.evidence_dir is not None:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / REFUSAL_FILE).write_text(json.dumps(redact_value({
+            "command": args.command, "runToken": f"{args.run_id}-{args.attempt}",
+            "stackName": f"honua-gate-{args.run_id}", "call": call.record})), encoding="utf-8")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("create-install", "create-experiments", "collect-evidence", "tear-down"))
@@ -375,8 +442,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--variant", choices=[item.value for item in StackVariant], default=StackVariant.STANDARD.value)
     parser.add_argument("--harness", type=Path, required=True, help="Installer harness checkout")
     parser.add_argument("--journal-dir", type=Path, required=True)
+    parser.add_argument("--soak-run", default="", help="create-install: the soak whose other parts may be live beside it")
     parser.add_argument("--report", type=Path, help="tear-down: write what was left behind here")
-    parser.add_argument("--evidence-dir", type=Path, help="collect-evidence: write what the install said here")
+    parser.add_argument("--evidence-dir", type=Path, help="Write what the install said, or the call AWS refused, here")
     return parser.parse_args(argv)
 
 
@@ -386,9 +454,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_id=args.run_id, attempt=args.attempt, image=args.image, harness_dir=args.harness,
         journal_dir=args.journal_dir, cfn_role_arn=os.environ.get("HONUA_GATE_CFN_ROLE_ARN", ""),
         admin_email=os.environ.get("HONUA_GATE_ADMIN_EMAIL", ""))
+    aws = RecordedAws(AwsCliAdapter(config), SYSTEM_CLOCK)
     try:
-        aws = AwsCliAdapter(config)
         if args.command == "create-install":
+            require_no_other_install(aws, args.soak_run)
             create_install(config, aws, StackVariant(args.variant))
         elif args.command == "create-experiments":
             create_experiments(config, aws)
@@ -401,6 +470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             require(not problems, "left behind: " + "; ".join(problems))
     except (ObservationError, RetryableStackRead, RuntimeError, ValueError, OSError, KeyError) as error:
         print(f"::error::live failure stack {args.command}: {redact_value(str(error))}", file=sys.stderr)
+        record_refusal(args, aws.refusal_behind(error))
         return 1
     print(f"live failure stack {args.command}: done")
     return 0

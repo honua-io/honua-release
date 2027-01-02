@@ -49,6 +49,13 @@ CAUSE_EVIDENCE_ASSERTION = "cause_evidence"
 class StackVariant(str, Enum):
     STANDARD = STANDARD_VARIANT_TAG_VALUE
     HIGH_AVAILABILITY = HIGH_AVAILABILITY_VARIANT_TAG_VALUE
+    # A standard install whose server task also carries the agent that can kill the server.
+    HARD_KILL = "hard-kill"
+
+    @property
+    def template_value(self) -> str:
+        """The variant as the installer's templates know it."""
+        return StackVariant.STANDARD.value if self is StackVariant.HARD_KILL else self.value
 
 
 class CaseKind(str, Enum):
@@ -68,6 +75,8 @@ class InjectionKind(str, Enum):
     WORKER_MID_JOB = "worker_mid_job"
     CREDENTIAL_ROTATION = "credential_rotation"
     BAKE_TIME_PROBE = "bake_time_probe"
+    DIRECT_CALL = "direct_call"
+    HELD_ALARM = "held_alarm"
     S3_BUCKET_POLICY = "s3_bucket_policy"
 
 
@@ -192,6 +201,8 @@ class CaseObservation:
     started_at: str = ""
     ended_at: str = ""
     recovery_clock: dict[str, Any] = field(default_factory=dict)
+    # How the server's task differs from a customer's, as create-install recorded it; none for an ordinary install.
+    fault_agent: dict[str, Any] | None = None
     # Why the fault proved nothing; empty when it did what the case needs.
     inconclusive: str = ""
     # What the summary records beside the verdict. No verdict rests on it.
@@ -229,10 +240,12 @@ class CaseResult:
     rig_faults: tuple[str, ...] = ()
     ops_inbox_records: tuple[dict[str, Any], ...] = ()
     phases: tuple[dict[str, Any], ...] = ()
+    observed_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "caseId": self.case_id,
+            "observedAt": self.observed_at,
             "kind": self.kind.value,
             "expectation": self.expectation.value,
             "status": self.status.value,

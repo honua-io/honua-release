@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_key import mcp_url
+
 
 class ProjectionError(ValueError):
     pass
@@ -310,6 +312,7 @@ class ControllerRecorder:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.identity = {'candidateKey': candidate_digest, 'attemptId': attempt_id}
         self.principals = dict(principals)
+        self.mcp_credentials = {}   # principal -> (env, id) it presents on /mcp, where only an agent key is accepted
         self._records: dict[str, Record] = {}
         self.phase = 'seed'
         self.after_session = 0      # set by the runner as sessions complete; bound into every record
@@ -499,13 +502,13 @@ class ControllerRecorder:
     def _mcp(self, step, principal, rpc, *, replay_of=None, arguments=None, label):
         from agent_e2e_mcp import McpError
         self._claim(step)
-        env, identity = self._principal(principal)
+        env, identity = self.mcp_credentials.get(principal) or self._principal(principal)
         require(env is not None, 'MCP reads need an authenticated principal')
         if self._mcp_factory is not None:
             client = self._mcp_factory(self, principal)
         else:
             from agent_e2e_mcp import Client
-            client = Client(self.base_url + '/mcp', credential_env=env, credential_kind='api-key', timeout=120)
+            client = Client(mcp_url(self.base_url, os.environ[env]), credential_env=env, credential_kind='api-key', timeout=120)
         self._pending[step] = (principal, 'POST', '/mcp')
         error = None
         try:

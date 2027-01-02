@@ -81,6 +81,10 @@ class InboxLog:
     def has_open_entries(self) -> bool:
         return bool(self._open)
 
+    @property
+    def open_entries(self) -> list[dict[str, Any]]:
+        return list(self._open.values())
+
     def has_open_rule(self, rule: str) -> bool:
         return any(entry.get("rule") == rule for entry in self._open.values())
 

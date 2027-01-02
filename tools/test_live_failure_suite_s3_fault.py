@@ -54,7 +54,7 @@ def test_s3_access_denied_is_registered_in_storage_set_and_release_gates():
     assert "s3_access_denied" not in CASE_SETS["failure"]
     plan = json.loads((ROOT / "certification" / "release-gates.v1.json").read_text(encoding="utf-8"))
     runs_itself = next(item for item in plan["gates"] if item["id"] == "runs-itself")
-    assert {"id": "s3_access_denied", "producer": "live-failure-suite"} in runs_itself["cases"]
+    assert [case["producer"] for case in runs_itself["cases"] if case["id"] == "s3_access_denied"] == ["live-failure-suite"]
 
 
 @pytest.mark.parametrize("variant", [STANDARD, HA])

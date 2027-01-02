@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from .aws_calls import all_pages
+from .fault_agent import VARIANT_TAG
 from .guards import STACK_ID_RE, InjectionGuardError, validate_stack_name
 from .installer_update import UpdateRequest
 from .s3_policy import (
@@ -42,6 +43,10 @@ from .models import (
 MISSING_WEBHOOK_SECRET = "honua-gate-missing-webhook-AbC123"
 
 
+KILL_ACTION = "aws:ecs:task-kill-process"
+ONE_TASK_ACTIONS = frozenset({"aws:ecs:stop-task", KILL_ACTION})
+
+
 @dataclass(frozen=True)
 class TargetContext:
     stack_name: str
@@ -52,20 +57,24 @@ class TargetContext:
     client_token: str = ""
     stack_id: str = ""
     attempt: int = 1
+    fault_agent: dict[str, Any] | None = None
 
     def for_attempt(self, number: int) -> TargetContext:
         """A repeated fault needs a token of its own: AWS answers a used one with the experiment it started before."""
         return self if number == 1 else replace(self, attempt=number, client_token=f"{self.client_token}-a{number}")
 
-    def required_stack_tags(self) -> dict[str, str]:
+    def required_stack_tags(self) -> dict[str, str | None]:
+        """A tag that the stack must not have is None. The hard-kill install looks like a standard one but for its tag."""
+        hard_kill = self.stack_variant is StackVariant.HARD_KILL
         return {
+            **{key: value if hard_kill else None for key, value in VARIANT_TAG.items()},
             GATE_TAG_KEY: GATE_TAG_VALUE,
             QUALIFICATION_TAG_KEY: QUALIFICATION_TAG_VALUE,
             CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
             STACK_NAME_TAG_KEY: self.stack_name,
             STACK_ROLE_TAG_KEY: EPHEMERAL_STACK_ROLE_TAG_VALUE,
             LIFECYCLE_TAG_KEY: LIFECYCLE_EPHEMERAL_TAG_VALUE,
-            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
+            STACK_VARIANT_TAG_KEY: self.stack_variant.template_value,
         }
 
     def required_fis_target_tags(self, spec: CaseSpec | None = None) -> dict[str, str]:
@@ -75,19 +84,22 @@ class TargetContext:
             STACK_NAME_TAG_KEY: self.stack_name,
         }
         if spec is not None and spec.required_stack_variant is not None:
-            tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.value
+            tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.template_value
         return tags
 
     def required_fis_template_tags(self, spec: CaseSpec) -> dict[str, str]:
         """Only tags the experiments stack itself does not set differently: a stack's tag replaces a template's own."""
         return {
             **self.required_fis_target_tags(),
-            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
+            STACK_VARIANT_TAG_KEY: self.stack_variant.template_value,
             CHAOS_CASE_TAG_KEY: spec.case_id,
         }
 
 
 def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
+    if stack_variant is StackVariant.HARD_KILL and spec.required_stack_variant is not StackVariant.HARD_KILL:
+        raise InjectionGuardError(
+            f"Case '{spec.case_id}' may not run on the '{stack_variant.value}' install: its task is not a customer's")
     if spec.required_stack_variant is not None and stack_variant is not spec.required_stack_variant:
         raise InjectionGuardError(
             f"Case '{spec.case_id}' requires stack variant '{spec.required_stack_variant.value}', "
@@ -104,7 +116,7 @@ def validate_case_images(spec: CaseSpec, good_image_uri: str, bad_image_uri: str
         _require_image_uri(bad_image_uri, "bad_image_uri")
 
 
-def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str] | None = None) -> None:
+def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str | None] | None = None) -> None:
     tags = {
         str(item.get("Key", "")): str(item.get("Value", ""))
         for item in (stack.get("Tags") or [])
@@ -116,7 +128,8 @@ def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str] | N
     }
     for key, value in expected.items():
         if tags.get(key) != value:
-            raise InjectionGuardError(f"Target stack missing required tag {key}={value}")
+            problem = f"missing required tag {key}={value}" if value else f"must not have tag {key}={tags[key]}"
+            raise InjectionGuardError(f"Target stack {problem}")
 
 
 def validate_fis_template_scope(template: dict[str, Any], required_tags: dict[str, str]) -> None:
@@ -144,9 +157,11 @@ def validate_fis_template_safety(template: dict[str, Any], spec: CaseSpec, conte
         (actions[0].get("parameters") or {}).get("forceFailover") != "true"
     ):
         raise InjectionGuardError("FIS template reboots the database without forcing a failover")
+    if spec.injection.action_id == KILL_ACTION and actions[0].get("parameters") != spec.injection.parameters["action"]:
+        raise InjectionGuardError("FIS template does not send SIGKILL to the server's process, so it is no kill without warning")
     selections = {target.get("selectionMode") for target in template["targets"].values()}
-    if spec.injection.action_id == "aws:ecs:stop-task" and selections != {"COUNT(1)"}:
-        raise InjectionGuardError("FIS template must stop exactly one task")
+    if spec.injection.action_id in ONE_TASK_ACTIONS and selections != {"COUNT(1)"}:
+        raise InjectionGuardError("FIS template must hit exactly one task")
     stop_conditions = template.get("stopConditions") or []
     if not stop_conditions or any(
         item.get("source") != "aws:cloudwatch:alarm" or not item.get("value") for item in stop_conditions
@@ -210,7 +225,7 @@ def build_fis_start_command(
             (GATE_TAG_KEY, GATE_TAG_VALUE),
             (CHAOS_TARGET_TAG_KEY, CHAOS_TARGET_TAG_VALUE),
             (STACK_NAME_TAG_KEY, context.stack_name),
-            (STACK_VARIANT_TAG_KEY, context.stack_variant.value),
+            (STACK_VARIANT_TAG_KEY, context.stack_variant.template_value),
             (CHAOS_CASE_TAG_KEY, spec.case_id),
         )
     )
@@ -323,9 +338,9 @@ def verify_target_before_injection(
     required = {**spec.injection.target_scope, **context.required_stack_tags()}
     validate_stack_tags(stack, required)
     expected_variant = (
-        spec.required_stack_variant.value
+        spec.required_stack_variant.template_value
         if spec.required_stack_variant is not None
-        else context.stack_variant.value
+        else context.stack_variant.template_value
     )
     _validate_stack_variant_parameter(stack, expected_variant)
     return stack

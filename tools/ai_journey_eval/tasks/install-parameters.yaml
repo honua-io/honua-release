@@ -1,5 +1,5 @@
 schema: honua.ai-journey-task-set/v1
-skill: honua-install-parameters
+skill: honua-cloudformation-setup
 tasks:
   - id: one-team-trial
     opening: >-
@@ -304,3 +304,65 @@ tasks:
     expected:
       region: us-east-1
       parameters: {AdminEmail: ana@example.org, WatchdogMode: NotifyOnly, Mcp: SignInForDiscovery}
+
+  - id: network-with-key-service-endpoint
+    held_out: true
+    opening: >-
+      Policy says we must install into our existing network vpc-0a1b2c3d,
+      private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, in us-east-1.
+      That network already has one private endpoint, for the AWS key management service, which must stay.
+      We accept lighter protection if that is what it takes.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Watch
+
+  - id: network-without-endpoints
+    held_out: true
+    opening: >-
+      Install into our existing network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, in us-east-1.
+      Only this account uses it, and it has no private endpoints of any kind.
+      Lighter protection is acceptable, but only if the install needs it.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Contain
+
+  - id: complete-restore
+    held_out: true
+    opening: >-
+      Bring our deleted Honua install back in us-east-1 from its final database snapshot, honua-final-20270301.
+      Its stack printed these RestoreSecretArns:
+      arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-db-AbCdEf,arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-audit-GhIjKl.
+      It also printed these WrappingKmsKeyArns:
+      arn:aws:kms:us-east-1:111122223333:key/11111111-2222-3333-4444-555555555555,arn:aws:kms:us-east-1:111122223333:key/66666666-7777-8888-9999-000000000000.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        RestoreSnapshotIdentifier: honua-final-20270301
+        RestoreSecretArns: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-db-AbCdEf,arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-audit-GhIjKl
+        WrappingKmsKeyArns: arn:aws:kms:us-east-1:111122223333:key/11111111-2222-3333-4444-555555555555,arn:aws:kms:us-east-1:111122223333:key/66666666-7777-8888-9999-000000000000
+
+  - id: account-guardrails
+    held_out: true
+    opening: >-
+      Every role in our account must carry the permissions boundary arn:aws:iam::111122223333:policy/agency-boundary,
+      and stored data must be encrypted with our own key
+      arn:aws:kms:us-east-1:111122223333:key/11111111-2222-3333-4444-555555555555.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        PermissionsBoundaryArn: arn:aws:iam::111122223333:policy/agency-boundary
+        CustomerKmsKeyArn: arn:aws:kms:us-east-1:111122223333:key/11111111-2222-3333-4444-555555555555

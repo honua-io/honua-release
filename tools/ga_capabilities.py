@@ -4,7 +4,7 @@
 The corpus is read from the candidate's own capability matrix
 (`docs/gis/data/capability-matrix.v1.json` at the candidate SHA). A capability is GA when it has
 a surface of its own, at least one implemented entry, and a status that is not preview,
-experimental, internal or deferred. Each GA capability fails the gate when it lacks:
+experimental, internal, deferred or roadmap. Each GA capability fails the gate when it lacks:
 
   proving      `provingTestCount` at or above the ledger floor;
   security     a proving test in the candidate's `feature-catalog.json` whose name shows an
@@ -38,6 +38,7 @@ import evaluation_receipts
 import skill_evals
 import nightly_capabilities
 import source_facts  # imports rc_gate_window, which puts certification/ on sys.path
+from capability_status import capability_is_implemented  # noqa: E402
 from execution_order import instant  # noqa: E402  the admission parser: UTC 'Z' stamps only
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,10 +167,9 @@ def ga_corpus(matrix: dict, ledger: dict) -> list[dict]:
     malformed = [index for index, entry in enumerate(entries) if not well_formed(entry)]
     if malformed:
         raise Unavailable(f'capability matrix entries {malformed[:10]} lack a well-formed key, category, provingTestCount, maturity, status, noSurface, cite or interop')
-    excluded = set(ledger['nonGaStatuses'])
+    excluded = ledger['nonGaStatuses']
     corpus = [entry for entry in entries if not entry['noSurface']
-              and (entry['maturity'].get('implemented') or 0) > 0
-              and entry['status'] not in excluded]
+              and capability_is_implemented(entry, excluded)]
     if not corpus:
         raise Unavailable('capability matrix has no GA capability; refusing a vacuous pass')
     return corpus

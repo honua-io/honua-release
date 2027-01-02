@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -40,6 +41,7 @@ def package_result(lock_sha: str, package: str, outcome: tuple[str, str], eviden
     return {
         'schema': PACKAGE_RESULT_SCHEMA, 'candidateLockSha256': lock_sha, 'package': package,
         'status': status, 'detail': detail, 'evidence': evidence,
+        'observedAt': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
 
 
@@ -82,6 +84,12 @@ def _package_problems(name: str, doc: dict | None, lock_sha: str) -> str | None:
     return None
 
 
+def _first_observed(merge_input: MergeInput) -> str | None:
+    """When the first package was tested, or None when a package does not say."""
+    moments = [merge_input.package_docs[package.name].get('observedAt') for package in merge_input.catalog]
+    return min(moments) if all(moments) else None
+
+
 def merge_package_results(lock_bytes: bytes, run_url: str, merge_input: MergeInput) -> dict:
     lock_sha = sha256(lock_bytes)
     expected_names = [pkg.name for pkg in merge_input.catalog]
@@ -99,8 +107,11 @@ def merge_package_results(lock_bytes: bytes, run_url: str, merge_input: MergeInp
         return case_result(lock_bytes, run_url, (FAILED, '; '.join(problems)))
     count = merge_input.preflight_doc['requiredConditionCount']
     detail = (f'{len(expected_names)} parameter packages installed, verified, and deleted covering '
-              f'{count} parameter-driven conditions (including default Cognito sign-in)')
-    return case_result(lock_bytes, run_url, (PASSED, detail))
+              f'{count} parameter-driven conditions (including default Cognito sign-in); '
+              f'preflight: {merge_input.preflight_doc["detail"]}')
+    results = case_result(lock_bytes, run_url, (PASSED, detail))
+    results['cases'][0]['observedAt'] = _first_observed(merge_input)
+    return results
 
 
 def read_optional_json(path: Path) -> dict | None:

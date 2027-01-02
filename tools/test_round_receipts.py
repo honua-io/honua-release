@@ -16,7 +16,7 @@ import release_promise_v2 as promise
 import round_receipts as rounds
 import workflow_artifacts as artifacts
 from test_installer_package import published_template
-from test_release_promise_v2 import ADMISSION, CANDIDATE, CONSOLE_SHA, LOCK, LOCK_BYTES, OBSERVED, built_row, run
+from test_release_promise_v2 import ADMISSION, CANDIDATE, CONSOLE_SHA, LOCK, LOCK_BYTES, OBSERVED, built_row, history, run
 
 INSTALL = {
     'serverSha': CANDIDATE.server_sha,
@@ -67,7 +67,7 @@ def admitted(row_id: str, document: dict) -> dict:
     row = built_row(row_id)
     workflow = row['producer']['workflows'][0]
     document = {**document, 'observedAt': '2026-12-10T10:30:00Z'}
-    return promise.evaluate_row(row, {workflow: [run(row_id, workflow, receipt=document)]}, ADMISSION)
+    return promise.evaluate_row(row, {workflow: history(row_id, [run(row_id, workflow, receipt=document)])}, ADMISSION)
 
 
 @pytest.mark.parametrize('row_id,checks', [

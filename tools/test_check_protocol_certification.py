@@ -1443,12 +1443,14 @@ def _desktop_source():
 
 
 def _pinned_matrix():
+    import check_capabilities as cc
     matrix = json.loads(
         (cert.REQUIREMENTS_PATH.parent / "sources" / "server" / "capability-matrix.v1.json").read_text(encoding="utf-8")
     )
     keys = {row["key"] for row in matrix["capabilities"]}
     implemented = {
-        row["key"] for row in matrix["capabilities"] if row.get("maturity", {}).get("implemented")
+        row["key"] for row in matrix["capabilities"]
+        if row.get("maturity", {}).get("implemented") and cc.non_ga_status(row) is None
     }
     return keys, implemented
 

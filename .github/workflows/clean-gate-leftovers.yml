@@ -40,12 +40,6 @@ on:
         required: false
         type: string
         default: '5'
-      region:
-        description: AWS region to list or clean
-        required: false
-        type: choice
-        options: [us-east-1, us-west-2]
-        default: us-east-1
 
 permissions:
   actions: read
@@ -124,7 +118,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
-          aws-region: ${{ inputs.region }}
+          aws-region: us-east-1
           mask-aws-account-id: true
           role-session-name: honua-gate-release-${{ github.run_id }}
 
@@ -134,7 +128,7 @@ jobs:
           role-to-assume: ${{ inputs.mode == 'delete' && secrets.HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN || secrets.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
           role-chaining: true
           role-skip-session-tagging: true
-          aws-region: ${{ inputs.region }}
+          aws-region: us-east-1
           mask-aws-account-id: true
           role-session-name: honua-gate-leftovers-${{ github.run_id }}
 
@@ -142,8 +136,7 @@ jobs:
         if: inputs.mode == 'list'
         env:
           HONUA_GATE_LEFTOVER_PROTECTED: ${{ secrets.HONUA_GATE_LEFTOVER_PROTECTED }}
-          REGION: ${{ inputs.region }}
-        run: python3 tools/clean_gate_leftovers.py --region "$REGION" --out-dir "$LEFTOVERS/out" list
+        run: python3 tools/clean_gate_leftovers.py --out-dir "$LEFTOVERS/out" list
 
       - name: Delete approved leftovers
         if: inputs.mode == 'delete'
@@ -154,9 +147,8 @@ jobs:
           APPROVED_SHA256: ${{ inputs.approved_sha256 }}
           RESOURCE_TYPE: ${{ inputs.resource_type }}
           LIMIT: ${{ inputs.limit }}
-          REGION: ${{ inputs.region }}
         run: |
-          python3 tools/clean_gate_leftovers.py --region "$REGION" --out-dir "$LEFTOVERS/out" delete \
+          python3 tools/clean_gate_leftovers.py --out-dir "$LEFTOVERS/out" delete \
             --approved-list "$LEFTOVERS/approved/candidates.json" --approved-sha256 "$APPROVED_SHA256" \
             --resource-type "$RESOURCE_TYPE" --limit "$LIMIT"
 

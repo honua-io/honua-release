@@ -12,12 +12,13 @@ import waf_readers as readers
 from waf_readers import Reading, Target
 
 KEY = "s3cr3t-key-value"
+AGENT_KEY = "s3cr3t-agent-value"
 ORIGIN = "https://stack.example.test"
 FIXTURE = {"features": [{}, {}, {}]}
 
 
 def target(tmp_path: Path) -> Target:
-    return Target(ORIGIN, KEY, "42", "waf_svc", {}, tmp_path)
+    return Target(ORIGIN, KEY, AGENT_KEY, "42", "waf_svc", {}, tmp_path)
 
 
 class FakeResources:
@@ -36,6 +37,10 @@ class FakeResources:
 
     def publish(self, imported: dict, request) -> SimpleNamespace:
         return SimpleNamespace(catalog_id=42, service=request.service)
+
+    def create_key(self, suffix: str, permissions: list[str]) -> tuple[str, str]:
+        assert "agent" in permissions
+        return f"id-{suffix}", AGENT_KEY
 
     def remove_all(self) -> list[str]:
         self.removed = True
@@ -192,3 +197,19 @@ def test_requests_reader_counts_403_and_never_leaves_the_origin(monkeypatch, tmp
     monkeypatch.setattr(readers.requests, "Session", lambda: FakeSession([page(4, "https://elsewhere.test/items")]))
     reading = readers.read_requests(target(tmp_path))
     assert reading.count is None and "left the stack origin" in reading.detail
+
+
+def test_the_mcp_client_presents_the_agent_key_and_its_value_is_redacted(stack, monkeypatch):
+    opened = []
+
+    class Session:
+        def __init__(self, _command, url, env):
+            opened.append((url, env))
+            raise OSError(f"refused {env['HONUA_API_KEY']}")
+
+    monkeypatch.setattr(readers, "installed_node", lambda _target: (Path("/unused"), ""))
+    monkeypatch.setattr(readers.installed_clients()._terminal_probes(), "McpProxySession", Session)
+    stack(FakeResources(), (("node-mcp", readers.read_mcp),))
+    document, _ = run.certify(run.StackAccess(ORIGIN, KEY), {"honua-mcp-server": {"package": "p", "version": "1"}}, FIXTURE)
+    assert opened == [(f"{ORIGIN}/mcp", {"HONUA_API_KEY": AGENT_KEY})]
+    assert AGENT_KEY not in json.dumps(document)

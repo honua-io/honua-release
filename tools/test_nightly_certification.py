@@ -191,6 +191,7 @@ def test_write_scopes_live_only_on_the_jobs_that_use_them():
     assert writes == {
         'resolve': ['contents'],               # unadmitted capacity preparation only
         'deployment_qualification': [],          # joins GA-scoped proof; Preview Lambda/EKS are not dispatched
+        'candidate_server': [],                  # its name states the server for the release verdict
         'expected_ga': [],                       # boots the resolved server; writes only its artifact
         'protocol_ledger': ['contents'],         # refs/nightly-requirements/<sha>, refs/nightly-candidates/<sha>
         'capacity': [],                          # cross-repo work uses RELEASE_GH_TOKEN
@@ -531,7 +532,8 @@ def github(tmp_path):
             shutil.copytree(ROOT / 'tools', work / 'tools', dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
             (work / 'certification/sources').mkdir(parents=True, exist_ok=True)
-            for filename in ('generate-protocol-requirements.py', 'exact_semver.py'):
+            for filename in ('generate-protocol-requirements.py', 'exact_semver.py',
+                             'capability_status.py', 'ga-capabilities.v1.json'):
                 shutil.copy(ROOT / 'certification' / filename, work / 'certification')
             shutil.copy(ROOT / 'certification/sources/desktop-client-certification.v1.json',
                         work / 'certification/sources/desktop-client-certification.v1.json')

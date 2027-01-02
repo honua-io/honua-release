@@ -63,9 +63,9 @@ unchanged. That rule is what makes the governed proposal path in `cli-workflow` 
 
 **Harness setup versus client under test.** Seeding the tables and publishing the shared read-only
 layers uses SQL and the admin REST API directly. So does publishing each client's managed edit layer
-and minting the short-lived proposer (`admin:write`), approver (`admin:approve`) and agent API keys.
-That is fixture preparation. The server treats a credential used on `/mcp` as an agent's on every other
-route, so MCP sessions present the agent or proposer key and never the operator key that the SDK
+and minting the short-lived proposer (`agent`, `admin:write`), approver (`admin:approve`) and agent API keys.
+That is fixture preparation. `/mcp` accepts only an agent key,
+so MCP sessions present the agent or proposer key and never the operator key that the SDK
 scenarios' REST writes use. Only the principals' key ids enter the driver's
 plan; the keys travel in its environment. Everything a scenario does goes through the client under test.
 

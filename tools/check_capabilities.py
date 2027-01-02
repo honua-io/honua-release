@@ -47,6 +47,10 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("PyYAML is required: pip install pyyaml") from exc
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "certification") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "certification"))
+from capability_status import non_ga_status  # noqa: E402
+
 CAPABILITIES_PATH = REPO_ROOT / "docs" / "capabilities.yaml"
 VALID_STATUS = {"shipped", "roadmap", "internal", "experimental"}
 
@@ -115,11 +119,11 @@ def resolve_capability_key(ref: str, matrix: dict | None,
     Returns (status, why) with status in {pass, fail, blocked}:
       blocked  ONLY for an unavailable matrix (fetch failed / not fetched / malformed). This is the
                single "cannot verify" state — never treated as a pass.
-      fail     the matrix is real and parsed but the key doesn't meet the bar: not found, no
-               implemented (non-experimental) surface — this is also how a `deferred`-only key would
-               fail once the matrix schema adds that maturity state, since `implemented` stays 0 —
-               provingTestCount under the floor, or a joined CITE suite below 100% pass rate.
-      pass     implemented > 0, provingTestCount >= floor, and any joined CITE suite is 100%.
+      fail     the matrix is real and parsed but the key doesn't meet the bar: not found, non-GA
+               status (certification/ga-capabilities.v1.json nonGaStatuses), no implemented
+               (non-experimental) surface, provingTestCount under the floor, or a joined CITE suite
+               below 100% pass rate.
+      pass     not non-GA, implemented > 0, provingTestCount >= floor, and any joined CITE suite is 100%.
     """
     if matrix is None:
         return "blocked", "capability matrix unavailable (unfetchable/stale honua-evidence snapshot) — cannot evaluate"
@@ -127,6 +131,9 @@ def resolve_capability_key(ref: str, matrix: dict | None,
     entry = _capability_entry(matrix, ref)
     if entry is None:
         return "fail", f"capability key {ref!r} not found in the capability matrix"
+    status = non_ga_status(entry)
+    if status is not None:
+        return "fail", f"capability key {ref!r} has non-GA status {status!r} (not a GA surface)"
     maturity = entry.get("maturity") or {}
     implemented = maturity.get("implemented") or 0
     if implemented <= 0:

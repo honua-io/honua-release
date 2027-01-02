@@ -9,6 +9,7 @@ import re
 from typing import Any, Iterable
 
 from .aws_calls import AwsCall
+from .fault_agent import AGENT_CONTAINER
 from .gate_stack import as_utc
 
 LOG_GROUP_RESOURCE = "ApplicationLogs"
@@ -78,10 +79,13 @@ def refused_actions(
     lines: Iterable[dict[str, Any]],
     exempt: Iterable[tuple[tuple[str, str], frozenset[str]]] = (),
 ) -> dict[str, int]:
-    """How often AWS refused the server each action it names, excluding actions a case denied on purpose."""
+    """How often AWS refused the server each action it names, except those a case denied on purpose. The agent of the
+    hard-kill install logs to the same group."""
     parsed_exempt = tuple(((as_utc(start), as_utc(end)), actions) for (start, end), actions in exempt)
     counts: Counter[str] = Counter()
     for line in lines:
+        if line.get("stream", "").startswith(f"{AGENT_CONTAINER}/"):
+            continue
         match = REFUSED_ACTION_RE.search(line.get("line", ""))
         if match and not _is_exempt_refusal(line, match[1], parsed_exempt):
             counts[match[1]] += 1
