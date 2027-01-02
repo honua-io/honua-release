@@ -41,6 +41,7 @@ class Account:
         self.status = {STACK_ID: "CREATE_COMPLETE", INSTALL_ID: "CREATE_COMPLETE", FIS_ID: "CREATE_COMPLETE"}
         self.names = {STACK_NAME: STACK_ID, f"{STACK_NAME}-fis": FIS_ID}
         self.tags = OWN_TAGS
+        self.protected: set[str] = set()
         self.retained: dict[str, str] = {}
         self.snapshots: list[dict] = []
         self.log_groups: list[dict] = []
@@ -51,6 +52,10 @@ class Account:
         return self._as_lane(*command)
 
     def _answer(self, _service: str, operation: str, *args: str) -> dict:
+        if operation == "update-termination-protection":
+            assert args[0] == "--no-enable-termination-protection"
+            self.protected.discard(args[args.index("--stack-name") + 1])
+            return {}
         options = dict(zip(args[::2], args[1::2]))
         return getattr(self, operation.replace("-", "_"))(options)
 
@@ -64,10 +69,13 @@ class Account:
         if stack_id not in self.status:
             raise AwsCommandError("no such stack", error_code="ValidationError")
         return {"Stacks": [{"StackId": stack_id, "StackName": stack_id.split("/")[1],
-                            "StackStatus": self.status[stack_id], "Tags": self.tags}]}
+                            "StackStatus": self.status[stack_id], "Tags": self.tags,
+                            "EnableTerminationProtection": stack_id in self.protected}]}
 
     def delete_stack(self, options: dict) -> dict:
         stack_id = options["--stack-name"]
+        if stack_id in self.protected:
+            raise AwsCommandError("aws cloudformation delete-stack failed (ValidationError)", "ValidationError")
         self.deleted.append(stack_id)
         for gone in (stack_id, *([INSTALL_ID] if stack_id == STACK_ID else [])):
             self.status[gone] = "DELETE_COMPLETE"
@@ -80,7 +88,7 @@ class Account:
         resources = {
             STACK_ID: [("LaunchStack", "AWS::CloudFormation::Stack", INSTALL_ID)],
             INSTALL_ID: [("Database", "AWS::RDS::DBInstance", DATABASE), ("Audit", "AWS::S3::Bucket", "audit")],
-            FIS_ID: [("EcsTaskKill", "AWS::FIS::ExperimentTemplate", "EXT1")]}[options["--stack-name"]]
+            FIS_ID: [("EcsTaskKill", "AWS::FIS::ExperimentTemplate", "EXT1")]}.get(options["--stack-name"], [])
         return {"StackResourceSummaries": [
             {"LogicalResourceId": name, "ResourceType": kind, "PhysicalResourceId": physical,
              "ResourceStatus": self.retained.get(name, "DELETE_COMPLETE")} for name, kind, physical in resources]}
@@ -145,6 +153,39 @@ def test_teardown_never_deletes_a_stack_of_another_run(config, account):
     assert "does not belong to this run" in problems[0]
 
 
+@pytest.mark.parametrize("role", ["install", "experiments"])
+def test_the_request_itself_turns_protection_off_and_is_accepted(config, account, role):
+    stack_id = {"install": STACK_ID, "experiments": FIS_ID}[role]
+    account.protected = {stack_id}
+    live_failure_stack.request_deletion(config, account, {"id": stack_id, "name": stack_id.split("/")[1]})
+    assert (account.protected, account.deleted) == (set(), [stack_id])
+
+
+@pytest.mark.parametrize("name", ["honua-dogfood", "honua-r11"])
+@pytest.mark.parametrize("status", ["CREATE_COMPLETE", "UPDATE_IN_PROGRESS"])
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_wrong_journal_id_and_this_runs_tags_do_not_reach_an_install_people_use(
+        config, account, name, status, protected):
+    foreign = STACK_ID.replace(STACK_NAME, name)
+    cancelled = []
+
+    def cancel(_options):
+        cancelled.append(foreign)
+        account.status[foreign] = "UPDATE_ROLLBACK_COMPLETE"
+        return {}
+
+    account.cancel_update_stack = cancel
+    account._as_lane = account._answer
+    account.status = {foreign: status}
+    account.names = {name: foreign}
+    account.protected = {foreign} if protected else set()
+    live_failure_stack.Journal(config.journal_dir / "stacks.json").record("install", name=name, id=foreign)
+    problems = live_failure_stack.tear_down(config, account)
+    assert any("not named as a gate stack" in problem for problem in problems)
+    assert (cancelled, account.deleted) == ([], [])
+    assert account.protected == ({foreign} if protected else set())
+
+
 def test_teardown_finds_by_name_a_stack_whose_creation_was_never_acknowledged(config):
     live_failure_stack.Journal(config.journal_dir / "stacks.json").record("install", name=STACK_NAME)
     account = Account()
@@ -158,15 +199,35 @@ def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
     assert account.deleted == [FIS_ID, STACK_ID]
 
 
-def test_an_install_never_starts_beside_another_gate_stack():
-    def listing(**stacks):
-        return as_gate_lane(lambda *_: {"StackSummaries": [
-            {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
+def listing(**stacks):
+    return as_gate_lane(lambda *_: {"StackSummaries": [
+        {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
 
+
+def test_an_install_never_starts_beside_another_gate_stack():
     live_failure_stack.require_no_other_install(listing(unrelated_7="CREATE_COMPLETE", honua_gate_7="DELETE_COMPLETE"))
     for name in ("honua_gate_7", "honua_gate_example_review_1"):
         with pytest.raises(live_failure_stack.ObservationError, match=f"{name.replace('_', '-')};"):
             live_failure_stack.require_no_other_install(listing(**{name: "CREATE_COMPLETE"}))
+
+
+def test_only_the_other_parts_of_its_own_soak_may_be_live_beside_an_install():
+    beside = {"honua_gate_5201_fis": "CREATE_COMPLETE"}
+    live_failure_stack.require_no_other_install(listing(**beside), "52")
+    for others, soak_run in ((beside, ""), (beside, "51"), ({**beside, "honua_gate_9": "CREATE_COMPLETE"}, "52")):
+        with pytest.raises(live_failure_stack.ObservationError, match="another gate stack is live"):
+            live_failure_stack.require_no_other_install(listing(**others), soak_run)
+
+
+def test_an_install_is_created_only_after_the_look_for_others(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: "aws")
+    monkeypatch.setattr(live_failure_stack, "require_no_other_install", lambda aws, run: seen.append((aws.aws, run)))
+    monkeypatch.setattr(live_failure_stack, "create_install", lambda *_unused: seen.append("created"))
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--soak-run", "52", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path)]) == 0
+    assert seen == [("aws", "52"), "created"]
 
 
 def test_teardown_accepts_a_stack_that_was_never_created(config):
@@ -286,7 +347,7 @@ def test_the_install_is_created_from_the_template_url_its_updates_will_use(confi
         calls.append((service, operation, *args))
         return {"StackId": STACK_ID, "Stacks": [{}]}
 
-    for step in ("validate_config", "require_no_other_install", "build_disposable_template", "publish_bound_template"):
+    for step in ("validate_config", "build_disposable_template", "publish_bound_template"):
         monkeypatch.setattr(live_failure_stack, step, lambda *_: None)
     monkeypatch.setattr(live_failure_stack, "discover_installation", lambda *_: SimpleNamespace(origin="https://x"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
@@ -450,3 +511,32 @@ def test_log_group_check_keeps_earlier_leftovers_when_later_prefix_fails(config,
     problems = live_failure_stack.tear_down(config, account)
     assert any(f"/aws/lambda/{STACK_NAME}-fn" in item for item in problems)
     assert any("Throttling" in item for item in problems)
+
+
+@pytest.mark.parametrize("code, is_kept", [("AccessDenied", True), ("LimitExceeded", False)])
+def test_only_an_install_that_aws_refused_to_the_suite_keeps_the_refused_call(code, is_kept, monkeypatch, tmp_path):
+    def answer(*_command):
+        raise live_failure_stack.AwsCommandError(f"aws cloudformation list-stacks failed ({code})", code)
+
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: answer)
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--attempt", "2", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path), "--evidence-dir", str(tmp_path / "report")]) == 1
+    kept = tmp_path / "report/refused-call.json"
+    assert kept.exists() is is_kept
+    if is_kept:
+        refusal = json.loads(kept.read_text(encoding="utf-8"))
+        assert (refusal["command"], refusal["runToken"], refusal["stackName"]) == (
+            "create-install", "5201-2", "honua-gate-5201")
+        assert refusal["call"]["error"] == "AwsCommandError: aws cloudformation list-stacks failed (AccessDenied)"
+
+
+def test_an_install_that_failed_after_a_refusal_it_could_do_without_is_not_put_down_to_it():
+    def answer(*_command):
+        raise AwsCommandError("aws logs describe-log-groups failed (AccessDenied)", "AccessDenied")
+
+    aws = live_failure_stack.RecordedAws(answer, live_failure_stack.SYSTEM_CLOCK)
+    with pytest.raises(AwsCommandError) as refused:
+        aws("logs", "describe-log-groups")
+    assert aws.refusal_behind(refused.value).called == "logs describe-log-groups"
+    assert aws.refusal_behind(live_failure_stack.ObservationError("LaunchStack: Database: no capacity left")) is None

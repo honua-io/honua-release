@@ -63,7 +63,8 @@ DATABASE_NOTICE = "watchdog-incident: Watchdog incident: diagnosed:database_unav
 DATABASE_CHECKS = {"self-check-unavailable: sign-in-providers", "self-check-unavailable: sign-in-failures"}
 
 TOLERATED_WATCHDOG_NOTICES = {
-    "ecs_task_kill": OUTAGE_NOTICES, "database_failover": OUTAGE_NOTICES | {DATABASE_NOTICE}}
+    "ecs_task_kill": OUTAGE_NOTICES, "worker_killed_without_warning": OUTAGE_NOTICES,
+    "database_failover": OUTAGE_NOTICES | {DATABASE_NOTICE}}
 
 FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
 AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")
@@ -77,7 +78,8 @@ def test_catalogue_contains_six_failure_bake_probe_and_five_upgrade_cases():
     failure_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.FAILURE}
     bake_probe_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.BAKE_PROBE}
     upgrade_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.UPGRADE}
-    assert failure_ids == EXPECTED_FAILURE_IDS
+    assert failure_ids == EXPECTED_FAILURE_IDS | set(CASE_SETS["hard-kill"])
+    assert CASE_SETS["hard-kill"] == ("worker_killed_without_warning",)
     assert bake_probe_ids == EXPECTED_BAKE_PROBE_IDS
     assert upgrade_ids == EXPECTED_UPGRADE_IDS
     assert set(CASE_SETS["all"]) == EXPECTED_FAILURE_IDS | EXPECTED_BAKE_PROBE_IDS | EXPECTED_UPGRADE_IDS

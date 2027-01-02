@@ -1,7 +1,7 @@
 # Normal managed identity fixture contract
 
-This shared fixture serves the original MCP producers. It creates only the normal
-`admin` or `read:*` managed-key profile through the product API, reads effective
+This shared fixture serves the original MCP producers. It creates only an agent key,
+the kind `/mcp` accepts, with the `admin` or `read:*` profile through the product API, reads effective
 permissions, independently reads the actual stored key row and authentication
 indexes, and revokes the owned key through the normal API. It grants no release
 or cloud authority and does not qualify a primary journey.

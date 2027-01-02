@@ -10,6 +10,7 @@ import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
+from tools.live_failure_suite.fault_agent import VARIANT_TAG
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
 
@@ -31,7 +32,8 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections",
+                       "DatabaseStorage")}
 COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
@@ -188,9 +190,12 @@ class World:
     stopped_tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     created: dict[str, str] = field(default_factory=dict)
     log: list[dict[str, Any]] = field(default_factory=list)
+    extra_stack_tags: dict[str, str] = field(default_factory=dict)
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    failover_event_lag_seconds: float = 0.0
+    alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
@@ -214,7 +219,7 @@ class World:
         self._next_task = count + 1
         self.alarms = {name: "OK" for name in (*ALARMS.values(), STOP_ALARM)}
         self.parameters = {
-            "StackVariant": self.variant.value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
+            "StackVariant": self.variant.template_value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
             "QualificationFault": "", "FeatureChangeWebhookSecretArn": "", "ApplicationDatabasePasswordGeneration": "",
             **self.parameters}
 
@@ -276,7 +281,7 @@ class World:
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
         self.work_ends[stopped.rsplit("/", 1)[-1]] = self.time.now + SHUTDOWN_SECONDS
-        self.reachable = bool(self.tasks)
+        self.reachable = self.reachable and bool(self.tasks)
         if self.recovers:
             self.time.after(60, self.start_task)
         return stopped
@@ -316,9 +321,10 @@ class World:
     def finish_failover(self) -> None:
         """RDS reports the completed failover at once and the new zones minutes later."""
         self.reachable = True
-        self.database_events.append({
+        event = {
             "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
-            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()}
+        self.time.after(self.failover_event_lag_seconds, lambda: self.database_events.append(event))
         self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
     def find(self, rule: str, **facts: Any) -> None:
@@ -339,7 +345,7 @@ class World:
         name = ALARMS[logical_id]
         self.alarms[name] = "ALARM"
         self.alarm_history.setdefault(name, []).append(self.time.utc().isoformat())
-        self.find("cloudwatch-alarm")
+        self.find("cloudwatch-alarm", title=self.alarm_title.format(name=name))
 
     def clear_alarms(self) -> None:
         self.alarms = dict.fromkeys(self.alarms, "OK")
@@ -405,7 +411,8 @@ class FakeUpdates:
         world.parameters.update(change["overrides"])
         if world.parameters["QualificationFault"] == "ServeErrors":
             world.time.after(120, lambda: self._serve_errors(release, prior))
-        elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
+        elif (BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]
+              or world.parameters["QualificationFault"] == "CrashAtStart"):
             world.time.after(30, lambda: world.deploy(release, "STOPPED"))
             world.time.after(40, lambda: self._fail_to_start(change["overrides"]))
             if BAD_IMAGE in change["overrides"].values():
@@ -418,8 +425,10 @@ class FakeUpdates:
     def _fail_to_start(self, overrides: dict[str, str]) -> None:
         if BAD_IMAGE in overrides.values():
             self.world.fail_to_start("Task failed to start", {"image": BAD_IMAGE, "reason": IMAGE_PULL_REASON})
-        else:
+        elif "FeatureChangeWebhookSecretArn" in overrides:
             self.world.fail_to_start(MISSING_SECRET_REASON, {})
+        else:
+            self.world.fail_to_start("Essential container in task exited", {"exitCode": 1})
 
     def _start_release(self, release: int) -> None:
         world = self.world
@@ -488,6 +497,13 @@ class FakeAws:
         self.updates = FakeUpdates(world)
         self.experiment_tokens: dict[str, str] = {}
         self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
+        self.registered: set[str] = set()
+        self.agents_register = True
+        self.activation: dict[str, Any] = {}
+        self.activated: set[str] = set()
+        self.agent_cleans_up = [self.registered, self.activated]
+        self.kill_stop_code = "EssentialContainerExited"
+        self.killed_server: dict[str, Any] = {"exitCode": 137}
 
     def __call__(self, *command: str) -> dict[str, Any]:
         self.world.calls.append(command)
@@ -509,8 +525,9 @@ class FakeAws:
         tags = {
             "HonuaGate": "true", "honua:qualification": "true", "honua:chaos-target": "true",
             "honua:stack-name": STACK_NAME, "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
-            "honua:stack-variant": world.variant.value, "HonuaStack": STACK_NAME,
-            "aws:cloudformation:stack-name": STACK_NAME}
+            "honua:stack-variant": world.variant.template_value, "HonuaStack": STACK_NAME,
+            "aws:cloudformation:stack-name": STACK_NAME,
+            **(VARIANT_TAG if world.variant is StackVariant.HARD_KILL else {}), **world.extra_stack_tags}
         nested = options["--stack-name"] == INSTALL_ID
         return {"Stacks": [{
             "StackId": INSTALL_ID if nested else STACK_ID, "StackName": INSTALL_NAME if nested else STACK_NAME,
@@ -651,6 +668,9 @@ class FakeAws:
             self.world.experiment.update(status="running", resolved=DATABASE_ARN if failover else self.world.tasks[0])
 
         def act() -> None:
+            if template_id == "EXTharsh":
+                self._kill_server()
+                return
             stopped = self.world.fail_over() if failover else self.world.stop_task()
             self.world.experiment.update(status="completed", target=stopped, ended=self.world.time.utc().isoformat())
             if not failover:
@@ -660,6 +680,34 @@ class FakeAws:
         self.world.time.after(EXPERIMENT_START_SECONDS, run)
         self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)
         return {"experiment": {"id": experiment_id, "state": {"status": "initiating"}}}
+
+    def _kill_server(self) -> None:
+        """The server is gone at once, and the agent then takes its registration back before the task has stopped."""
+        killed = self.world.stop_task()
+        self.world.work_ends[killed.rsplit("/", 1)[-1]] = self.world.time.now
+        self.world.experiment.update(status="completed", target=killed, ended=self.world.time.utc().isoformat())
+        self.world.retire(killed, (self.kill_stop_code, "Essential container in task exited"), self.killed_server)
+        for held in self.agent_cleans_up:
+            self.world.time.after(20, lambda held=held: held.discard(killed))
+
+    def ssm_describe_instance_information(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        [asked] = json.loads(options["--filters"])
+        assert asked["Key"] == "tag:ECS_TASK_ARN"
+        self._register_running_tasks()
+        return {"InstanceInformationList": [{"InstanceId": f"mi-{task[-4:]}", "PingStatus": "Online"}
+                                            for task in asked["Values"] if task in self.registered]}
+
+    def ssm_describe_activations(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"ActivationList": [
+            {"ActivationId": f"act-{task[-4:]}", "Tags": [{"Key": "ECS_TASK_ARN", "Value": task}],
+             "RegistrationLimit": 1, "CreatedDate": START.isoformat(),
+             "ExpirationDate": (START + dt.timedelta(minutes=10)).isoformat(), **self.activation}
+            for task in sorted(self.activated)]}
+
+    def _register_running_tasks(self) -> None:
+        if self.agents_register and self.world.variant is StackVariant.HARD_KILL:
+            self.registered |= set(self.world.tasks)
+            self.activated |= set(self.world.tasks)
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment
@@ -684,6 +732,7 @@ class FakeAws:
             "EXTkill": fis_template("ecs_task_kill", self.world.variant),
             "EXTjob": fis_template("worker_killed_mid_job", self.world.variant),
             "EXTdb": fis_template("database_failover", self.world.variant),
+            "EXTharsh": fis_template("worker_killed_without_warning", self.world.variant),
         }
 
 
@@ -700,8 +749,11 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
         target = {"resourceTags": {**scope, "honua:stack-variant": "high-availability"}, "selectionMode": "ALL", "resourceType": "aws:rds:db",
                   "filters": [{"path": "DBInstanceIdentifier", "values": [DATABASE]}]}
     else:
-        action = {"actionId": "aws:ecs:stop-task"}
-        target = {"resourceTags": scope, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
+        killed = case_id == "worker_killed_without_warning"
+        action = {"actionId": "aws:ecs:task-kill-process", "parameters": {
+            "processName": "Honua.Server", "signal": "SIGKILL", "installDependencies": "false"}} if killed else {
+                "actionId": "aws:ecs:stop-task"}
+        target = {"resourceTags": {**scope, **({"honua:stack-variant": "standard"} if killed else {})}, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
             {"path": "LastStatus", "values": ["RUNNING"]},
             {"path": "ClusterArn", "values": [f"arn:aws:ecs:us-east-1:{ACCOUNT}:cluster/{CLUSTER}"]},
             {"path": "Group", "values": ["service:server"]}]}
@@ -711,6 +763,6 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
         "targets": {"target": target}, "actions": {"action": action},
         "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": alarm_arn(name)} for name in alarms],
         "experimentOptions": {"accountTargeting": "single-account", "emptyTargetResolutionMode": "fail"},
-        "tags": {"honua:stack-variant": variant.value, "honua:chaos-case": case_id,
+        "tags": {"honua:stack-variant": variant.template_value, "honua:chaos-case": case_id,
                  "Name": f"{STACK_NAME}-{case_id.replace('_', '-')}", **scope, **EXPERIMENTS_STACK_TAGS},
     }

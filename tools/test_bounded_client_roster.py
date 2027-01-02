@@ -9,6 +9,8 @@ closed when a bounded row cannot join.
 
 from __future__ import annotations
 
+import copy
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -58,7 +60,7 @@ def test_every_bounded_row_resolves_exactly_one_receipt_result():
 
     addressable = [row for row in bounded if row["addressable_by_client"]]
 
-    assert len(addressable) == len(roster["cells"]) == 52
+    assert len(addressable) == len(roster["cells"]) == 50
     assert len(bounded) - len(addressable) == len(roster["not_addressable_cells"]) == 2
     for row in addressable:
         assert len(row["test_ids"]) == 1, row
@@ -162,6 +164,8 @@ PREVIEW_CELLS = {
     ("OWSLib", "ogc-api-edr", "serve.ogc-api-edr"),
     ("MapLibre GL JS", "wmts", "serve.wmts"),
     ("QGIS", "wmts", "serve.wmts"),
+    ("MapLibre GL JS", "ogc", "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"),
+    ("QGIS", "ogc", "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"),
 }
 GDAL_OGR_NOT_ADDRESSABLE = {
     ("GDAL/OGR", "ogc", "OGC-OP-OGC-API-FEATURES-CONFORMANCE"),
@@ -329,6 +333,7 @@ def test_generator_refuses_a_governed_cell_on_a_preview_capability(certification
     matrix_path = certification_copy / "sources" / "server" / "capability-matrix.v1.json"
     matrix = _load(matrix_path)
     capability = next(row for row in matrix["capabilities"] if row["key"] == "serve.ogc-api-edr")
+    capability["status"] = "live"
     capability["maturity"] = {"implemented": sum(capability["maturity"].values())}
     _write(matrix_path, matrix)
 
@@ -390,3 +395,119 @@ def test_validator_rejects_a_roster_cell_off_the_test_id_rule(certification_copy
 
     assert result.returncode != 0
     assert f"must use test ID {QGIS_WFS_TEST_ID!r}" in result.stderr
+
+
+def _load_cert_module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, CERTIFICATION / filename)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _supported_addressable_rows(catalog: dict, operation: str) -> list[dict]:
+    return [
+        row for row in catalog["requirements"]
+        if row["operation"] == operation
+        and row["maturity"] == "supported"
+        and row["addressable_by_client"]
+    ]
+
+
+def test_wmts_matrix_operation_maps_to_serve_wmts_and_has_no_supported_rows():
+    wmts_operation = "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
+    catalog = _load(CERTIFICATION / CATALOG)
+    roster = _load(CERTIFICATION / ROSTER)
+    ogc_matrix = _load(CERTIFICATION / "sources/geoservices-rest/matrix/ogc.matrix.json")
+
+    assert _supported_addressable_rows(catalog, wmts_operation) == []
+
+    preview_wmts = [
+        cell for cell in roster["preview_cells"]
+        if cell["operation"] == wmts_operation
+    ]
+    assert {cell["canonical_client"] for cell in preview_wmts} == {"MapLibre GL JS", "QGIS"}
+    assert all(cell["capability_key"] == "serve.wmts" for cell in preview_wmts)
+    assert not [cell for cell in roster["cells"] if cell["operation"] == wmts_operation]
+
+    wmts_case = next(case for case in ogc_matrix["cases"] if case["id"] == wmts_operation)
+    wms_case = next(
+        case for case in ogc_matrix["cases"]
+        if case["id"] == "OGC-OP-WMS-GETCAPABILITIES-GETMAP-GETFEATUREINF"
+    )
+    generator = _load_cert_module(
+        "generate_protocol_requirements", "generate-protocol-requirements.py"
+    )
+    assert generator.ogc_matrix_capability(wmts_case) == "serve.wmts"
+    assert generator.ogc_matrix_capability(wms_case) == "serve.ogc"
+
+
+def test_wmts_matrix_stays_excluded_when_server_matrix_marks_wmts_implemented(
+    certification_copy: Path,
+):
+    wmts_operation = "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
+    matrix_path = certification_copy / "sources/server/capability-matrix.v1.json"
+    matrix = _load(matrix_path)
+    wmts_cap = next(row for row in matrix["capabilities"] if row["key"] == "serve.wmts")
+    wmts_cap["status"] = "live"
+    wmts_cap["maturity"] = {"implemented": 1}
+    _write(matrix_path, matrix)
+
+    generated = _run(certification_copy, "generate-protocol-requirements.py")
+    assert generated.returncode == 0, generated.stderr
+    regenerated = _load(certification_copy / CATALOG)
+    assert _supported_addressable_rows(regenerated, wmts_operation) == []
+
+    roster_path = certification_copy / ROSTER
+    roster = _load(roster_path)
+    key = ("QGIS", "ogc", wmts_operation)
+    _move_cell(roster, key, "preview_cells", "cells")
+    _write(roster_path, roster)
+    refused = _run(certification_copy, "generate-protocol-requirements.py")
+    assert refused.returncode != 0
+    assert f"bounded-roster cell {key} governs Preview capability 'serve.wmts'" in refused.stderr
+
+
+def test_validator_rejects_non_driver_addressable_row_on_preview_capability():
+    catalog = copy.deepcopy(_load(CERTIFICATION / CATALOG))
+    roster = _load(CERTIFICATION / ROSTER)
+    cite_template = copy.deepcopy(
+        next(row for row in catalog["requirements"] if row["client_lane"] == "cite-ogc")
+    )
+    cite_template["capability_key"] = "serve.wmts"
+    cite_template["operation"] = "OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
+    catalog["requirements"].append(cite_template)
+
+    validator = _load_cert_module(
+        "validate_protocol_requirements", "validate-protocol-requirements.py"
+    )
+    with pytest.raises(ValueError, match="preview-surfaces ruling"):
+        validator.validate_desktop_clients(catalog, roster)
+
+
+def test_experimental_status_with_implemented_maturity_excluded_from_catalog():
+    generator = _load_cert_module(
+        "generate_protocol_requirements", "generate-protocol-requirements.py"
+    )
+    for status in ("experimental", "preview", "deferred", "internal", "roadmap", " Experimental "):
+        entry = {"key": "serve.i3s-scene", "status": status, "maturity": {"implemented": 16}}
+        assert not generator.catalog_capability_available(entry)
+
+    catalog = _load(CERTIFICATION / CATALOG)
+    supported_i3s = [
+        row for row in catalog["requirements"]
+        if row["capability_key"] == "serve.i3s-scene" and row.get("maturity") == "supported"
+    ]
+    assert supported_i3s == []
+
+    roster = _load(CERTIFICATION / ROSTER)
+    smuggled = copy.deepcopy(next(row for row in catalog["requirements"] if row["client_lane"] == "geoservices-rest-stub"))
+    smuggled["capability_key"] = "serve.i3s-scene"
+    smuggled["surface"] = "i3s"
+    smuggled["operation"] = "serve.i3s-scene"
+    catalog["requirements"].append(smuggled)
+    validator = _load_cert_module(
+        "validate_protocol_requirements", "validate-protocol-requirements.py"
+    )
+    with pytest.raises(ValueError, match="serve.i3s-scene"):
+        validator.validate_desktop_clients(catalog, roster)

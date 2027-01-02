@@ -8,6 +8,7 @@ import subprocess
 from typing import Any
 
 from gate_restored_databases import RESTORES_DATABASE_TAG, remove_restored_copy, restore_names
+from gate_stack_protection import require_disposable_gate_stack
 from gate_stacks import live_gate_stack_names
 from launch_stack_aws import STACK_CAPABILITIES, update_tags
 from launch_stack_observations import require
@@ -224,6 +225,7 @@ def updated_parameters(stack: dict[str, Any], changes: dict[str, str]) -> str:
 
 def open_restored(drill: Drill) -> None:
     update = StackUpdate(drill, "restored")
+    require_disposable_gate_stack(update.before)
     drill.aws("cloudformation", "update-stack", "--stack-name", update.before["StackId"], "--use-previous-template",
               "--capabilities", *STACK_CAPABILITIES, "--tags", *update_tags(update.before),
               "--parameters", updated_parameters(update.before, SERVING_TASKS))

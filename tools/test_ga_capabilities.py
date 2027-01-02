@@ -112,7 +112,9 @@ def test_a_broken_evaluation_reference_fails(monkeypatch):
 
 
 @pytest.mark.parametrize('overrides', [{'status': 'preview'}, {'status': 'experimental'},
-                                       {'status': 'internal'}, {'noSurface': {'reason': 'config-flag'}},
+                                       {'status': 'internal'}, {'status': 'deferred'},
+                                       {'status': 'roadmap'}, {'status': ' Experimental '},
+                                       {'noSurface': {'reason': 'config-flag'}},
                                        {'maturity': {'experimental': 2}}])
 def test_capabilities_outside_ga_are_not_judged(overrides):
     entries = {**GOOD, 'raster.x': capability('raster.x', provingTestCount=0, **overrides)}

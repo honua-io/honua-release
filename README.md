@@ -50,8 +50,7 @@ through the six gates of the product promise and gives one verdict
 ## Publish after admission
 
 The [RC workflow](.github/workflows/rc-release.yml) verifies the candidate lock
-and evaluates [`certification/release-promise.v2.json`](certification/release-promise.v2.json)
-plus [`certification/rulings.v1.json`](certification/rulings.v1.json) through
+and evaluates [`certification/release-promise.v2.json`](certification/release-promise.v2.json) through
 `tools/rc_gate_window.py`. It defaults to a dry run and reads receipt history
 rather than executing missing gates. Publication requires an admissible result
 for the same candidate ID.
@@ -69,7 +68,7 @@ references. AI may propose a release action; the committed gates enforce admissi
 | [`compatibility-matrix.yaml`](compatibility-matrix.yaml) | Declared version compatibility rules |
 | [`compatibility-ledger.v1.yaml`](compatibility-ledger.v1.yaml) | Recorded cross-component compatibility ledger |
 | [`customer-install-manifest.json`](customer-install-manifest.json) | Published customer install manifest copied to `honua.io` |
-| [`certification/`](certification/) | Release-promise v2 contract (`release-promise.v2.json`), rulings, and gate harnesses |
+| [`certification/`](certification/) | Release-promise v2 contract (`release-promise.v2.json`) and gate harnesses |
 | [`contracts/`](contracts/) | Qualification policy, baselines, exceptions, and security findings records |
 | [`docs/`](docs/README.md) | Release runbooks, operating envelope, compatibility, and reference specs ([index](docs/README.md)) |
 | [`e2e/`](e2e/) | Cross-component harnesses, canonical scenarios, and upgrade/DR drivers |

@@ -30,6 +30,7 @@ import executor  # noqa: E402
 import local_fixture  # noqa: E402
 import run as driver  # noqa: E402
 import stages  # noqa: E402
+import agent_key  # noqa: E402
 from transport import ExecutionError  # noqa: E402
 
 TEMPLATE = json.loads((HERE / "targets" / "local-docker.json").read_text())
@@ -56,7 +57,7 @@ class CloudTargetDocumentTests(unittest.TestCase):
             self.assertEqual(target["replicaBaseUrl"], "https://cell.demo.honua.io")
             self.assertEqual(target["replicaTopology"]["id"], topology)
             self.assertEqual(target["principalSource"], "cell-admin-api")
-            self.assertEqual(set(target["principals"]), {"operator", "proposer", "approver", "viewer"})
+            self.assertEqual(set(target["principals"]), {"operator", "agent", "proposer", "approver", "viewer"})
             self.assertNotIn("compose", target)
             self.assertEqual(local_fixture.replica_topology(target)["id"], topology)
         # honua-release#203: aws-eks is a cloud kind; a stub or unknown cell still has none.
@@ -180,6 +181,9 @@ class AdminApiPeer:
                 peer.seen.append(("GET", self.path, self.headers.get("X-API-Key")))
                 if self.path == "/api/v1/admin/roles/":
                     return self._reply(200, {"data": []})
+                if self.path == "/api/v1/admin/api-keys/":
+                    return self._reply(200, {"data": [
+                        {"status": "active", "kind": key["kind"], "keyPrefix": key["secret"]} for key in peer.keys.values()]})
                 key_id = self.path.split("/")[5]
                 grants = peer.keys[key_id]["permissions"]
                 return self._reply(200, {"data": {"permissions": grants, "status": "active", "canAuthenticate": True}})
@@ -196,8 +200,10 @@ class AdminApiPeer:
                     return self._reply(201, {"data": {"roleId": "role-1"}})
                 if self.path == "/api/v1/admin/api-keys/":
                     key_id = f"0000000{len(peer.keys)}-aaaa-bbbb-cccc-dddddddddddd"
-                    peer.keys[key_id] = {"permissions": body["permissions"], "name": body["name"]}
-                    return self._reply(201, {"data": {"apiKey": {"id": key_id}, "key": f"hk_minted_{len(peer.keys)}"}})
+                    secret = f"hk_minted_{len(peer.keys) + 1}"
+                    peer.keys[key_id] = {"permissions": body["permissions"], "name": body["name"], "kind": body["kind"],
+                                         "secret": secret}
+                    return self._reply(201, {"data": {"apiKey": {"id": key_id, "kind": body["kind"]}, "key": secret}})
                 key_id = self.path.split("/")[5]
                 if peer.revoke_status != 200 and (peer.revoke_failures is None or peer.revoke_failures > 0):
                     if peer.revoke_failures is not None:
@@ -241,9 +247,9 @@ class CloudPrincipalTests(unittest.TestCase):
             self.assertIn(("PUT", "/api/v1/admin/roles/role-1/permissions", SECRETS["HONUA_CLOUD_JOURNEY_ADMIN"]),
                           peer.seen)
             self.assertTrue(all(key == SECRETS["HONUA_CLOUD_JOURNEY_ADMIN"] for _, _, key in peer.seen))
-            self.assertEqual(set(keys), {"operator", "proposer", "approver", "viewer"})
+            self.assertEqual(set(keys), {"operator", "agent", "proposer", "approver", "viewer"})
             self.assertNotIn("other-tenant", keys)
-            self.assertEqual(len(set(keys.values())), 4)
+            self.assertEqual(len(set(keys.values())), len(local_fixture.GRANTS))
             private = self.workdir / "private-principals.json"
             if os.name == "posix":
                 self.assertEqual(private.stat().st_mode & 0o777, 0o600)
@@ -256,6 +262,18 @@ class CloudPrincipalTests(unittest.TestCase):
                              sorted(f"/api/v1/admin/api-keys/{key_id}/revoke" for key_id in peer.keys))
         local_fixture.cleanup(self.workdir)
         self.assertFalse((self.workdir / "private-principals.json").exists())
+
+    def test_a_later_process_asks_the_cell_whether_a_stored_key_is_an_agents(self):
+        with AdminApiPeer() as peer, mock.patch.dict(os.environ, {agent_key.ADMITTED: ""}):
+            keys = local_fixture.credentials(cloud(), self.workdir, peer.url, mint=True)
+            os.environ[agent_key.ADMITTED] = ""
+            self.assertEqual(local_fixture.credentials(cloud(), self.workdir, peer.url), keys)
+            self.assertEqual([agent_key.is_admitted(keys[name]) for name in ("agent", "operator")], [True, False])
+            os.environ[agent_key.ADMITTED] = ""
+            for key in peer.keys.values():
+                key["kind"] = "standard"
+            with self.assertRaisesRegex(local_fixture.ExecutionError, "no active agent key"):
+                local_fixture.credentials(cloud(), self.workdir, peer.url)
 
     def test_revocation_is_best_effort_and_names_what_it_could_not_revoke(self):
         target = cloud()
@@ -289,7 +307,7 @@ class CloudPrincipalTests(unittest.TestCase):
         transport.http.side_effect = [
             (json.dumps({"data": {"roleId": "role-1"}}).encode(), 201),
             (json.dumps({"data": local_fixture.AUTHOR_GRANTS}).encode(), 200),
-            (json.dumps({"data": {"apiKey": {"id": "../../roles/x"}, "key": "hk"}}).encode(), 201)]
+            (json.dumps({"data": {"apiKey": {"id": "../../roles/x", "kind": "agent"}, "key": "hk"}}).encode(), 201)]
         with mock.patch.object(local_fixture, "Transport", return_value=transport):
             with self.assertRaises(ExecutionError):
                 local_fixture.credentials(cloud(), self.workdir, "https://cell.invalid", mint=True)

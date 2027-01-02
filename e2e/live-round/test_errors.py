@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from agent_key import mcp_path
 from probes import gsr_query, has_document
 
 @pytest.mark.parametrize("params, named", [
@@ -32,11 +33,17 @@ def test_unmatched_ogc_and_stac_paths_return_a_problem(stack, source_layer, path
 
 @pytest.mark.parametrize("method, path", [
     ("PUT", "/wfs"),
-    ("PUT", "/mcp"),
     ("DELETE", "/api/v1/admin/services/{service}/layers/{index}/export?format=csv"),
 ])
 def test_a_wrong_method_is_refused_with_a_body_and_allow(stack, projected_layer, method, path):
-    response = stack.request(method, path.format(service=projected_layer.service, index=projected_layer.index))
+    assert_wrong_method(stack.request(method, path.format(service=projected_layer.service, index=projected_layer.index)))
+
+
+def test_a_wrong_method_on_mcp_is_refused_with_a_body_and_allow(stack, agent_key):
+    assert_wrong_method(stack.request("PUT", mcp_path(agent_key), key=agent_key))
+
+
+def assert_wrong_method(response):
     assert response.status_code == 405 and has_document(response) and response.headers.get("Allow")
 
 

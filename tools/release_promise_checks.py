@@ -1,4 +1,4 @@
-"""Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract, rulings and producer liveness."""
+"""Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract and producer liveness."""
 from __future__ import annotations
 
 import datetime as dt
@@ -6,9 +6,11 @@ import json
 import re
 from pathlib import Path
 
+import planned_testers
 import release_promise_v2 as promise
 from candidate_prefix import is_candidate_prefix, package_collisions
 import semver
+import yaml
 import trunk_reachability as tr
 from execution_order import instant
 
@@ -89,17 +91,50 @@ def github_trunk_success(client: tr.APIClient):
     return last_trunk_success
 
 
+def _called_gates(workflow: str, load) -> dict[str, list[str]]:
+    """The job names under which a workflow runs each other local workflow, directly or through one it calls."""
+    found: dict[str, list[str]] = {}
+    for key, job in load(workflow)["jobs"].items():
+        called = str(job.get("uses", ""))
+        if not called.startswith("./.github/workflows/"):
+            continue
+        inner, name = called.rsplit("/", 1)[1], str(job.get("name", key))
+        found.setdefault(inner, []).append(name)
+        for deeper, names in _called_gates(inner, load).items():
+            found.setdefault(deeper, []).extend(f"{name} / {below}" for below in names)
+    return found
+
+
+def unlisted_testers(contract: dict, root: Path = REPO_ROOT) -> list[str]:
+    """Every workflow here that runs a built row's producer without being listed as another tester of that row."""
+    workflows = root / ".github" / "workflows"
+
+    def load(name: str) -> dict:
+        return yaml.safe_load((workflows / name).read_text(encoding="utf-8"))
+
+    problems = []
+    called = {path.name: _called_gates(path.name, load) for path in sorted(workflows.glob("*.yml"))
+              if set(load(path.name).get(True) or {}) != {"workflow_call"}}
+    for row in contract["rows"]:
+        producer = row["producer"]
+        for gate in producer.get("workflows", ()) if producer["state"] == "built" and producer.get("repo") == "honua-io/honua-release" else ():
+            listed = {(other["workflow"], job) for other in producer.get("alsoTestedBy", {}).get(gate, ()) for job in other.get("jobs", ())}
+            problems += [f"row {row['id']}: {caller} runs {gate} as job {job!r}, but alsoTestedBy does not list it"
+                         for caller, gates in called.items() for job in gates.get(gate, ()) if (caller, job) not in listed]
+    return problems
+
+
 def check_release_promise(f, last_trunk_success=None, now: dt.datetime | None = None) -> None:
-    """The v2 contract and rulings are well formed, and every built row's producer exists and passed recently.
+    """The v2 contract is well formed, and every built row's producer exists and passed recently.
 
     Without `last_trunk_success` only local producer workflows are checked for existence."""
     try:
         contract = promise.load_contract()
-        rulings = json.loads(promise.RULINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         f.error(f"release promise: {exc}")
         return
-    for problem in promise.rulings_problems(rulings):
+    plan = json.loads((REPO_ROOT / promise.GATE_PLAN).read_text(encoding="utf-8"))
+    for problem in unlisted_testers(contract) + planned_testers.case_problems(contract, plan) + planned_testers.named_twice(contract):
         f.error(f"release promise: {problem}")
     moment = now or dt.datetime.now(dt.timezone.utc)
     if last_trunk_success is None:

@@ -23,7 +23,7 @@ class WorkerMcpCustody(unittest.TestCase):
                 'amountUsd': '5', 'basisDigest': self.operation['liabilityBasisDigest'], 'state': 'reserved', 'actualUsd': None}
                 for kind, reservation in self.operation['reservationIds'].items()]}
         key = {'apiKeyId': '11111111-1111-1111-1111-111111111111', 'secretArn': native['secretArns']['agent'],
-               'versionId': 'c'*64, 'permissions': ['admin:read', 'agent:workspace', 'agent:studio-compose:'+native['itemId']]}
+               'versionId': 'c'*64, 'permissions': ['agent', 'admin:read', 'agent:workspace', 'agent:studio-compose:'+native['itemId']]}
         issued = {'producer': 'private-native-bootstrap', 'candidateKey': self.candidate, 'value': key}
         self.phase = 'sha256:'+'d'*64
         workspace = {'workspaceId': 'actual-workspace', 'targetId': 'actual-target', 'viewId': 'studio-native',
@@ -87,6 +87,16 @@ class WorkerMcpCustody(unittest.TestCase):
     def test_wrong_injected_key_version_cannot_be_copied_into_worker(self):
         self.ecs.describe_task_definition.return_value['taskDefinition']['containerDefinitions'][0]['secrets'][0]['valueFrom'] += 'different'
         with self.assertRaisesRegex(PackError, 'exact original immutable'):
+            self.provision()
+        self.secrets.put_secret_value.assert_not_called()
+
+    def test_a_key_without_the_exact_agent_grant_is_never_given_to_a_worker(self):
+        value = self.durable.state['studioBootstrapOperations'][self.reference['key']]
+        value['issuedAgentKey']['permissions'].remove('agent')
+        bootstrap = value['nativeBootstrapReference']
+        bootstrap['sha256'] = canonical_digest(self.durable.state['scenarioOperations'][bootstrap['key']])
+        self.reference['sha256'] = canonical_digest(value)
+        with self.assertRaisesRegex(PackError, 'needs a key with the agent grant'):
             self.provision()
         self.secrets.put_secret_value.assert_not_called()
 

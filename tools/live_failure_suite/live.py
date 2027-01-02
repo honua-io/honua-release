@@ -34,8 +34,8 @@ class LiveInputs:
     evidence: EvidenceSettings = EvidenceSettings()
 
 
-def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:
-    """Run the cases; a run that cannot even connect is reported as a problem, never as an empty success."""
+def connect(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> Harness:
+    """What the cases work with, once the target has shown that every one of them may break it."""
     if not inputs.api_key:
         raise InjectionGuardError("the run needs an admin API key of the test install")
     if not CLIENT_TOKEN_RE.fullmatch(context.client_token):
@@ -47,7 +47,12 @@ def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInpu
     api = ServiceApi(installation.origin, inputs.api_key, inputs.send)
     layer = ProbeLayer(api, f"gate_probe_{context.client_token}".replace("-", "_"))
     deadline = Deadline.after(inputs.clock, inputs.minutes * 60 - CLEAN_UP_RESERVE_SECONDS)
-    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api),
-                      inputs.installer_update, inputs.evidence)
+    return Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api),
+                   inputs.installer_update, inputs.evidence)
+
+
+def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:
+    """Run the cases; a run that cannot even connect is reported as a problem, never as an empty success."""
+    harness = connect(cases, context, inputs)
     # A job's log is no terminal, so Python would keep these lines back until the run ends.
     return SuiteRunner(harness, context, partial(print, flush=True)).run(cases)

@@ -12,6 +12,7 @@ from launch_stack_aws import DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVID
 from launch_stack_https import HttpsObservationError, observe_readiness_https
 from leftover_account_fake import LeftoverAccount
 from native_ecs_lifecycle import ReadinessWait
+import parameter_package_results as results
 import parameter_packages as pp
 import run_launch_stack_qualification as qual
 from test_cfn_template import hardened_template
@@ -117,7 +118,7 @@ def make_mini_packages() -> tuple[pp.ParameterPackage, ...]:
                             use_template_image=True),
         pp.ParameterPackage(
             name='watch-large-west', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
-            oidc_env_prefix='HONUA_GATE_PP_WEST_', oidc_role_claim_type='groups',
+            oidc_env_prefix='HONUA_GATE_PP_EXTERNAL_', oidc_role_claim_type='groups',
             parameters={'Protection': 'Watch', 'DeletionProtection': 'false', 'ConsoleBundleVersion': 'off',
                         'Size': 'Large', 'MinTasks': '0', 'OptionalFeatures': 'batch,public-data',
                         'EnableVaultLock': 'true', 'OpsNotificationEmail': 'ops@honua.io'},
@@ -130,8 +131,8 @@ def make_env(**overrides: str) -> dict[str, str]:
         'HONUA_GATE_ADMIN_EMAIL': 'launch-stack-gate@honua.io',
         'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
         'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN,
-        'HONUA_GATE_PP_WEST_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_PP_WEST_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
-        'HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
+        'HONUA_GATE_PP_EXTERNAL_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
+        'HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
     }
     return base | overrides
 
@@ -284,7 +285,7 @@ def test_https_probe_retries_routes_custom_domain_and_skips_zero_task_maintenanc
 
     no_dns_pkg = pp.ParameterPackage(
         name='custom-no-dns', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
-        oidc_env_prefix='HONUA_GATE_PP_WEST_',
+        oidc_env_prefix='HONUA_GATE_PP_EXTERNAL_',
         parameters={'Protection': 'Contain', 'DomainNames': 'west.example.test', 'ConsoleBundleVersion': '2026.1-rc.4'},
     )
     with_dns_pkg = pp.ParameterPackage(
@@ -389,3 +390,11 @@ def test_cleanup_subcommand_deletes_started_stack_without_fetching_package(tmp_p
         deps=pp.PackageDeps(adapter_factory=factory),
     )
     assert rc == 0 and aws.deleted == [resolved.stack_name]
+
+
+@pytest.mark.parametrize(('dates', 'observed'), [
+    (('2026-12-10T10:00:00Z', '2026-12-09T10:00:00Z'), '2026-12-09T10:00:00Z'), (('2026-12-10T10:00:00Z', None), None)])
+def test_the_case_is_dated_by_the_package_that_was_tested_first(dates, observed):
+    catalog = make_mini_packages()[:2]
+    docs = {package.name: {'observedAt': date} for package, date in zip(catalog, dates, strict=True)}
+    assert results._first_observed(results.MergeInput('success', 'success', {}, docs, catalog)) == observed

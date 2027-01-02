@@ -12,6 +12,8 @@ from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError, parse_aws_error_code, public_text, refusal_in
 
+from .aws_calls import INSTALLER_UPDATE_SCRIPT
+
 UPDATE_SCRIPT = Path("aws/scripts/create-launch-stack-change-set.sh")
 SCRIPT_TIMEOUT_SECONDS = 300
 CHANGE_SET_ID_RE = re.compile(r"^arn:aws[a-z-]*:cloudformation:[a-z0-9-]+:[0-9]{12}:changeSet/([^/]+)/[^/]+$")
@@ -50,7 +52,7 @@ class InstallerUpdateScript:
             raise AwsCommandError(
                 f"the installer's update script ended with exit code {completed.returncode}: "
                 f"{public_text(completed.stderr)}",
-                parse_aws_error_code(completed.stderr), refusal_in(completed.stderr, "the installer's update script"))
+                parse_aws_error_code(completed.stderr), refusal_in(completed.stderr, INSTALLER_UPDATE_SCRIPT))
         return _change_set_name(completed.stdout)
 
 

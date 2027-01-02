@@ -10,7 +10,8 @@ from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, Transc
 from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, AnswerOnly, Check, Task, TaskSet
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import (
-    ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable, visible_leaks)
+    ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable,
+    require_private_environment, visible_leaks)
 
 SKILL = 'demo-skill'
 OPERATING = ExpectedSession(SKILL, False, frozenset(), frozenset({'ops'}))
@@ -86,11 +87,25 @@ def test_sandbox_drops_capabilities_before_exec(tmp_path):
     assert fields['NoNewPrivs'] == '1'
 
 
+def used_tool(tool_input, *, refused=False):
+    return [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'c', 'input': tool_input}]}},
+            {'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': 'c', 'content': 'x', 'is_error': refused}]}}]
+
+
+@pytest.mark.parametrize('tool_input,refused,opened', [
+    ({'skill': SKILL}, False, True), ({'file_path': f'.claude/skills/{SKILL}/SKILL.md'}, False, True),
+    ({'uri': f'skill://{SKILL}/SKILL.md'}, False, False), ({'file_path': f'{SKILL}/SKILL.md'}, True, False),
+    ({'query': f'select:mcp__{SKILL}__look'}, False, False)])
+def test_only_a_skill_that_was_loaded_counts_as_opened(tool_input, refused, opened):
+    finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.'}
+    assert ClaudeCli().read_turn(lines(*used_tool(tool_input, refused=refused), finished), SKILL).skill_opened is opened
+
+
 def test_claude_transcript():
     started = {'type': 'system', 'subtype': 'init', 'skills': [SKILL], 'mcp_servers': [{'name': 'x'}]}
-    opened = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': {'skill': SKILL}}]}}
     finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.', 'total_cost_usd': 0.1}
-    output = lines(started, opened, finished)
+    output = lines(started, *used_tool({'skill': SKILL}), finished)
     assert ClaudeCli().read_inventory([output]) == SessionInventory((SKILL,), ('x',))
     turn = ClaudeCli().read_turn(output, SKILL)
     assert (turn.session, turn.answer, turn.skill_opened, turn.tool_calls) == ('s', 'Answer.', True, 1)
@@ -109,10 +124,12 @@ def test_codex_transcript():
     def item(**fields):
         return {'type': 'item.completed', 'item': fields}
     started, done = {'type': 'thread.started', 'thread_id': 't'}, {'type': 'turn.completed', 'usage': {}}
-    read = item(type='command_execution', command=f'cat {SKILL}/SKILL.md', aggregated_output='ok')
+    read = item(type='command_execution', command=f'cat {SKILL}/SKILL.md', aggregated_output='ok', exit_code=0)
     answer = item(type='agent_message', text='Answer.')
     turn = CodexCli().read_turn(lines(started, read, answer, done), SKILL)
     assert (turn.session, turn.answer, turn.skill_opened, turn.tool_calls) == ('t', 'Answer.', True, 1)
+    assert not CodexCli().read_turn(lines(started, read | {'item': read['item'] | {'exit_code': 1}}, answer, done),
+                                    SKILL).skill_opened
     blocked = item(type='command_execution', command='ls', aggregated_output='bwrap: loopback: Failed RTM_NEWADDR')
     for broken in (lines(started, answer), lines(started, done), lines(started, blocked, answer, done)):
         with pytest.raises(TranscriptError):
@@ -344,3 +361,61 @@ def test_credentials_reach_neither_transcripts_nor_records(run_trial, tmp_path):
     assert len(written) == 3
     assert not any(TOKEN in text for text in written)
     assert any('[credential]' in text for text in written)
+
+
+GIVEN = {'HOME': '/srv/trial/home', 'PATH': '/usr/bin:/bin', 'CODEX_HOME': '/srv/trial/home/.codex'}
+
+
+@pytest.mark.parametrize('added', [
+    {'AWS_REGION': 'us-east-1'}, {'PATH': '/srv/trial/work/bin:/usr/bin:/bin'}, {'PATH': '/bin'},
+])
+def test_a_world_may_add_variables_and_programs_of_its_own(added):
+    require_private_environment(added, GIVEN)
+
+
+@pytest.mark.parametrize('added', [
+    {'HOME': '/srv/trial/work'}, {'CODEX_HOME': '/srv/trial/work'}, {'CLAUDE_CONFIG_DIR': '/srv/trial/work'},
+    {'ANTHROPIC_API_KEY': 'key'}, {'LD_PRELOAD': '/srv/trial/work/x.so'}, {'BASH_ENV': '/srv/trial/work/x'},
+    {'A=1; export B': 'x'}, {'PATH': '/srv/cli:/usr/bin'}, {'PATH': '/usr/local/share/tools:/usr/bin'},
+    {'PATH': '/srv/trial/work/../../../usr/share:/usr/bin'}, {'PATH': '/srv/trial/workshop:/usr/bin'},
+    {'PATH': 'bin:/usr/bin'}, {'PATH': '/usr/bin:'},
+])
+def test_a_world_cannot_reach_out_of_its_trial(added):
+    with pytest.raises(IsolationError):
+        require_private_environment(added, GIVEN)
+
+
+def bare_session(trial):
+    session = campaigns.TrialSession.__new__(campaigns.TrialSession)
+    session.sandbox, session.agent, session.executable = Sandbox(trial, trial), ClaudeCli(), '/srv/cli/claude'
+    session.home, session.environment = trial / 'home', dict(GIVEN)
+    session.home.mkdir()
+    return session
+
+
+def test_the_workspace_a_world_puts_on_the_path_is_named_as_the_trial_sees_it(tmp_path):
+    session = bare_session(tmp_path)
+    session.adopt({'PATH': f'{tmp_path}/work/bin:/usr/bin', 'NOTE': "it's $HOME"})
+    assert session.environment == GIVEN | {'PATH': '/srv/trial/work/bin:/usr/bin', 'NOTE': "it's $HOME"}
+    login_shell = campaigns.subprocess.run(
+        ['bash', '-c', f'. {tmp_path}/home/.bash_profile; printf "%s|%s" "$PATH" "$NOTE"'], capture_output=True, text=True)
+    assert login_shell.stdout == "/srv/trial/work/bin:/usr/bin|it's $HOME"
+
+
+def test_a_refused_world_changes_nothing(tmp_path):
+    session = bare_session(tmp_path)
+    with pytest.raises(IsolationError):
+        session.adopt({'AWS_REGION': 'us-east-1', 'PATH': '/usr/share'})
+    assert session.environment == GIVEN and not (session.home / '.bash_profile').exists()
+
+
+def test_a_cli_that_gives_up_is_quoted_before_its_warnings(tmp_path, monkeypatch):
+    session = bare_session(tmp_path)
+    refusal = lines({'type': 'turn.failed', 'error': {'message': 'The model is not supported.'}})
+    ended = type('Ended', (), {'returncode': 1, 'stdout': refusal, 'stderr': 'Warning: -c is deprecated.'})
+    monkeypatch.setattr(campaigns.subprocess, 'run', lambda *_, **__: ended)
+    with pytest.raises(RuntimeError, match='The model is not supported'):
+        session.execute([], '')
+    ended.stdout = ''
+    with pytest.raises(RuntimeError, match='deprecated'):
+        session.execute([], '')

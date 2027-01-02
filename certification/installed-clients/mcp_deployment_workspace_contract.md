@@ -35,7 +35,7 @@ against safe daemon-side selected configuration values. This is a tested
 configuration, not a claim about unchanged default posture. Normal admins keep
 their supported tenant override and cross-tenant bypass. The foreign caller uses
 the normal non-bypass scoped role with only Deployment/Read and Workspace/Read
-grants, plus its exact `read:*` and owned-service geometry execution grants.
+grants, plus its exact `agent`, `read:*` and owned-service geometry execution grants.
 
 The foreign caller first reads its own real published deployment and its own
 real GP workspace, and positively queries the original nonempty FeatureServer

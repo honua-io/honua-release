@@ -1,5 +1,5 @@
 name: release-gates
-run-name: Release gates (${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }})
+run-name: Release gates ${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }} ${{ fromJSON(inputs.candidate_lock).platformLockSha256 }} image ${{ join(fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest, ' ') }} source ${{ fromJSON(inputs.candidate_lock).components['honua-server'].sourceRevision }}
 # Takes one candidate lock through the six release gates and gives one verdict (docs/RELEASE-GATES.md).
 # Only a dispatch starts it, only trunk's copy may use the cloud role, and the verdict job always runs:
 # a job that was skipped, cancelled or timed out reaches it as such and is red.
@@ -19,13 +19,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-gates
-  cancel-in-progress: false
-
 jobs:
   lock:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -40,6 +39,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      # A run costs hours and real money, so a second dispatch is refused here instead of waiting in a queue.
+      - name: Refuse a dispatch while another run is active
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 tools/driver_history.py alone --run-id "$RUN_ID"
       - name: Refuse a lock its source commit does not derive
         id: verify
         env:
@@ -48,6 +53,14 @@ jobs:
           set -euo pipefail
           printf '%s' "$CANDIDATE_LOCK" > "$RUNNER_TEMP/supplied-lock.json"
           python3 tools/candidate_lock_file.py verify --lock "$RUNNER_TEMP/supplied-lock.json" --out candidate-lock
+      # Later runs find this one by its name, so a run under another name must not test anything.
+      - name: Refuse a run whose name does not carry the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .display_title)"
+          python3 tools/driver_history.py named --platform-lock candidate-lock/platform-lock.json --title "$title"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-lock
@@ -56,7 +69,7 @@ jobs:
 
   candidate-round:
     needs: lock
-    if: inputs.live_aws
+    if: inputs.live_aws && github.run_attempt == 1
     permissions:
       contents: read
       actions: read
@@ -70,7 +83,7 @@ jobs:
 
   parameter-packages:
     needs: lock
-    if: inputs.live_aws
+    if: inputs.live_aws && github.run_attempt == 1
     permissions:
       contents: read
       id-token: write
@@ -79,8 +92,8 @@ jobs:
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets: inherit
 
-  # Reads the newest trunk receipts that name this candidate; it runs no test itself. It waits for the
-  # hours-long round so that a run which failed meanwhile is the one that counts.
+  # Reads every run that says something about the candidate's server image; it runs no test itself. It waits for
+  # the hours-long round so that a run which failed meanwhile counts as well.
   image-evidence:
     needs: [lock, candidate-round]
     if: always() && needs.lock.result == 'success'
@@ -92,6 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -145,6 +159,9 @@ jobs:
   verdict:
     needs: [lock, candidate-round, parameter-packages, image-evidence, commit-evidence]
     if: always()
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -181,6 +198,16 @@ jobs:
         with:
           name: commit-evidence
           path: evidence/commit-evidence
+      # Without this file the candidate cannot be judged, so a history that could not be read is red.
+      - name: Read the candidate's earlier driver runs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 tools/driver_history.py earlier --platform-lock candidate-lock/platform-lock.json --run-id "$RUN_ID" \
+            --run-number "$RUN_NUMBER" --out earlier-verdicts.json
       - name: Judge the candidate
         env:
           JOBS: ${{ toJSON(needs) }}
@@ -189,7 +216,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 tools/release_gates.py --locks candidate-lock --lock-sha256 "$LOCK_SHA256" \
-            --evidence evidence --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"
+            --evidence evidence --earlier earlier-verdicts.json --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

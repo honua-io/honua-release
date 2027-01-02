@@ -378,7 +378,7 @@ class OracleTests(unittest.TestCase):
         self.assertRegex(summary, r"did not answer within 30s of its first call after revocation \(no refusal surfaced")
 
     def test_identity_oracles(self):
-        minted = {"keyId": "k", "status": "active", "permissions": ["admin:write"], "secretWritten": True, "secretPrivate": True}
+        minted = {"keyId": "k", "status": "active", "permissions": ["agent", "admin:write"], "secretWritten": True, "secretPrivate": True}
         self.assertTrue(judge.oracle_key_minted(minted, FIXTURE)[0])
         self.assertFalse(judge.oracle_key_minted(dict(minted, secretPrivate=False), FIXTURE)[0])
         self.assertFalse(judge.oracle_key_minted(dict(minted, permissions=["admin:*"]), FIXTURE)[0])
@@ -798,6 +798,28 @@ class RunnerTests(unittest.TestCase):
             self.assertNotIn("SDKREG_BEARER", env)
             self.assertNotIn("SDKREG_DB_PASSWORD", env)
             self.assertNotIn("SDKREG_APPROVER_KEY", env)
+
+    def test_the_identity_key_opens_mcp_only_when_the_server_reports_the_agent_grant(self):
+        keys, opened = self.orchestrator.agent_key, mock.MagicMock()
+        for permissions, sessions in ((["agent", "admin:write"], 1), (["admin:write"], 0), (None, 0)):
+            cli = mock.Mock(workdir=Path(self.tmp.name))
+
+            def answer(argv, *_args, permissions=permissions, **_options):
+                if "--secret-output" in argv:
+                    Path(argv[argv.index("--secret-output") + 1]).write_text("hnua_identity")
+                return {"resource": {"id": "k", "status": "active", "permissions": permissions}}
+            cli.json.side_effect = answer
+            interop = mock.Mock(cli=cli, root="root", proxy="proxy")
+            opened.reset_mock()
+            with self.subTest(permissions=permissions), mock.patch.dict(os.environ, {keys.ADMITTED: ""}), \
+                 mock.patch.dict(self.orchestrator.PLAN, {
+                     "identity": {"keyName": "k", "permissions": ["agent", "admin:write"]},
+                     "sites": {"service": "s", "layerId": 0}}), \
+                 mock.patch.object(self.orchestrator, "mcp_session", opened), \
+                 mock.patch.object(self.orchestrator, "emit"):
+                self.orchestrator.Interop.api_key_revocation(interop)
+            self.assertEqual(opened.call_count, sessions)
+            self.assertIn("revokeAdminApiKey", cli.json.call_args.args[0])
 
     def test_cli_children_carry_only_their_own_credential(self):
         cli = self.orchestrator.Cli("honua", Path(self.tmp.name))

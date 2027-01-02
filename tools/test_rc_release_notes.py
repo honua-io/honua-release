@@ -35,7 +35,7 @@ def test_rc_notes_require_a_candidate_bound_run():
     assert "honua-server digest" in text
     assert "platform lock" in text
     assert "A green run without such a receipt does not pass" in text
-    assert "release promise v2" in text and "cannot be waived" in text
+    assert "release promise v2" in text and "no row can be waived" in text
     assert "manifest-pin bound" not in text
 
 

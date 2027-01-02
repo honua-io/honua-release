@@ -101,6 +101,9 @@ def registry_image_revisions(coordinate: str, digest: str) -> dict[str, str | No
     images = json.loads(_inspect_registry_image(coordinate, digest, "--format", "{{json .Image}}"))
     if not isinstance(images, dict):
         raise ValueError("registry image configuration is not an object")
+    if "architecture" in images:
+        # A digest of one platform has its configuration at the top.
+        images = {f"linux/{images['architecture']}": images}
     labels = {platform.removeprefix("linux/"): (image.get("config") or {}).get("Labels") or {}
               for platform, image in images.items() if platform.startswith("linux/") and isinstance(image, dict)}
     return {architecture: found.get(REVISION_LABEL) for architecture, found in labels.items()}

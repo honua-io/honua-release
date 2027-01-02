@@ -7,9 +7,8 @@ channels or creates a GA tag. Existing tag_signing validates the release label.
 Only the scheduled trunk nightly can mint, and every refusal happens before cosign runs.
 Locks live at refs/tags/nightly-lock/<label>; an active tag ruleset with no bypass actors
 must forbid deleting or moving them, or a deleted lock would let the next night reuse its
-rc number. Since #236 /
-founder decision D11 each lock tag is an annotated tag signed keyless with gitsign by the
-minting workflow's own OIDC identity (nightly-certification.yml on trunk); older locks are
+rc number. Each new lock tag is an annotated tag signed keyless with gitsign by the minting
+workflow's own OIDC identity (nightly-certification.yml on trunk); older locks are
 lightweight refs and are still read.
 """
 from __future__ import annotations

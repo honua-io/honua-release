@@ -15,6 +15,7 @@ from .evaluator import evaluate_case
 from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .mixed_load import MixedLoadRollingUpdate
+from .hard_kill import WorkerKilledWithoutWarning
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .ops_inbox import described, distinct_kinds, inbox_record
 from .phase_times import (
@@ -49,6 +50,7 @@ PROCEDURES: dict[str, type[Procedure]] = {
     "ecs_task_kill": TaskKill,
     "database_failover": DatabaseFailover,
     "worker_killed_mid_job": WorkerKilledMidJob,
+    "worker_killed_without_warning": WorkerKilledWithoutWarning,
     "bad_config_push": RolledBackRelease,
     "bad_image_deploy": RolledBackRelease,
     "expired_credential": CredentialRotation,
@@ -82,18 +84,26 @@ class CaseRunner:
         self._context = context
         probe = DataProbe(f"{spec.case_id}-{context.client_token}", harness.layer.transport())
         self._session = CaseSession(harness, spec, probe)
-        self._procedure = PROCEDURES[spec.case_id](harness, self._session, context)
+        self._procedure = self.procedure_type(spec)(harness, self._session, context)
+        self._changes_before_recovery: list[str] = []
+        # Each measurement from the moment it is made, so that nothing that ends the case takes it away.
+        self._measured: dict[str, Any] = {}
+        self._unmade_checks: list[Exception] = []
+
+    def procedure_type(self, spec: CaseSpec) -> type[Procedure]:
+        return PROCEDURES[spec.case_id]
 
     def run(self) -> CaseObservation:
         """Observe the case; anything that goes wrong, clean-up included, becomes the observation's error."""
-        observation, problems = self._unmeasured(), []
+        problems = []
         try:
             self._inject()
-            observation = self._measure()
-        # Any failure is a red case; the next line still has to undo what the case did.
+            self._measure()
+        # Any failure is a red case; the next lines still have to judge what it left and undo what it did.
         except Exception as error:  # noqa: BLE001
-            observation = self._unmeasured()
             problems.append(describe(error))
+            problems += [text for text in self._judge_what_is_known() if text not in problems[0]]
+        observation = replace(self._unmeasured(), **self._measured)
         self._harness.phases.enter(COLLECTING_CAUSE)
         notes = self._notes()
         evidence, uncollected = self._cause_evidence()
@@ -102,13 +112,52 @@ class CaseRunner:
         return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence,
                        rig_faults=self._harness.take_rig_faults())
 
+    def _judge_what_is_known(self) -> list[str]:
+        """What a case that broke off had seen by then. What it did not measure counts as not recovered."""
+        session = self._session
+        if session.fault is None:
+            return []
+        if "ops_inbox_records" not in self._measured:
+            self._keep_inbox_entries()
+        if session.recovery is None:
+            waited = self._harness.clock.monotonic() - session.fault.monotonic
+            return [f"no recovery was measured in the {waited:.0f} s since the fault"]
+        steps = {"recovery_clock": self._keep_judged_recovery, "extra_checks": self._make_checks}
+        problems = session.seen_after_recovery()
+        for measurement, measure in steps.items():
+            if measurement in self._measured:
+                continue
+            try:
+                measure()
+            except Exception as error:  # noqa: BLE001
+                problems.append(describe(error))
+        return problems + [describe(error) for error in self._unmade_checks]
+
+    def _keep_judged_recovery(self) -> None:
+        seconds, clock = self._procedure.judged_recovery(self._session.recovery)
+        self._measured |= {"recovery_seconds": seconds, "recovery_clock": clock}
+
+    def _keep_inbox_entries(self) -> None:
+        entries = self._session.judged_inbox_entries()
+        self._measured |= {
+            "ops_inbox_entries": distinct_kinds(entries),
+            "ops_inbox_records": tuple(self._harness.redacted([inbox_record(entry) for entry in entries]))}
+
+    def _make_checks(self) -> None:
+        """Keep the result of every check that can be made, and what the others met."""
+        made = {}
+        for group in self._procedure.check_groups():
+            try:
+                made |= group()
+            except Exception as error:  # noqa: BLE001
+                self._unmade_checks.append(error)
+        self._measured["extra_checks"] = made
+
     def _inject(self) -> None:
         self._harness.phases.enter(PREPARING)
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
         self._procedure.prepare()
-        problems = self._harness.stack.health_problems() + self._harness.stack.alarm_problems()
-        if problems:
-            raise RuntimeError(f"nothing was injected, because the install is not healthy: {'; '.join(problems)}")
+        self._require_healthy()
         self._session.write_baseline()
         self._harness.phases.enter(INJECTING)
         self._procedure.inject()
@@ -116,32 +165,39 @@ class CaseRunner:
         self._harness.phases.enter(CONFIRMING_FAULT)
         self._procedure.confirm_fault()
 
-    def _measure(self) -> CaseObservation:
-        phases = self._harness.phases
+    def _require_healthy(self) -> None:
+        """What was already found unhealthy is reported also when the next read fails."""
+        found: list[str] = []
+        try:
+            for problem in self._harness.stack.each_health_problem():
+                found.append(problem)
+            found += self._harness.stack.alarm_problems()
+        except Exception as error:  # noqa: BLE001
+            if not found:
+                raise
+            found.append(describe(error))
+        if found:
+            raise RuntimeError(f"nothing was injected, because the install is not healthy: {'; '.join(found)}")
+
+    def _measure(self) -> None:
+        phases, measured = self._harness.phases, self._measured
         phases.enter(RECOVERING)
         recovery = self._session.wait_for_recovery(self._procedure.restored, self._procedure.monitoring_seconds)
-        actions = self._session.operator_actions(recovery)
+        self._changes_before_recovery = self._session.operator_actions(recovery)
+        measured |= {"recovery_seconds": recovery.seconds, "operator_actions": len(self._changes_before_recovery)}
         phases.enter(GATHERING_EVIDENCE)
         self._procedure.gather_evidence()
         phases.enter(WATCHING_INBOX)
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
         phases.enter(CHECKING_OUTCOME)
         self._session.require_lasting_recovery()
-        probe = self._session.verify_probe()
-        judged_seconds, clock = self._procedure.judged_recovery(recovery)
-        entries = self._session.judged_inbox_entries()
-        return replace(
-            self._unmeasured(),
-            recovery_seconds=judged_seconds,
-            recovery_clock=clock,
-            data_probe=probe,
-            operator_actions=len(actions),
-            ops_inbox_entries=distinct_kinds(entries),
-            ops_inbox_records=tuple(self._harness.redacted([inbox_record(entry) for entry in entries])),
-            extra_checks=self._procedure.checks(),
-            inconclusive=self._procedure.inconclusive(),
-            ended_at=self._harness.clock.moment().utc,
-        )
+        measured["data_probe"] = self._session.verify_probe()
+        self._keep_judged_recovery()
+        self._keep_inbox_entries()
+        self._make_checks()
+        if self._unmade_checks:
+            raise self._unmade_checks[0]
+        measured["inconclusive"] = self._procedure.inconclusive()
 
     def _unmeasured(self) -> CaseObservation:
         fault = self._session.fault
@@ -149,15 +205,18 @@ class CaseRunner:
             case_id=self._session.spec.case_id,
             executed=self._session.injected is not None,
             stack_name=self._context.stack_name,
+            fault_agent=self._context.fault_agent,
             started_at=fault.utc if fault else "",
             ended_at=self._harness.clock.moment().utc,
         )
 
     def _notes(self) -> dict[str, Any]:
+        changes = self._changes_before_recovery
+        own = {"changesBeforeRecovery": changes} if changes else {}
         try:
-            return self._procedure.notes()
+            return {**self._procedure.notes(), **own}
         except Exception as error:  # noqa: BLE001
-            return {"notCollected": describe(error)}
+            return {"notCollected": describe(error), **own}
 
     def _cause_evidence(self) -> tuple[list[dict[str, Any]] | None, list[str]]:
         """Read before the clean-up and also for a failed case, because ECS soon forgets its stopped tasks."""

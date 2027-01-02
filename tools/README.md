@@ -411,8 +411,9 @@ Actual release evidence must still satisfy the certification and promotion gates
 ## `check_ga_surface.py` — docs gate (h): advertised-GA ⊆ evidenced-GA (honua-release#59)
 
 Sibling of the above: applies the SAME GA criteria (`check_capabilities.resolve_capability_key`) to
-EVERY matrix key the server implicitly advertises as GA — `noSurface` falsy and
-`maturity.implemented > 0` — not just the hand-picked `docs/capabilities.yaml` claims. Reports
+EVERY matrix key the server implicitly advertises as GA — `noSurface` falsy, no non-GA `status`
+(per `certification/ga-capabilities.v1.json` `nonGaStatuses`), and `maturity.implemented > 0` — not
+just the hand-picked `docs/capabilities.yaml` claims. Reports
 per-key verdicts so a red is diagnosable. Wired into `gate-docs.yml`'s `ga-surface` job; in bootstrap
 (PR / dry-run train cut) a real fail is reported (`blocked`, not reddening the train) since it will
 legitimately surface pre-existing honua-server gaps ahead of a companion re-grade fix; `strict` (a

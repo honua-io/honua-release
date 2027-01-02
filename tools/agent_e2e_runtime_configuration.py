@@ -153,7 +153,7 @@ def _verified_declaration(reference, *, durable, s3, ecs, states, guard,
             set(keys['control']['issued']['permissions']) == {'admin:read', 'agent:runtime-control:'+runtime},
             'runtime control must be a distinct exact installed key')
     task_permissions = set(keys['task']['issued']['permissions'])
-    require({'admin:read', 'agent:workspace', 'agent:runtime-task:'+runtime} <= task_permissions and
+    require({'agent', 'admin:read', 'agent:workspace', 'agent:runtime-task:'+runtime} <= task_permissions and
             {p for p in task_permissions if p.startswith('agent:runtime-task:')} == {'agent:runtime-task:'+runtime} and
             not any(p.startswith('agent:runtime-control:') or p.lower() in ('admin', '*') or
                 p.lower().startswith('admin:') and p != 'admin:read' or p.lower().startswith('write:') for p in task_permissions),
