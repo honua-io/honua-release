@@ -240,6 +240,26 @@ class OperateSemanticControls(unittest.TestCase):
         self.assertIsNone(self.judge(alert_page()))
         self.assertIsNone(self.judge(alert_page(operate=True), operate=True))
 
+    def test_alert_origin_is_the_contract_field_and_nothing_else_is_accepted(self):
+        alert = {**alert_page()["items"][0], "source": "gis"}
+        named = {False: {"source": "gis"}, True: {"detailsJson": json.dumps(alert)}}
+        without_rule = {key: value for key, value in alert.items() if key != "ruleId"}
+        refused = {False: [{"source": value} for value in ("ops", "GIS", "", None, 1)],
+            True: [{"detailsJson": value} for value in (alert, None, "", "not json", "[]", json.dumps(without_rule),
+                json.dumps({**alert, "source": "ops"}), json.dumps({**alert, "objectId": 4202}),
+                json.dumps({**alert, "unknown": 1}), json.dumps(alert_page()["items"][0]))]}
+        for operate, fields in named.items():
+            page = alert_page(operate=operate); page["items"][0].update(fields)
+            self.assertIsNone(self.judge(page, operate=operate))
+            for changed in (*refused[operate], {"unknown": 1}):
+                with self.subTest(operate=operate, changed=str(changed)[:80]), self.assertRaises(ValueError):
+                    value = copy.deepcopy(page); value["items"][0].update(changed)
+                    self.judge(value, operate=operate)
+            for required in page["items"][0].keys() - fields.keys():
+                with self.subTest(operate=operate, required=required), self.assertRaises(ValueError):
+                    value = copy.deepcopy(page); del value["items"][0][required]
+                    self.judge(value, operate=operate)
+
     def test_page_cursor_and_honest_truncation_are_both_required(self):
         self.assertEqual(self.judge(alert_page(paged=True), paged=True), "actual-wire-cursor-example")
         for mutate in (lambda v: v.pop("nextCursor"), lambda v: v.update(nextCursor=""),
