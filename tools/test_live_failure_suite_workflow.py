@@ -336,4 +336,4 @@ def test_a_verdict_and_the_reports_it_rests_on_are_kept_equally_long():
     _, doc = _load_workflow()
     kept = [step["with"]["retention-days"] for job in doc["jobs"].values() for step in job["steps"]
             if "upload-artifact" in str(step.get("uses"))]
-    assert kept == [90, 90]
+    assert kept == [90, 90, 90]

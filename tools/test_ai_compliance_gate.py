@@ -173,6 +173,11 @@ def test_rc_profile_passes_and_renders_deterministic_pack_and_checklist(tmp_path
     assert "Non-Certification Notice" in checklist
     assert "cosign verify-blob ai-guardrails-evidence-pack.json" in checklist
     assert "cosign verify-blob AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md" in checklist
+    assert "--certificate-identity-regexp" not in checklist
+    assert (
+        "--certificate-identity "
+        "'https://github.com/honua-io/honua-release/.github/workflows/rc-release.yml@refs/heads/trunk'"
+    ) in checklist
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert receipt["row"] == "security-ai-compliance"
     assert receipt["status"] == "PASS"
@@ -233,6 +238,12 @@ def test_ga_profile_blocks_unresolved_p0_controls():
     )
     assert clean_errors == []
     assert clean_pack["summary"]["verdict"] == "PASS"
+    ga_checklist = render.render_checklist_markdown(clean_pack)
+    assert "--certificate-identity-regexp" not in ga_checklist
+    assert (
+        "--certificate-identity "
+        "'https://github.com/honua-io/honua-release/.github/workflows/promote.yml@refs/heads/trunk'"
+    ) in ga_checklist
 
 
 def test_workflow_contract_runs_on_ubuntu_and_uploads_pack_and_receipt():

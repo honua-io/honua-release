@@ -639,12 +639,16 @@ jobs:
       - name: Install gitsign (Sigstore keyless tag signing)
         run: bash tools/install_gitsign.sh "$RUNNER_TEMP/gitsign-bin"
       # A deleted lock tag would let the next night reuse its rc number. mint_nightly_lock.py signs
-      # nothing unless an active tag ruleset forbids deleting and moving refs/tags/nightly-lock/*.
+      # nothing unless an active tag ruleset with no bypass actors forbids deleting and moving
+      # refs/tags/nightly-lock/*.
       - name: Read the rulesets that protect lock tags
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::RELEASE_GH_TOKEN is required to read repository rulesets and bypass_actors"; exit 1
+          fi
           ids="$(gh api "repos/${GITHUB_REPOSITORY}/rulesets?includes_parents=true&per_page=100" --jq '.[].id')"
           for id in $ids; do gh api "repos/${GITHUB_REPOSITORY}/rulesets/${id}"; done | jq -s . > rulesets.json
       - name: Mint and sign the next nightly lock, or mint nothing

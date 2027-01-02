@@ -262,6 +262,17 @@ def test_manifest_validate_binds_server_and_dotnet_snapshots_to_pinned_sources()
     assert revision in commands
     assert "honua-sdk-dotnet/contents/contracts/sdk-coverage.v1.json?ref=$sdk_dotnet_sha" in text
     assert "cmp certification/sources/sdk-dotnet/sdk-coverage.v1.json" in text
+    manifest_tmp = '"$RUNNER_TEMP/sdk-dotnet-release-please-manifest.json"'
+    manifest_fetch = next(
+        (cmd for cmd in commands
+         if "honua-sdk-dotnet/contents/.release-please-manifest.json?ref=$sdk_dotnet_sha" in cmd
+         and f"-o {manifest_tmp}" in cmd),
+        None,
+    )
+    assert manifest_fetch is not None
+    manifest_compare = f"cmp certification/sources/sdk-dotnet/release-please-manifest.json {manifest_tmp}"
+    assert commands.index(revision) < commands.index(manifest_fetch)
+    assert commands[commands.index(manifest_fetch) + 1] == manifest_compare
     ledger = '"$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"'
     fetch = f'python tools/dotnet_ledger.py "$sdk_dotnet_sha" > {ledger}'
     compare = f"cmp certification/sources/sdk-dotnet/sdk-certification.v1.json {ledger}"
@@ -1422,3 +1433,35 @@ def test_local_workflow_callers_only_pass_declared_inputs():
         required = {name for name, spec in declared.items() if isinstance(spec, dict) and spec.get("required")}
         missing = sorted(required - set(passed))
         assert not missing, f"{caller}:{job_id} omits required inputs for {callee_name}: {missing}"
+
+
+def test_release_train_report_depends_on_and_records_every_gate_job():
+    jobs = _workflow("release-train.yml")["jobs"]
+    gate_jobs = {name for name in jobs if name.startswith("gate_")}
+    report = jobs["report"]
+    needs = set(report["needs"])
+    missing_needs = sorted(gate_jobs - needs)
+    assert not missing_needs, f"release-train.yml report.needs omits gate jobs: {missing_needs}"
+    assemble = next(
+        step for step in report["steps"] if step.get("name") == "Assemble platform gate-report.json"
+    )
+    referenced = {
+        match
+        for value in (assemble.get("env") or {}).values()
+        for match in re.findall(r"needs\.(\w+)\.", str(value))
+    }
+    missing_rows = sorted(gate_jobs - referenced)
+    assert not missing_rows, f"Assemble platform gate-report.json env omits gate jobs: {missing_rows}"
+    assert "terminal-journey-contract|$S_TERMINAL_JOURNEY_CONTRACT" in assemble["run"]
+
+
+def test_bom_verification_pins_exact_promote_trunk_identity():
+    for rel_path in ("bom/README.md", ".github/workflows/promote.yml"):
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, rel_path
+        assert "promote.yml@.*" not in text, rel_path
+        assert "--certificate-identity" in text, rel_path
+        assert "promote.yml@refs/heads/trunk" in text, rel_path
+    for path in [REPO_ROOT / "tools/ai_compliance_render.py", *sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))]:
+        text = path.read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, path.relative_to(REPO_ROOT)

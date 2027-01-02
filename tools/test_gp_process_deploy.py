@@ -397,21 +397,25 @@ def test_artifact_reads_never_forward_admin_credentials_to_other_origins_or_jobs
         deploy.artifact_digest(client, "job-1", {"providerLink": link}, 1024)
 
 
-@pytest.mark.parametrize("binding,smoke,outcome,code", [
-    ("activated", "pass", "activated", 0),
-    ("activated", "fail", "failed", 1),
-    ("activated", "skipped", "failed", 1),
-    ("unknown", "skipped", "failed", 1),
-    ("unchanged", "pass", "failed", 1),
-    ("reference-only", "skipped", "reference-only", 0),
+@pytest.mark.parametrize("admissible,binding,smoke,outcome,code", [
+    (True, "activated", "pass", "activated", 0),
+    (True, "activated", "fail", "failed", 1),
+    (True, "activated", "skipped", "failed", 1),
+    (True, "unknown", "skipped", "failed", 1),
+    (True, "unchanged", "pass", "failed", 1),
+    (False, "unchanged", "skipped", "refused", 1),
+    (True, "reference-only", "skipped", "reference-only", 0),
 ])
-def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_path, binding, smoke, outcome, code):
+def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_path, admissible, binding, smoke, outcome, code):
     repo = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((repo / ".github/workflows/gp-deploy-process.yml").read_text())
     step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("name") == "Record the deployment receipt")
     (tmp_path / "tools").symlink_to(repo / "tools", target_is_directory=True)
     lock, pin, state, index, live = docs
+    if not admissible:
+        live["bindingVersion"] = 9
     decision, _ = deploy.live_preflight(FakeServer(lock, live), lock, pin, state, index, "deploy")
+    assert decision["admissible"] is admissible
     deploy.write(tmp_path / "out/deploy/decision.json", decision)
     deploy.write(tmp_path / "out/deploy/binding.json", {"status": binding, "detail": "fixture"})
     deploy.write(tmp_path / "out/deploy/smoke.json", {"status": smoke, "evidence": "fixture"})
@@ -419,13 +423,17 @@ def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_
                STARTED_AT="2026-10-16T00:00:00Z", TOOLING="reference" if binding == "reference-only" else "aws-batch",
                ACTOR="test", GITHUB_REPOSITORY="honua-io/honua-release", GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="1",
                GITHUB_OUTPUT=str(tmp_path / "outputs"), GITHUB_STEP_SUMMARY=str(tmp_path / "summary"))
-    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == code, result.stderr
     receipt = json.loads((tmp_path / "out/deploy/deployment-receipt.json").read_text())
     assert receipt["outcome"] == outcome
     assert receipt["binding"]["status"] == binding
     assert receipt["smoke"]["status"] == smoke
     assert receipt["scheduleReconciliation"] != "reconciled"
+    assert f"outcome={outcome}\n" in (tmp_path / "outputs").read_text()
+    summary = (tmp_path / "summary").read_text()
+    assert f"**{outcome}**" in summary
+    assert f'"outcome": "{outcome}"' in summary
 
 
 def test_reference_workflow_executes_its_index_script_without_claiming_resolution(tmp_path):
@@ -631,3 +639,123 @@ def test_unactivated_pin_reconciliation_refuses_unreviewed_versions_or_digests(d
     live.update(changed)
     with pytest.raises(deploy.DeploymentError):
         deploy.promotion_predecessor(state,lock["process"]["name"],current,client=FakeServer(lock,live))
+
+
+def _smoke_fixture_and_server(lock, poll_outcomes):
+    expected_hash = "sha256:" + hashlib.sha256(b"expected result").hexdigest()
+    fixture = {"params": {"distance": 5}, "declaredScope": [], "expectedArtifacts": [
+        {"label": "summary.json", "sha256": expected_hash, "maxBytes": 1024}]}
+    polls = iter(poll_outcomes)
+
+    class PollingServer:
+        def __init__(self):
+            self.poll_count = 0
+
+        def request(self, method, path, body=None, **kwargs):
+            if method == "POST":
+                return {"jobId": "job-1"}
+            if path.endswith("/diagnostics"):
+                return {"jobId": "job-1", "release": {
+                    "lockDigest": gate.digest(lock), "sourceRef": lock["source"]["sha"],
+                    "processRelease": lock["process"]["name"], "bindingVersion": "4"}}
+            if "artifacts?" in path:
+                return {"jobId": "job-1", "items": [{"label": "summary.json", "availability": "available"}]}
+            self.poll_count += 1
+            outcome = next(polls)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    return fixture, expected_hash, PollingServer()
+
+
+def test_smoke_retries_transient_poll_error_and_succeeds(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.DeploymentError("Server refused GET request (HTTP 502)"),
+        {"jobId": "job-1", "status": "Completed"},
+    ])
+    sleeps = []
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    result = deploy.smoke(
+        server, lock, {"bindingVersion": 4}, fixture, "smoke-retry",
+        timeout=60, sleep=fake_sleep, clock=lambda: now[0],
+        read_artifact=lambda c, j, a, m: expected_hash,
+    )
+    assert result["status"] == "pass"
+    assert server.poll_count == 2
+    assert sleeps == [2]
+
+
+def test_smoke_aborts_immediately_on_server_refusal_during_poll(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.ServerRefusal("Server refused GET request (HTTP 403)"),
+        {"jobId": "job-1", "status": "Completed"},
+    ])
+    sleeps = []
+    with pytest.raises(deploy.ServerRefusal, match="HTTP 403"):
+        deploy.smoke(
+            server, lock, {"bindingVersion": 4}, fixture, "smoke-refusal",
+            timeout=60, sleep=sleeps.append, clock=lambda: 0.0,
+            read_artifact=lambda c, j, a, m: expected_hash,
+        )
+    assert server.poll_count == 1
+    assert sleeps == []
+
+
+def test_smoke_times_out_when_transient_poll_errors_persist_past_deadline(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [
+        deploy.DeploymentError("Server refused GET request (HTTP 502)"),
+        deploy.DeploymentError("Server refused GET request (HTTP 503)"),
+    ])
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        now[0] += seconds
+
+    with pytest.raises(deploy.DeploymentError, match=r"Smoke deadline exceeded.*HTTP 503"):
+        deploy.smoke(
+            server, lock, {"bindingVersion": 4}, fixture, "smoke-timeout",
+            timeout=2, sleep=fake_sleep, clock=lambda: now[0],
+            read_artifact=lambda c, j, a, m: expected_hash,
+        )
+    assert server.poll_count == 2
+
+
+def test_smoke_retries_transient_diagnostics_and_artifacts_errors(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [{"jobId": "job-1", "status": "Completed"}])
+    original_request = server.request
+    failures = {"diagnostics": 1, "artifacts": 1}
+
+    def flaky_request(method, path, body=None, **kwargs):
+        if path.endswith("/diagnostics") and failures["diagnostics"] > 0:
+            failures["diagnostics"] -= 1
+            raise deploy.DeploymentError("Server refused GET request (HTTP 502)")
+        if "artifacts?" in path and failures["artifacts"] > 0:
+            failures["artifacts"] -= 1
+            raise deploy.DeploymentError("Server refused GET request (HTTP 502)")
+        return original_request(method, path, body, **kwargs)
+
+    server.request = flaky_request
+    sleeps = []
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    result = deploy.smoke(
+        server, lock, {"bindingVersion": 4}, fixture, "smoke-post-poll-retry",
+        timeout=60, sleep=fake_sleep, clock=lambda: now[0],
+        read_artifact=lambda c, j, a, m: expected_hash,
+    )
+    assert result["status"] == "pass"
+    assert sleeps == [2, 2]

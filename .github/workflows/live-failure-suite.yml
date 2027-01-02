@@ -531,6 +531,85 @@ jobs:
             exit 1
           fi
 
+  flake-budget:
+    needs: live-failure-suite
+    # Once for the whole run: parts that each wrote a history would overwrite each other's results.
+    if: >-
+      always() && needs.live-failure-suite.result != 'skipped' && !inputs.soak_dry_run
+      && inputs.case_set != 'soak' && inputs.case_set != 'soak-verdict'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Read the images and keep their registry out of the log
+        run: python3 tools/live_failure_suite/image_inputs.py
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
+
+      - name: Read the report of every install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'live-failure-suite-*' --dir "$RUNNER_TEMP/live-failure-reports"
+
+      - name: Record run history and evaluate flake budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          REPORTS="$RUNNER_TEMP/live-failure-reports"
+          OUT="$RUNNER_TEMP/flake-budget"
+          python3 tools/live_failure_flake_history.py record \
+            --config contracts/live-failure-flake-budget.json \
+            --reports "$REPORTS" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --fetch-github-repo "$GITHUB_REPOSITORY" \
+            --out "$OUT/run-history.json"
+          rc=0
+          python3 tools/live_failure_flake_budget.py \
+            --config contracts/live-failure-flake-budget.json \
+            --history "$OUT/run-history.json" \
+            --report-out "$OUT/flake-budget-report.json" \
+            --summary-out "$OUT/flake-budget-summary.md" \
+            || rc=$?
+          if [[ -f "$OUT/flake-budget-summary.md" ]]; then
+            cat "$OUT/flake-budget-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "$OUT/flake-budget-report.json" ]]; then
+            python3 tools/live_failure_flake_history.py escalate \
+              --report "$OUT/flake-budget-report.json" \
+              --reports "$REPORTS" \
+              --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Flake budget check failed; any tracked case breaching its budget blocks the suite"
+          fi
+          exit "$rc"
+
+      - name: Upload live failure flake history
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-failure-flake-history-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flake-budget/run-history.json
+          if-no-files-found: ignore
+          retention-days: 90
+
   soak-verdict:
     needs: live-failure-suite
     # After a soak also when one of its parts failed. It alone knows no excuse, because a run keeps its inputs.

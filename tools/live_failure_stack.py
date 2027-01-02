@@ -25,7 +25,7 @@ from live_failure_suite.assertions import redact_value
 from live_failure_suite.aws_calls import REFUSAL_FILE, RecordedAws, RefusedCall, all_pages
 from live_failure_suite.gate_stack import discover_installation
 from live_failure_suite.models import GATE_STACK_NAME_RE, StackVariant
-from live_failure_suite.waiting import Clock, Deadline, StepTimeout
+from live_failure_suite.waiting import Clock, Deadline
 from native_ecs_attempt import RetryableStackRead
 from reap_gate_stacks import delete_stack, retained_snapshots
 from runs_itself_install import InstallConfig, failure_reasons, publish_bound_template, validate_config
@@ -297,17 +297,22 @@ def leftovers(aws: Any, facts: dict[str, Any]) -> list[str]:
         f"snapshot {item['snapshot'] or item.get('note')} remains" for item in snapshots]
 
 
+def _log_group_pattern_problems(aws: Any, name: str, pattern: str) -> list[str]:
+    command = ("logs", "describe-log-groups", "--log-group-name-prefix", pattern.format(name=name))
+    problems = []
+    for group in all_pages(aws, command, "logGroups"):
+        days = group.get("retentionInDays")
+        expires = days is not None and days <= CONTAINER_INSIGHTS_RETENTION_DAYS
+        if not (pattern == INSIGHTS_LOG_GROUPS and expires):
+            problems.append(f"log group {group['logGroupName']} remains with retention {days or 'unlimited'}")
+    return problems
+
+
 def log_group_problems(aws: Any, name: str) -> list[str]:
     """Log groups left behind. ECS makes one for Container Insights outside the stack, and it must expire by itself."""
-    problems = []
-    for pattern in LOG_GROUPS:
-        command = ("logs", "describe-log-groups", "--log-group-name-prefix", pattern.format(name=name))
-        for group in all_pages(aws, command, "logGroups"):
-            days = group.get("retentionInDays")
-            expires = days is not None and days <= CONTAINER_INSIGHTS_RETENTION_DAYS
-            if not (pattern == INSIGHTS_LOG_GROUPS and expires):
-                problems.append(f"log group {group['logGroupName']} remains with retention {days or 'unlimited'}")
-    return problems
+    facts = {"name": name}
+    return [problem for pattern in LOG_GROUPS
+            for problem in attempt(facts, lambda pattern=pattern: _log_group_pattern_problems(aws, name, pattern))]
 
 
 def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
@@ -341,7 +346,7 @@ def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list
     """Run one step for a stack and return its problems, so that a failure does not keep the other stack alive."""
     try:
         return step() or []
-    except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead) as error:
+    except (ObservationError, TimeoutError, RetryableStackRead, RuntimeError) as error:
         return [f"{facts['name']} was not proven deleted: {error}"]
 
 
@@ -395,7 +400,8 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     first, so nothing can start one while the install is deleted.
     """
     recorded = Journal(config.journal_dir / "stacks.json").stacks
-    stacks = [{**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()]
+    by_role = {role: {**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()}
+    stacks = list(by_role.values())
     problems = []
     for facts in stacks:
         unlisted = attempt(facts, lambda facts=facts: find_stack(aws, facts))
@@ -405,7 +411,7 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
         problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
     for facts in (facts for facts in stacks if facts.get("id")):
         problems += attempt(facts, lambda facts=facts: leftovers(aws, facts))
-    return problems + log_group_problems(aws, stack_names(config)["install"])
+    return problems + attempt(by_role["install"], lambda: log_group_problems(aws, by_role["install"]["name"]))
 
 
 def collect_evidence(config: InstallConfig, aws: Any, out: Path) -> None:

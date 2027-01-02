@@ -462,6 +462,57 @@ def test_teardown_never_cancels_an_update_of_another_run(config, account, hangin
     assert (hanging_update, account.deleted) == ([], [])
 
 
+@pytest.mark.parametrize("error", [
+    AwsCommandError("aws logs describe-log-groups failed (Throttling)", error_code="Throttling"),
+    RuntimeError("logs describe-log-groups did not end after 50 pages"),
+])
+def test_failed_log_group_check_preserves_stack_problems_and_writes_report(config, account, monkeypatch, tmp_path, error):
+    delete = account.delete_stack
+
+    def refuse_experiments(options):
+        if options["--stack-name"] == FIS_ID:
+            raise AwsCommandError("aws cloudformation delete-stack failed (AccessDenied)", error_code="AccessDenied")
+        return delete(options)
+
+    def fail_log_groups(_options):
+        raise error
+
+    account.delete_stack = refuse_experiments
+    account.describe_log_groups = fail_log_groups
+    problems = live_failure_stack.tear_down(config, account)
+    assert any("AccessDenied" in item for item in problems)
+    assert any(str(error) in item for item in problems)
+
+    report_path = tmp_path / "teardown.json"
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: account)
+    monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", ROLE)
+    rc = live_failure_stack.main([
+        "tear-down", "--run-id", RUN_ID, "--image", config.image, "--harness", str(config.harness_dir),
+        "--journal-dir", str(config.journal_dir), "--report", str(report_path),
+    ])
+    assert rc == 1
+    assert report_path.is_file()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["nothingLeft"] is False
+    assert any("AccessDenied" in item for item in report["left"])
+    assert any(str(error) in item for item in report["left"])
+
+
+def test_log_group_check_keeps_earlier_leftovers_when_later_prefix_fails(config, account):
+    def mixed_log_groups(options):
+        prefix = options["--log-group-name-prefix"]
+        if prefix.startswith("/aws/lambda/"):
+            return {"logGroups": [{"logGroupName": f"/aws/lambda/{STACK_NAME}-fn"}]}
+        if prefix.startswith("/honua/"):
+            raise AwsCommandError("aws logs describe-log-groups failed (Throttling)", error_code="Throttling")
+        return {"logGroups": []}
+
+    account.describe_log_groups = mixed_log_groups
+    problems = live_failure_stack.tear_down(config, account)
+    assert any(f"/aws/lambda/{STACK_NAME}-fn" in item for item in problems)
+    assert any("Throttling" in item for item in problems)
+
+
 @pytest.mark.parametrize("code, is_kept", [("AccessDenied", True), ("LimitExceeded", False)])
 def test_only_an_install_that_aws_refused_to_the_suite_keeps_the_refused_call(code, is_kept, monkeypatch, tmp_path):
     def answer(*_command):

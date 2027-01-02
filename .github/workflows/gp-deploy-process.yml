@@ -284,13 +284,14 @@ jobs:
           TOOLING: ${{ steps.resolve.outputs.tooling }}
           ACTOR: ${{ github.triggering_actor || github.actor }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           if [ ! -f out/deploy/decision.json ]; then
             echo "outcome=failed" >> "$GITHUB_OUTPUT"
             echo "::error::no preflight decision was written; the attempt failed before it could be judged"
             exit 1
           fi
-          python3 - <<'PY'
+          rc=0
+          python3 - <<'PY' || rc=$?
           import json, os, sys
           from pathlib import Path
           sys.path.insert(0, "tools")
@@ -307,11 +308,14 @@ jobs:
           (root / "deployment-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
           raise SystemExit(0 if receipt["outcome"] in {"activated", "reference-only"} else 1)
           PY
-          rc=$?
+          if [ ! -f out/deploy/deployment-receipt.json ]; then
+            echo "outcome=failed" >> "$GITHUB_OUTPUT"
+            exit "${rc:-1}"
+          fi
           outcome="$(python3 -c 'import json; print(json.load(open("out/deploy/deployment-receipt.json"))["outcome"])')"
           echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
           { echo "## GP $OPERATION $PROCESS -> $ENVIRONMENT: **$outcome**"; echo; echo '```'; cat out/deploy/deployment-receipt.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
+          exit "$rc"
 
       - name: Upload the deployment receipt
         if: always()

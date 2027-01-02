@@ -140,7 +140,17 @@ def _render_controls_lines(controls: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _render_verification_lines() -> list[str]:
+SIGNING_WORKFLOW_BY_PROFILE = {
+    "ga": "promote.yml",
+    "rc": "rc-release.yml",
+}
+
+
+def _render_verification_lines(profile: str) -> list[str]:
+    workflow = SIGNING_WORKFLOW_BY_PROFILE.get(profile)
+    if workflow is None:
+        raise ValueError(f"unsupported compliance profile for verification identity: {profile!r}")
+    identity = f"https://github.com/honua-io/honua-release/.github/workflows/{workflow}@refs/heads/trunk"
     return [
         "",
         "## Independent Cryptographic Verification",
@@ -150,12 +160,12 @@ def _render_verification_lines() -> list[str]:
         "```bash",
         "cosign verify-blob ai-guardrails-evidence-pack.json \\",
         "  --bundle ai-guardrails-evidence-pack.json.bundle \\",
-        "  --certificate-identity-regexp 'https://github.com/honua-io/honua-release/.github/workflows/(promote|rc-release)\\.yml@refs/heads/trunk' \\",
+        f"  --certificate-identity '{identity}' \\",
         "  --certificate-oidc-issuer https://token.actions.githubusercontent.com",
         "",
         "cosign verify-blob AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md \\",
         "  --bundle AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md.bundle \\",
-        "  --certificate-identity-regexp 'https://github.com/honua-io/honua-release/.github/workflows/(promote|rc-release)\\.yml@refs/heads/trunk' \\",
+        f"  --certificate-identity '{identity}' \\",
         "  --certificate-oidc-issuer https://token.actions.githubusercontent.com",
         "```",
         "",
@@ -167,7 +177,7 @@ def render_checklist_markdown(pack: dict[str, Any]) -> str:
     lines = [
         *_render_header_lines(pack),
         *_render_controls_lines(pack["controls"]),
-        *_render_verification_lines(),
+        *_render_verification_lines(pack["profile"]),
     ]
     return "\n".join(lines)
 
