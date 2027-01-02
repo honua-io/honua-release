@@ -112,24 +112,27 @@ def findings_at(seconds, *, empty=False):
     return value
 
 
-def events_for(entry, setup, seconds):
+def events_for(entry, setup, seconds, *, names_origin):
     """Independent wire contract vector over the two explicit synthetic rows."""
     by_id = {row["eventId"]: row for row in setup["originalStore"]["store"]["alerts"]}
     rows = [by_id[identifier] for identifier in entry["selectedEventIds"]]
     operate = entry["expectation"] == "operate"
     items = []
     for row in rows:
+        item = {field: row[field] for field in ("eventId", "ruleId", "ruleName", "zoneId", "serviceId", "layerId",
+            "objectId", "severity", "occurredAt", "incidentDurationMs")}
+        item.update(triggerType="enter", incidentStatus="ended" if row["eventId"] == 32 else "started",
+            lifecycleStatus="resolved" if row["eventId"] == 32 else "open", resourceRef="alert/" + str(row["eventId"]))
+        if row["eventId"] == 32:
+            item.update(resolvedAt=row["resolvedAt"], resolvedBy="canonical-mcp-fixture")
+        if names_origin:
+            item["source"] = "gis"
         if operate:
+            details = {"detailsJson": json.dumps(item)} if names_origin else {}
             items.append({"eventId": "alert:" + str(row["eventId"]), "kind": "alert", "severity": row["severity"],
                 "occurredAt": row["occurredAt"], "title": "Enter alert on layer 1", "summary": "Canonical MCP Harbor Entry",
-                "serviceId": "canonical-mcp-ops", "layerId": 1, "objectId": row["objectId"], "resourceRef": "alert/" + str(row["eventId"])})
+                "serviceId": "canonical-mcp-ops", "layerId": 1, "objectId": row["objectId"], "resourceRef": "alert/" + str(row["eventId"]), **details})
         else:
-            item = {field: row[field] for field in ("eventId", "ruleId", "ruleName", "zoneId", "serviceId", "layerId",
-                "objectId", "severity", "occurredAt", "incidentDurationMs")}
-            item.update(triggerType="enter", incidentStatus="ended" if row["eventId"] == 32 else "started",
-                lifecycleStatus="resolved" if row["eventId"] == 32 else "open", resourceRef="alert/" + str(row["eventId"]))
-            if row["eventId"] == 32:
-                item.update(resolvedAt=row["resolvedAt"], resolvedBy="canonical-mcp-fixture")
             items.append(item)
     has_more = entry["hasMore"]
     coverage = {"hasMore": has_more, "truncated": has_more,
@@ -175,7 +178,7 @@ def rebind(value, *, inspector=False):
     return value
 
 
-def journey(*, inspector=False):
+def journey(*, inspector=False, calls_naming_origin=()):
     setup, declaration = scenario_inputs()
     selected = setup["runtimeBinding"]
     restarted = {**selected, "startedAt": stamp(180)}
@@ -202,7 +205,7 @@ def journey(*, inspector=False):
                 entry["result"] = {"contents": [{"uri": oracle.FINDINGS_URI, "mimeType": "application/json", "text": json.dumps(body)}]} \
                     if entry["method"] == "resources/read" else response(body, "Ops findings returned in structuredContent.")
             else:
-                entry["result"] = events_for(entry, setup, seconds)
+                entry["result"] = events_for(entry, setup, seconds, names_origin=entry["id"] in calls_naming_origin)
         elif entry["expectation"] == "invalid-argument":
             body = {"status": "error", "code": "invalid_argument", "message": "Controlled invalid filter"}
             entry["result"] = {**response(body), "isError": True}
@@ -234,6 +237,13 @@ class CompleteOperateJourneyControls(unittest.TestCase):
                 self.assertTrue(all(result[field] for field in ("positive", "negative", "independentStores",
                     "persistedRestart", "liveFindingsRecomputed", "managedIdentityJoined", "limitedDataReadPositive", "actualCursorPaging")))
                 self.assertFalse(result["alertEvaluationExercised"] or result["notificationDeliveryExercised"] or result["lifecycleApiExercised"])
+
+    def test_one_server_names_the_origin_of_every_alert_or_of_none(self):
+        pages = {entry["id"] for entry in journey()["calls"] if entry["expectation"] in ("alerts", "operate")}
+        judge(journey(calls_naming_origin=pages))
+        for lacking in ("alerts", "operate", "restarted-alerts"):
+            with self.subTest(lacking=lacking), self.assertRaisesRegex(ValueError, "lack their origin"):
+                judge(journey(calls_naming_origin=pages - {lacking}))
 
     def test_missing_or_coherently_false_authority_read_and_lifecycle_refuse(self):
         mutations = (

@@ -17,7 +17,7 @@ from .injectors import TargetContext, verify_target_before_injection
 from .mixed_load import MixedLoadRollingUpdate
 from .hard_kill import WorkerKilledWithoutWarning
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
-from .ops_inbox import described, distinct_kinds, inbox_record
+from .ops_inbox import described, distinct_kinds, inbox_record, repeated_kinds
 from .phase_times import (
     AWAITING_HEALTH,
     CHECKING_OUTCOME,
@@ -146,6 +146,7 @@ class CaseRunner:
         entries = self._session.judged_inbox_entries()
         self._measured |= {
             "ops_inbox_entries": distinct_kinds(entries),
+            "repeated_inbox_kinds": repeated_kinds(entries),
             "ops_inbox_records": tuple(self._harness.redacted([inbox_record(entry) for entry in entries]))}
 
     def _make_checks(self) -> None:

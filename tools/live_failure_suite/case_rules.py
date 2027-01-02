@@ -20,6 +20,8 @@ TAG_SCOPE = {GATE_TAG_KEY: GATE_TAG_VALUE, CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TA
 HA_TAG_SCOPE = {**TAG_SCOPE, STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE}
 STANDARD_TAG_SCOPE = {**TAG_SCOPE, STACK_VARIANT_TAG_KEY: STANDARD_VARIANT_TAG_VALUE}
 
+# One fault of these kinds is one entry: its title may change while the fault runs its course, its id may not.
+ONE_ENTRY_PER_FAULT_KINDS = ("ecs-deployment-failed",)
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
 # The watchdog reports an outage from its third failed minute, which a recovery inside the limit can still reach.

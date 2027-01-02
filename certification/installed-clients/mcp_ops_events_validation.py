@@ -169,12 +169,18 @@ def bracket(before, after, seed):
     return sorted(left.values(), key=lambda row: (instant(row["occurredAt"]), row["eventId"]), reverse=True)
 
 
-def event_item(row, *, operate=False):
+def alert_origin_field(operate):
+    """The field that says where an alert comes from (geospatial-mcp alert_events contract)."""
+    return "detailsJson" if operate else "source"
+
+
+def event_item(row, *, operate=False, names_origin=True):
     if operate:
-        return {"eventId": "alert:" + str(row["eventId"]), "kind": "alert", "severity": row["severity"],
+        value = {"eventId": "alert:" + str(row["eventId"]), "kind": "alert", "severity": row["severity"],
             "occurredAt": row["occurredAt"], "title": "Enter alert on layer 1", "summary": row["ruleName"],
             "serviceId": row["serviceId"], "layerId": row["layerId"], "objectId": row["objectId"],
             "resourceRef": "alert/" + str(row["eventId"])}
+        return value | ({"detailsJson": event_item(row)} if names_origin else {})
     value = {key: row[key] for key in ("eventId", "ruleId", "ruleName", "zoneId", "serviceId", "layerId",
         "objectId", "severity", "occurredAt", "incidentDurationMs")}
     value.update(triggerType="enter", incidentStatus="ended" if row["incidentCode"] == 3 else "started",
@@ -182,13 +188,18 @@ def event_item(row, *, operate=False):
         resourceRef="alert/" + str(row["eventId"]))
     value.update({key: row[key] for key in ("acknowledgedAt", "acknowledgedBy", "suppressedUntil",
         "resolvedAt", "resolvedBy") if row[key] is not None})
-    return value
+    return value | ({"source": "gis"} if names_origin else {})
 
 
 def equivalent(actual, expected):
     if not isinstance(actual, dict) or set(actual) != set(expected):
         raise ValueError("actual event shape differs from independent durable row")
     for key, value in expected.items():
+        if key == "detailsJson":
+            if not isinstance(actual[key], str):
+                raise ValueError("alert details are not serialized JSON")
+            equivalent(wire.strict_json(actual[key]), value)
+            continue
         if key in ("occurredAt", "resolvedAt", "acknowledgedAt", "suppressedUntil"):
             equal = instant(actual[key]) == instant(value)
         else:
@@ -263,7 +274,8 @@ def event_output(result, before, after, seed, arguments, selected_ids, *, operat
     if not isinstance(value, dict) or set(value) != expected_fields or not isinstance(value["items"], list) or len(value["items"]) != len(selected):
         raise ValueError("event page shape/count differs from independent selection")
     for actual, row in zip(value["items"], selected, strict=True):
-        equivalent(actual, event_item(row, operate=operate))
+        names_origin = isinstance(actual, dict) and alert_origin_field(operate) in actual
+        equivalent(actual, event_item(row, operate=operate, names_origin=names_origin))
     if operate:
         if value["partialResult"] is not False:
             raise ValueError("owned alert-only feed unexpectedly partial")
@@ -271,6 +283,14 @@ def event_output(result, before, after, seed, arguments, selected_ids, *, operat
         raise ValueError("actual continuation cursor is missing")
     event_posture(value["evidencePosture"], selected, arguments, before, after, operate=operate, has_more=has_more)
     return value.get("nextCursor")
+
+
+def require_one_alert_contract(answers):
+    """A server names the origin of every alert, or of none when it predates that contract; a mixture lost the field."""
+    named = {alert_origin_field(answer["expectation"] == "operate") in item for answer in answers
+        for item in unframe_tool_result(answer["result"])["structuredContent"]["items"]}
+    if len(named) > 1:
+        raise ValueError("some alert events of this server lack their origin")
 
 
 def finding_identity(release):
@@ -597,6 +617,7 @@ def judge(fixture, bootstrap, setup, manifest_bytes, declaration, observed):
             wire.anonymous_tool_refusal(actual["result"])
         else:
             limited_refusal(actual["result"])
+    require_one_alert_contract([call for call in calls if call["expectation"] in ("alerts", "operate")])
     if findings_times != sorted(findings_times) or findings_times[-1] <= findings_times[0]:
         raise ValueError("findings were not freshly recomputed across the actual restart")
     limited_read = observed["limitedRead"]
