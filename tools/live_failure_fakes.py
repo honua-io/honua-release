@@ -10,6 +10,7 @@ import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
+from live_failure_fake_storage import FakeStorageCalls
 from tools.live_failure_suite.fault_agent import VARIANT_TAG
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
@@ -202,6 +203,7 @@ class World:
     failover_event_lag_seconds: float = 0.0
     alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
+    storage_bucket: str = STORAGE_BUCKET
     bucket_policy: dict[str, Any] | None = None
     s3_objects: dict[str, bytes] = field(default_factory=dict)
     s3_multipart_uploads: dict[str, str] = field(default_factory=dict)
@@ -527,7 +529,7 @@ class FakeUpdates:
         world.time.after(60, restored)
 
 
-class FakeAws:
+class FakeAws(FakeStorageCalls):
     """Answers the AWS CLI calls of the suite and refuses any other."""
 
     def __init__(self, world: World) -> None:
@@ -639,36 +641,6 @@ class FakeAws:
 
     def ecs_describe_task_definition(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         raise AssertionError("ecs describe-task-definition is explicitly denied for HonuaGateRunsItself")
-
-    def s3api_get_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        assert options["--bucket"] == STORAGE_BUCKET
-        if self.world.bucket_policy is None:
-            raise AwsCommandError("aws s3api get-bucket-policy failed (NoSuchBucketPolicy)", "NoSuchBucketPolicy")
-        return {"Policy": json.dumps(self.world.bucket_policy)}
-
-    def s3api_put_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        assert options["--bucket"] == STORAGE_BUCKET
-        self.world.set_bucket_policy(json.loads(options["--policy"]))
-        return {}
-
-    def s3api_delete_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        assert options["--bucket"] == STORAGE_BUCKET
-        self.world.set_bucket_policy(None)
-        return {}
-
-    def s3api_list_objects_v2(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        assert options["--bucket"] == STORAGE_BUCKET
-        prefix = options.get("--prefix", "")
-        return {"Contents": [{"Key": key} for key in sorted(self.world.s3_objects) if key.startswith(prefix)]}
-
-    def s3api_list_multipart_uploads(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        assert options["--bucket"] == STORAGE_BUCKET
-        prefix = options.get("--prefix", "")
-        return {"Uploads": [
-            {"Key": key, "UploadId": upload_id}
-            for key, upload_id in sorted(self.world.s3_multipart_uploads.items())
-            if key.startswith(prefix)
-        ]}
 
     def elbv2_describe_target_health(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"TargetHealthDescriptions": [
