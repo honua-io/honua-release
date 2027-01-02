@@ -227,6 +227,14 @@ def connect(url: str, harness_key: Path) -> InstalledServer:
     return InstalledServer(base, context, admin, own_key, listed['id'])
 
 
+def agent_key_of(server: InstalledServer, file: Path) -> str:
+    """A person's key would show what a person may do, and /mcp is for agents."""
+    key = read_key(file)
+    if key_of(server.admin, key).get('kind') != 'agent':
+        raise PermissionError(f'the key in {file} is not an agent key of {server.base}; make one of kind Agent in Console')
+    return key
+
+
 def remove_leftovers(server: InstalledServer, directory: Path) -> list[str]:
     """After a run that was cut short: removes what its ledgers list, and returns what is still there with the prefix."""
     inventory = Inventory(server.admin)
@@ -258,7 +266,7 @@ class OperateInstalled(Operate):
 
     def __init__(self, url: str, keys: KeyFiles, run: str, reader: Reader | None = None) -> None:
         self.server, self.run, self.reader = connect(url, keys.harness), run, reader or ModelReader()
-        self.agent_key = read_key(keys.agent)
+        self.agent_key = agent_key_of(self.server, keys.agent)
         self.version = self.server.admin.get(f'{ADMIN}/version')['version']
 
     def identity(self) -> dict[str, str]:

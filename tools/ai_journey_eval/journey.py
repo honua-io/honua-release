@@ -17,6 +17,8 @@ TASK_SET_SCHEMA = 'honua.ai-journey-task-set/v1'
 REQUIRED_KEYS = frozenset({'id', 'opening', 'expected'})
 OPTIONAL_KEYS = frozenset({'setup', 'held_out', 'blocked_by', 'taught'})
 _TASK_ID = re.compile(r'[a-z][a-z0-9-]{2,60}')
+_DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+SELECTION_KEYS = frozenset({'ran', 'runsPerTask', 'trialDigestsSha256', 'takenOut'})
 _ISSUE = re.compile(r'[\w.-]+#\d+')
 _SENTENCE_END = re.compile(r'[.!?]+(?=\s|$)')
 
@@ -47,12 +49,18 @@ class Task:
 
 @dataclass(frozen=True)
 class TaskSet:
-    """`blocked` maps a task that a filed server fault makes impossible to that issue; it runs in no arm."""
+    """`blocked` maps a task that a filed server fault makes impossible to that issue; it runs in no arm.
+    `chosen_for_failures`: its tasks were kept because agents without the skill failed them, so only held-out tasks, which
+    nobody chose that way, can prove a gain. `selection` says when that was done and with which runs. `limits` are sentences
+    the report has to carry."""
     skill: str
     tasks: tuple[Task, ...]
     blocked: Mapping[str, str] = field(default_factory=dict)
     situations: Path | None = None
     changed_after_results: tuple[str, ...] = ()
+    chosen_for_failures: bool = False
+    limits: tuple[str, ...] = ()
+    selection: Mapping[str, object] | None = None
 
 
 class World(Protocol):
@@ -125,12 +133,20 @@ def _task(entry: dict) -> Task:
         raise TaskSetError(f'{entry["id"]}: held_out is true or false')
     if not isinstance(entry.get('taught', False), bool):
         raise TaskSetError(f'{entry["id"]}: taught is true or false')
-    if entry.get('taught') and entry.get('held_out'):
-        raise TaskSetError(f'{entry["id"]}: a report names the taught tasks, so none of them can be held out')
     if 'blocked_by' in entry and not _ISSUE.fullmatch(str(entry['blocked_by'])):
         raise TaskSetError(f'{entry["id"]}: blocked_by names the issue, such as honua-server#12957')
     return Task(entry['id'], ' '.join(entry['opening'].split()), entry['expected'], entry.get('setup', {}),
                 entry.get('held_out', False), entry.get('blocked_by'), entry.get('taught', False))
+
+
+def _selection(recorded: object) -> dict | None:
+    if recorded is None:
+        return None
+    if not isinstance(recorded, dict) or set(recorded) != SELECTION_KEYS:
+        raise TaskSetError(f'selection needs exactly {", ".join(sorted(SELECTION_KEYS))}')
+    if not _DIGEST.fullmatch(str(recorded['trialDigestsSha256'])) or not isinstance(recorded['takenOut'], list):
+        raise TaskSetError('selection: trialDigestsSha256 comes from the report of those runs, and takenOut is a list of task ids')
+    return recorded | {'ran': str(recorded['ran'])}
 
 
 def load_task_set(path: Path) -> TaskSet:
@@ -150,6 +166,10 @@ def load_with_blocked_tasks(path: Path) -> TaskSet:
         raise TaskSetError('task ids must be unique')
     if not isinstance(document.get('skill'), str) or not document['skill']:
         raise TaskSetError('the task set must name its skill')
+    if not isinstance(document.get('chosen_for_failures', False), bool):
+        raise TaskSetError('chosen_for_failures is true or false')
     situations = document.get('situations')
     return TaskSet(document['skill'], tasks, {task.id: task.blocked_by for task in tasks if task.blocked_by},
-                   path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())))
+                   path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())),
+                   document.get('chosen_for_failures', False), tuple(document.get('limits', ())),
+                   _selection(document.get('selection')))

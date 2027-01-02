@@ -64,6 +64,8 @@ class PassRule:
 SHARED_RULE = PassRule()
 # Whoever installs has to ask, so an interview earns nothing by being short; it must not be a burden either.
 PART_RULES = {'intake': PassRule((MORE_SUCCESS,), held_out_gain=True, interview=InterviewLimits())}
+# Tasks kept because agents failed them would go better a second time without any skill.
+CHOSEN_TASKS_RULE = PassRule(held_out_gain=True)
 
 
 RULE_CODE = tuple(Path(__file__).with_name(name) for name in (
@@ -89,7 +91,7 @@ class Terms:
     def of(cls, plan: dict) -> Terms:
         """A campaign from before the rules were declared is judged by the shared one."""
         declared = plan.get('passRule', SHARED_RULE.declared())
-        rule = next((rule for rule in (SHARED_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
+        rule = next((rule for rule in (SHARED_RULE, CHOSEN_TASKS_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
         if rule is None:
             raise SystemExit('the campaign declared another pass rule than the ones in use; judge it with the code that ran it')
         return cls(rule, frozenset(plan.get('heldOut', ())), frozenset(plan.get('taught', ())),
@@ -228,6 +230,15 @@ def held_out_gain_problems(baseline: list[dict], treated: list[dict], held_out: 
     return []
 
 
+def _carries_over(baseline: list[dict], treated: list[dict], terms: Terms) -> list[str]:
+    """On the held-out tasks, and if some of those are taught, on the others alone."""
+    problems = held_out_gain_problems(baseline, treated, terms.held_out)
+    if problems or not terms.held_out & terms.taught:
+        return problems
+    return [f'without the held-out tasks that the skill answers: {problem}'
+            for problem in held_out_gain_problems(baseline, treated, terms.held_out - terms.taught)]
+
+
 def first_interview(trial: dict) -> dict | None:
     """What was observed when the first answer was judged, or None if the trial ended before that."""
     return next((turn['observed'] for turn in trial['turns'] if turn.get('judged', True)), None)
@@ -273,7 +284,7 @@ def _gain_problems(baseline: list[dict], treated: list[dict], terms: Terms) -> l
     return [*([] if all_tasks else [_no_gain(baseline, terms.rule)]),
             *(['the gain does not hold without the tasks written to match the skill: ' + ', '.join(sorted(terms.taught))]
               if all_tasks and not all(others) else []),
-            *(held_out_gain_problems(baseline, treated, terms.held_out) if terms.rule.held_out_gain else [])]
+            *(_carries_over(baseline, treated, terms) if terms.rule.held_out_gain else [])]
 
 
 def judge_model(baseline: list[dict], treated: list[dict], terms: Terms) -> dict:

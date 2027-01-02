@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ai_journey_eval.journey import WITH_SKILL
-from ai_journey_eval.pass_rule import Terms
+from ai_journey_eval.journey import ARMS, WITH_SKILL
+from ai_journey_eval.pass_rule import CHOSEN_TASKS_RULE, Terms
 from ai_journey_eval.trial_seal import PLAN
 
 SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'operatorScriptsSha256', 'serverImage', 'installedServer', 'scorerSha256',
@@ -28,4 +28,8 @@ def load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], Ter
     trials = [json.loads(path.read_bytes()) for directory in directories
               for path in sorted(directory.glob('trials/*/trial.json'))]
     planned = [trial for plan in plans for trial in plan['planned']]
-    return planned, trials, Terms.of(plans[0])
+    terms = Terms.of(plans[0])
+    if terms.rule == CHOSEN_TASKS_RULE and len(plans) > 1 and any({trial['arm'] for trial in plan['planned']} != set(ARMS) for plan in plans):
+        raise SystemExit('one of these campaigns ran a single arm. Runs that chose the tasks count for nothing else, so both '
+                         'arms have to run together')
+    return planned, trials, terms
