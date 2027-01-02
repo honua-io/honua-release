@@ -22,7 +22,7 @@ from .probe_layer import (
     submit_import,
 )
 from .procedures import TaskKill, check
-from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, JOBS_PATH, NOT_FOUND, ServiceError
+from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, JOBS_PATH, NOT_FOUND, ServiceApi, ServiceError
 from .waiting import StepTimeout
 
 # Seen on the smallest install, for each of two imports on one task: 133,000 rows in the 16 s since it was queued.
@@ -92,6 +92,16 @@ class ImportJob(BackgroundJob):
     @property
     def rows_done(self) -> int:
         return self.state.get("featuresProcessed") or 0
+
+
+def diagnostics_of(api: ServiceApi, job: ImportJob) -> dict[str, Any]:
+    """What an operator who asks about the job can read; a job no runner kept has no diagnostics."""
+    try:
+        return api.request("GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})
+    except ServiceError as error:
+        if error.status != NOT_FOUND:
+            raise
+        return {"events": {"items": []}}
 
 
 @dataclass
@@ -183,20 +193,8 @@ class WorkerKilledMidJob(TaskKill):
         end = {"job": job.job_id, "status": job.status, "errorCode": job.state.get("errorCode") or "",
                "message": job.state.get("errorMessage") or "", "worker": job.state.get("instanceId") or ""}
         return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
-                        "worker": worker_of(event)} for event in self._events_of(job))]
-
-    def _events_of(self, job: ImportJob) -> list[dict[str, Any]]:
-        return self.diagnostics_of(job)["events"]["items"]
-
-    def diagnostics_of(self, job: ImportJob) -> dict[str, Any]:
-        """What an operator who asks about the job can read; a job no runner kept has no diagnostics."""
-        try:
-            return self.harness.api.request(
-                "GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})
-        except ServiceError as error:
-            if error.status != NOT_FOUND:
-                raise
-            return {"events": {"items": []}}
+                        "worker": worker_of(event)}
+                       for event in diagnostics_of(self.harness.api, job)["events"]["items"])]
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:

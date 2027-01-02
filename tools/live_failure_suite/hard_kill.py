@@ -15,7 +15,8 @@ from .procedures import check
 from .recovery_clock import STOP_SEEN_BY_ECS, TaskStop, readable_time
 from .waiting import StepTimeout
 from .worker_job import (
-    EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, ImportJob, WorkerKilledMidJob, worker_of)
+    EXPERIMENT_START_SECONDS, MEASURED_ROWS_PER_SECOND, ROWS_MARGIN, ImportJob, WorkerKilledMidJob, diagnostics_of,
+    worker_of)
 
 # The kill ends the server at once, so an import only has to outlast the start of the experiment.
 KILL_JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * EXPERIMENT_START_SECONDS * ROWS_MARGIN, -4))
@@ -116,7 +117,8 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
     def note_state_before_fault(self) -> None:
         """A worker's name does not tell its task, so the names are read while each import still runs on its first one."""
         super().note_state_before_fault()
-        self.workers = {job.job_id: (self.diagnostics_of(job).get("worker") or {}).get("claimedBy", "") for job in self.jobs}
+        self.workers = {job.job_id: (diagnostics_of(self.harness.api, job).get("worker") or {}).get("claimedBy", "")
+                        for job in self.jobs}
 
     def restored(self) -> bool:
         """A job that another task has only taken over is not recovered yet: the time limit is that of the job."""
@@ -149,7 +151,7 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
     def _loss_event(self, job: ImportJob) -> dict[str, Any] | None:
         """The event of this kill, and not of another worker or an earlier loss."""
         killed_at, killed = readable_time(self.stopped.get("stoppingAt")), self.workers.get(job.job_id)
-        for event in self._events_of(job):
+        for event in diagnostics_of(self.harness.api, job)["events"]["items"]:
             lost_at = readable_time(event.get("timestamp"))
             if (event.get("phase") == WORKER_LOST_PHASE and killed and worker_of(event) == killed
                     and killed_at and lost_at and lost_at >= killed_at):
