@@ -13,8 +13,8 @@ experimental, internal, deferred or roadmap. Each GA capability fails the gate w
                or a client-interop crosswalk), a client-interop result no older than
                `interopMaxAgeDays` at the time of the check;
   cite         a 100% pass rate on every CITE suite the matrix joins;
-  evaluation   for an AI capability, a declared evaluation in certification/ga-capabilities.v1.json
-               that resolves to a release-promise row or an evaluation file in this repository.
+  evaluation   for an AI capability, a passing candidate evaluation receipt for every declared
+               evaluation reference in certification/ga-capabilities.v1.json.
 
 Every skill the candidate ships (`skills/*/SKILL.md`) also fails the gate without a fresh, passing
 with/without evaluation of that exact skill content; see tools/skill_evals.py.
@@ -34,6 +34,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+import evaluation_receipts
 import skill_evals
 import nightly_capabilities
 import source_facts  # imports rc_gate_window, which puts certification/ on sys.path
@@ -66,9 +67,17 @@ class Verdict(NamedTuple):
 
 
 class CandidateFiles(NamedTuple):
-    """The two JSON files the gate reads at the candidate SHA; skills are read from the checkout."""
+    """Candidate matrix, feature catalog, and evaluation receipt outcomes keyed by reference."""
     matrix: dict
     catalog: dict
+    evaluation_outcomes: dict[str, dict] | None = None
+
+
+class EvaluationEvidence(NamedTuple):
+    """Known promise rows, candidate evaluation outcomes, and the evaluation clock."""
+    rows: set[str]
+    outcomes: dict[str, dict]
+    now: dt.datetime
 
 
 def _positive_int(ledger: dict, key: str) -> int:
@@ -235,6 +244,7 @@ def source_observed_at(verdict, now: dt.datetime) -> str:
     """Oldest evidence the verdict relies on; admission re-checks its 7-day window."""
     dates = [result['interopObservedAt'] for result in verdict.capabilities if result['interopObservedAt']]
     dates += [result['citeObservedAt'] for result in verdict.capabilities if result.get('citeObservedAt')]
+    dates += [result['evaluationObservedAt'] for result in verdict.capabilities if result.get('evaluationObservedAt')]
     dates += [row['observedAt'] for row in verdict.skills if row['observedAt']]
     return min(dates, key=instant) if dates else stamp(now)
 
@@ -266,31 +276,48 @@ def evaluation_resolves(ref: str, rows: set[str]) -> bool:
     return False
 
 
-def evaluation_gap(entry: dict, ledger: dict, rows: set[str]) -> str | None:
+def evaluation_gap(entry: dict, ledger: dict, evidence: EvaluationEvidence) -> str | None:
     if entry.get('category') not in ledger['aiCategories']:
         return None
     refs = ledger['evaluations'].get(entry['key'], [])
     if not refs:
         return 'AI capability declares no evaluation'
-    broken = [ref for ref in refs if not evaluation_resolves(ref, rows)]
-    return f"evaluation does not resolve: {', '.join(broken)}" if broken else None
+    broken = [ref for ref in refs if not evaluation_resolves(ref, evidence.rows)]
+    if broken:
+        return f"evaluation does not resolve: {', '.join(broken)}"
+    unproven = [f'{ref} ({evaluation_receipts.outcome_status(evidence.outcomes.get(ref), evidence.now)})'
+                for ref in refs
+                if not evaluation_receipts.outcome_passed(evidence.outcomes.get(ref), evidence.now)]
+    return f"evaluation has no passing candidate receipt: {', '.join(unproven)}" if unproven else None
+
+
+def evaluation_observed_at(entry: dict, ledger: dict, evidence: EvaluationEvidence) -> str | None:
+    if entry.get('category') not in ledger['aiCategories']:
+        return None
+    refs = ledger['evaluations'].get(entry['key'], [])
+    if not refs or not all(evaluation_resolves(ref, evidence.rows)
+                           and evaluation_receipts.outcome_passed(evidence.outcomes.get(ref), evidence.now)
+                           for ref in refs):
+        return None
+    return min((evidence.outcomes[ref]['observedAt'] for ref in refs), key=instant)
 
 
 def evaluate_capability(entry: dict, context: tuple) -> dict:
-    tests, ledger, rows, now, nightly = context
+    tests, ledger, evidence, now, nightly = context
     found = security_tests(entry, tests, ledger)
     gaps = {
         'proving': proving_gap(entry, ledger),
         'security': None if found else 'no security test among the proving tests',
         'interop': interop_gap(entry, ledger, now),
         'cite': cite_gap(entry),
-        'evaluation': evaluation_gap(entry, ledger, rows),
+        'evaluation': evaluation_gap(entry, ledger, evidence),
     }
     return {
         'key': entry.get('key'), 'displayName': entry.get('displayName'),
         'category': entry.get('category'), 'provingTests': entry.get('provingTestCount') or 0,
         'securityTests': len(found), 'protocolFacing': protocol_facing(entry, ledger),
         'interopObservedAt': interop_observed_at(entry, ledger),
+        'evaluationObservedAt': evaluation_observed_at(entry, ledger, evidence),
         **({'nightlyObservations': nightly_capabilities.observations(entry),
             'citeObservedAt': nightly_capabilities.cite_observed_at(entry)} if nightly else {}),
         'gaps': {criterion: detail for criterion, detail in gaps.items() if detail},
@@ -299,7 +326,8 @@ def evaluate_capability(entry: dict, context: tuple) -> dict:
 
 def evaluate(files: CandidateFiles, ledger: dict, now: dt.datetime) -> list[dict]:
     matrix = nightly_capabilities.assess(files.matrix, now)
-    context = (tests_by_capability(files.catalog), ledger, promise_rows(), now, 'nightlyEvidence' in matrix)
+    evidence = EvaluationEvidence(promise_rows(), files.evaluation_outcomes or {}, now)
+    context = (tests_by_capability(files.catalog), ledger, evidence, now, 'nightlyEvidence' in matrix)
     corpus = ga_corpus(matrix, ledger)
     return [evaluate_capability(entry, context) for entry in sorted(corpus, key=lambda e: e['key'])]
 
@@ -377,18 +405,43 @@ def head_sha(checkout: Path) -> str:
         return 'unknown'
 
 
-def diagnose(checkout: Path, now: dt.datetime) -> tuple[Verdict, None]:
-    files = CandidateFiles(read_json(checkout, MATRIX), read_json(checkout, CATALOG))
+def _receipts_dir(configured: Path | None) -> Path | None:
+    if configured is not None:
+        return configured
+    raw = os.environ.get('EVALUATION_RECEIPTS_DIR', '').strip()
+    return Path(raw) if raw else None
+
+
+def _verdict(checkout: Path, candidate, context: tuple) -> Verdict:
+    now, receipts_dir = context
     ledger = load_ledger()
+    source = evaluation_receipts.ReceiptSource(ROOT, receipts_dir, os.environ.get('GH_TOKEN', ''))
+    try:
+        outcomes = evaluation_receipts.collect_outcomes(ledger, candidate, (now, source, CONTRACT))
+    except ValueError as error:
+        raise Unavailable(str(error)) from error
+    files = CandidateFiles(read_json(checkout, MATRIX), read_json(checkout, CATALOG), outcomes)
     skills = skill_evals.evaluate_skills(
         checkout, skill_evals.SkillContext(ledger['skillEvaluations'], ROOT, now))
-    return Verdict(evaluate(files, ledger, now), skills), None
+    return Verdict(evaluate(files, ledger, now), skills)
 
 
-def certify(checkout: Path, now: dt.datetime) -> tuple[Verdict, dict]:
+def _diagnostic_candidate(checkout: Path):
+    try:
+        candidate = source_facts.candidate_from_environment()
+    except source_facts.FactsUnavailable:
+        return None
+    return candidate if head_sha(checkout) == candidate.server_sha else None
+
+
+def diagnose(checkout: Path, now: dt.datetime, receipts_dir: Path | None = None) -> tuple[Verdict, None]:
+    return _verdict(checkout, _diagnostic_candidate(checkout), (now, receipts_dir)), None
+
+
+def certify(checkout: Path, now: dt.datetime, receipts_dir: Path | None = None) -> tuple[Verdict, dict]:
     candidate = source_facts.candidate_from_environment()
     source_facts.require_candidate_checkout(checkout, candidate)
-    verdict, _ = diagnose(checkout, now)
+    verdict = _verdict(checkout, candidate, (now, receipts_dir))
     return verdict, receipt(candidate, verdict, now)
 
 
@@ -410,12 +463,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--diagnostic', action='store_true',
                         help='report only; never writes a promise receipt')
+    parser.add_argument('--receipts-dir', type=Path, default=None,
+                        help='directory of candidate evaluation receipts')
     args = parser.parse_args(argv)
     RECEIPT.unlink(missing_ok=True)
     checkout = Path(os.environ.get('SERVER_CHECKOUT', 'server'))
     now = dt.datetime.now(dt.timezone.utc)
     try:
-        verdict, document = (diagnose if args.diagnostic else certify)(checkout, now)
+        verdict, document = (diagnose if args.diagnostic else certify)(
+            checkout, now, _receipts_dir(args.receipts_dir))
     except (Unavailable, source_facts.FactsUnavailable, OSError, ValueError, KeyError,
             subprocess.CalledProcessError) as error:
         print(f'GA capability gate unavailable: {error}', file=sys.stderr)

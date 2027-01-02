@@ -14,6 +14,7 @@ from .case_rules import (
 )
 from .cause_catalogue import CAUSE_EVIDENCE
 from .injectors import KILL_ACTION
+from .s3_policy import S3_DENY_STATEMENT_SID
 from .models import (
     DEFAULT_DEPLOYMENT_STRATEGY,
     CaseKind,
@@ -192,6 +193,32 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
         ),
     ),
     CaseSpec(
+        case_id="s3_access_denied",
+        title="S3 object-storage denial is detected, returns retryable errors, recovers and leaves no orphans",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.S3_BUCKET_POLICY,
+            action_id="s3:PutBucketPolicy",
+            target_scope=TAG_SCOPE,
+            parameters={"faultMode": "access_denied", "denySid": S3_DENY_STATEMENT_SID},
+            description=(
+                "Deny the install task role access to its stack-owned object storage bucket via a scoped bucket "
+                "policy, verify retryable 503 mapping and ops-inbox detection, restore the policy, and verify "
+                "staged-upload retry recovery and zero leaked orphans."),
+        ),
+        pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["s3_access_denied"],
+            max_recovery_seconds=300.0,
+            limit_is_provisional=True,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="object-storage-unreachable",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
+            extra_assertions=("storage_error_retryable", "retry_upload_succeeded", "no_storage_orphans"),
+        ),
+    ),
+    CaseSpec(
         case_id="bake_time_synthetic_probe",
         title="A release that serves errors is detected and undone in its bake window",
         kind=CaseKind.BAKE_PROBE,
@@ -349,9 +376,10 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
 
 CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 
+STORAGE_CASES = ("s3_access_denied",)
 HARD_KILL_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.required_stack_variant is StackVariant.HARD_KILL)
 FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST
-                      if spec.kind is CaseKind.FAILURE and spec.case_id not in HARD_KILL_CASES)
+                      if spec.kind is CaseKind.FAILURE and spec.case_id not in (*HARD_KILL_CASES, *STORAGE_CASES))
 BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
 LOAD_CASES = ("mixed_load_rolling_update",)
 UPGRADE_CASES = tuple(
@@ -369,6 +397,7 @@ CORE_CASES = (
 
 CASE_SETS: dict[str, tuple[str, ...]] = {
     "failure": FAILURE_CASES,
+    "storage": STORAGE_CASES,
     "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
     "load": LOAD_CASES,

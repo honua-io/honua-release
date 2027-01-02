@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import re
 from typing import Any, Callable
 
 from .aws_calls import all_pages
 from .fault_agent import VARIANT_TAG
+from .guards import STACK_ID_RE, InjectionGuardError, validate_stack_name
 from .installer_update import UpdateRequest
+from .s3_policy import (
+    DEFAULT_STORAGE_KEY_PREFIX,
+    S3_DENIED_ACTIONS,
+    S3_DENY_STATEMENT_SID,
+    StorageTarget,
+    build_s3_deny_policy,
+    resolve_storage_target,
+    strip_s3_deny_policy,
+    validate_s3_deny_policy,
+)
 from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
     DB_PASSWORD_GENERATION_RE,
     EPHEMERAL_STACK_ROLE_TAG_VALUE,
-    GATE_STACK_NAME_RE,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
     IMAGE_URI_RE,
@@ -31,16 +40,11 @@ from .models import (
 )
 
 
-STACK_ID_RE = re.compile(r"^arn:(aws[a-z-]*):cloudformation:([a-z0-9-]+):([0-9]{12}):stack/([^/]+)/[^/]+$")
 MISSING_WEBHOOK_SECRET = "honua-gate-missing-webhook-AbC123"
 
 
 KILL_ACTION = "aws:ecs:task-kill-process"
 ONE_TASK_ACTIONS = frozenset({"aws:ecs:stop-task", KILL_ACTION})
-
-
-class InjectionGuardError(ValueError):
-    """Raised when a stack or experiment target violates safety scoping."""
 
 
 @dataclass(frozen=True)
@@ -110,13 +114,6 @@ def validate_case_images(spec: CaseSpec, good_image_uri: str, bad_image_uri: str
         _require_image_uri(good_image_uri, "good_image_uri")
     if change_kind == "bad_image":
         _require_image_uri(bad_image_uri, "bad_image_uri")
-
-
-def validate_stack_name(stack_name: str) -> None:
-    if not GATE_STACK_NAME_RE.fullmatch(stack_name):
-        raise InjectionGuardError(
-            f"Refusing non-gate stack '{stack_name}'; must match {GATE_STACK_NAME_RE.pattern}"
-        )
 
 
 def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str | None] | None = None) -> None:

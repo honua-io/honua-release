@@ -20,7 +20,7 @@
       "state": "planned",
       "evidence": "case-results",
       "liveAws": false, "boundTo": "serverDigest",
-      "missing": "the EDR, CoverageJSON, GeoTIFF and cloud-native format suites record the image they tested, each in its own shape, but nothing runs them for a locked candidate and no result names the lock; the OGC API building block and OGC API Maps suites run only from honua-server's release-bundle.yml"
+      "missing": "other-conformance-suites.yml runs all six suites and normalizes them into candidate-bound case-results.json, but honua-server's /api/v1/cloud-rasters/{id}/tiles/{tms}/{z}/{x}/{y}.tif returns HTTP 400 (ParsePublicFormat accepts only png, jpg, webp) while scripts/conformance/geotiff/config.json marks cloud-raster.get-tile.tiff applicable; wire into release-gates.yml and mark built once honua-server resolves that gap and a live dispatch passes"
     },
     "pinned-console-journey": {
       "state": "planned",
@@ -112,6 +112,9 @@
          "suite": {"maxRecoverySeconds": 480.0, "provisional": false, "availability": null, "notice": "ecs-deployment-failed", "tolerated": ["cloudwatch-alarm", "ecs-task-stopped", "image-pull-failed", "ecs-task-crash-loop"], "expectation": "pass", "dataProbe": true, "noOperatorAction": true, "assertions": ["rollback_completed", "prior_version_restored"], "expectedFailures": [], "requiredFailures": []}},
         {"id": "expired_credential", "producer": "live-failure-suite",
          "suite": {"maxRecoverySeconds": 600.0, "provisional": true, "availability": null, "notice": null, "tolerated": [], "expectation": "pass", "dataProbe": true, "noOperatorAction": true, "assertions": ["rotation_interruption_bounded", "stored_password_replaced", "revoked_key_rejected"], "expectedFailures": [], "requiredFailures": []}},
+        {"id": "s3_access_denied", "producer": "live-failure-suite",
+          "missing": "the fault role cannot change a bucket policy yet (honua-iac#703)",
+          "suite": {"maxRecoverySeconds": 300.0, "provisional": true, "availability": null, "notice": "object-storage-unreachable", "tolerated": ["cloudwatch-alarm"], "expectation": "pass", "dataProbe": true, "noOperatorAction": true, "assertions": ["storage_error_retryable", "retry_upload_succeeded", "no_storage_orphans"], "expectedFailures": [], "requiredFailures": []}},
         {"id": "storage_outage", "producer": "live-failure-suite",
          "missing": "no case cuts object storage",
          "fault": {"install": {"Availability": "Standard"}, "losses": {"object storage is cut off": {"source": "a storage request from an application subnet", "effect": {"answer": ["none"]}}}, "unconfirmed": ["answer", "failureShare"], "baselineSeconds": 300, "minFaultSeconds": 600, "recovery": {"of": "file requests", "from": "end", "failureShare": 1.0, "maxSeconds": 120}, "notice": "object storage unavailable",

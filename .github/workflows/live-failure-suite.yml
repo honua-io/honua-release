@@ -28,6 +28,7 @@ on:
         options:
           - core
           - failure
+          - storage
           - bake_probe
           - upgrade
           - load

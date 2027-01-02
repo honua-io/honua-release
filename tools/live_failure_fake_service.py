@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
+from tools.live_failure_fake_uploads import FakeUploadSessions
 from tools.live_failure_fakes import ORIGIN, World
 
 OPERATOR_KEY = "operator-key"
@@ -137,6 +138,7 @@ class FakeService:
         self.lost_attempt_changes: dict[str, Any] = {}
         self.events_after_a_loss = 0
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
+        self.uploads = FakeUploadSessions(world, Answer, guid)
         self._lock = threading.Lock()
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
@@ -171,7 +173,15 @@ class FakeService:
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
             ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1], options)),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
+            ("POST", r"/api/v1/admin/upload-sessions", lambda _: self.uploads.create(options)),
+            ("PUT", r"/api/v1/admin/upload-sessions/([^/]+)/parts/(\d+)",
+             lambda found: self.uploads.upload_part(found[1], int(found[2]), options)),
+            ("POST", r"/api/v1/admin/upload-sessions/([^/]+)/complete",
+             lambda found: self.uploads.complete(found[1])),
+            ("DELETE", r"/api/v1/admin/upload-sessions/([^/]+)",
+             lambda found: self.uploads.abort(found[1])),
         )
+        self.uploads.sweep_cleanup()
         if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
             return self._fail_job_read()
         for verb, pattern, answer in routes:

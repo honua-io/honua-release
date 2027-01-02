@@ -36,7 +36,7 @@ def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
         assert summary.executed_count == summary.planned_count == len(expected)
         assert summary.counts["pass"] == len(expected)
         assert summary.counts["expected_fail"] == 0
-    assert len(ha_cases) + len(standard_only) + len(hard_kill_only) == len(CASES) == 13
+    assert len(ha_cases) + len(standard_only) + len(hard_kill_only) == len(CASES) == 14
 
 
 @pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover", *CASE_SETS["hard-kill"]}))

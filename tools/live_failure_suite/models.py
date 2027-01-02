@@ -77,6 +77,7 @@ class InjectionKind(str, Enum):
     BAKE_TIME_PROBE = "bake_time_probe"
     DIRECT_CALL = "direct_call"
     HELD_ALARM = "held_alarm"
+    S3_BUCKET_POLICY = "s3_bucket_policy"
 
 
 class OutcomeStatus(str, Enum):

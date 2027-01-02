@@ -10,6 +10,7 @@ import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
+from live_failure_fake_storage import FakeStorageCalls
 from tools.live_failure_suite.fault_agent import VARIANT_TAG
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
@@ -26,6 +27,9 @@ CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
 SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
 DATABASE = f"{STACK_NAME}-db"
 DATABASE_ARN = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+STORAGE_BUCKET = f"{STACK_NAME}-storage"
+TASK_ROLE_NAME = f"{STACK_NAME}-task-role"
+TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{TASK_ROLE_NAME}"
 LOG_GROUP = f"/honua/{STACK_NAME}"
 STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
@@ -39,6 +43,8 @@ INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
     "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredenti-a1B2c3D4e5F6-g7H8i9",
+    "FilesBucket": STORAGE_BUCKET,
+    "TaskRole": TASK_ROLE_NAME,
     "ApplicationLogs": LOG_GROUP, **ALARMS,
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
@@ -197,6 +203,11 @@ class World:
     failover_event_lag_seconds: float = 0.0
     alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
+    storage_bucket: str = STORAGE_BUCKET
+    bucket_policy: dict[str, Any] | None = None
+    s3_objects: dict[str, bytes] = field(default_factory=dict)
+    s3_multipart_uploads: dict[str, str] = field(default_factory=dict)
+    detect_s3_outage: bool = True
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
     reachable: bool = True
@@ -277,6 +288,35 @@ class World:
     @property
     def task_definition(self) -> str:
         return f"arn:aws:ecs:us-east-1:{ACCOUNT}:task-definition/server:{self.release}"
+
+    @property
+    def s3_denied(self) -> bool:
+        if not isinstance(self.bucket_policy, dict):
+            return False
+        for stmt in self.bucket_policy.get("Statement") or []:
+            if isinstance(stmt, dict) and stmt.get("Effect") == "Deny" and stmt.get("Principal") == {"AWS": TASK_ROLE_ARN}:
+                return True
+        return False
+
+    def set_bucket_policy(self, policy: dict[str, Any] | None) -> None:
+        self.bucket_policy = policy
+        if self.s3_denied and self.detect_s3_outage:
+            self.time.after(60, self._report_s3_unreachable)
+        elif not self.s3_denied:
+            self.time.after(60, self._clear_s3_unreachable)
+
+    def _report_s3_unreachable(self) -> None:
+        if self.s3_denied and self.detect_s3_outage:
+            self.find(
+                "object-storage-unreachable",
+                severity="critical",
+                title="Honua cannot reach its object storage",
+                subject={"workloadId": "output-object-store"},
+            )
+
+    def _clear_s3_unreachable(self) -> None:
+        if not self.s3_denied:
+            self.findings = [item for item in self.findings if item["rule"] != "object-storage-unreachable"]
 
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
@@ -489,7 +529,7 @@ class FakeUpdates:
         world.time.after(60, restored)
 
 
-class FakeAws:
+class FakeAws(FakeStorageCalls):
     """Answers the AWS CLI calls of the suite and refuses any other."""
 
     def __init__(self, world: World) -> None:
@@ -598,6 +638,9 @@ class FakeAws:
         prefix = self.world.task_definition.rsplit(":", 1)[0]
         return {"serviceRevisions": [
             {"serviceRevisionArn": arn, "taskDefinition": f"{prefix}:{arn.rsplit('-', 1)[1]}"} for arn in args[1:]]}
+
+    def ecs_describe_task_definition(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        raise AssertionError("ecs describe-task-definition is explicitly denied for HonuaGateRunsItself")
 
     def elbv2_describe_target_health(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"TargetHealthDescriptions": [
