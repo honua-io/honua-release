@@ -55,7 +55,7 @@ def test_an_unreadable_error_reaches_the_agent_as_it_is_and_is_recorded(tmp_path
         with pytest.raises(HTTPError) as refused:
             urlopen(_raw_rpc(door.urls['ops'], 'tools/call', params={'name': 'look'}))
         assert (refused.value.code, refused.value.headers['Content-Type'], refused.value.read()) == (502, content_type, body)
-        [call] = door.calls
+    [call] = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text(encoding='utf-8').splitlines()]
     assert call['responses'][0]['error'] == {'code': -32000, 'message': 'unreadable upstream response (HTTP 502)'}
 
 
@@ -98,3 +98,12 @@ def test_non_dict_json_error_on_resources_list_is_forwarded(tmp_path):
             urlopen(_raw_rpc(door.urls['ops'], 'resources/list'))
         assert exc_info.value.code == 502
         assert exc_info.value.read() == b'"gateway error"'
+
+
+@pytest.mark.parametrize('result', ['text', {'tools': 'text'}, {'tools': ['text', {}, {'name': 3}]}])
+def test_a_malformed_tool_list_allows_nothing_and_keeps_the_connection(tmp_path, result):
+    body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': result}).encode()
+    with _serve_responses(tmp_path, [(200, 'application/json', body)]) as door:
+        with urlopen(_raw_rpc(door.urls['ops'], 'tools/list')) as reply:
+            assert reply.read() == body
+        assert door.allowed == set()

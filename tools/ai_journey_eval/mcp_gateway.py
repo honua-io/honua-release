@@ -218,10 +218,12 @@ class McpGateway:
     def _keep(self, name: str, request: dict, responses: list[dict], received_at: str) -> None:
         with self._lock:
             if request.get('method') == 'tools/list':
-                listings = [response['result']['tools'] for response in responses if 'tools' in (response.get('result') or {})]
+                results = [response.get('result') for response in responses]
+                listings = [result['tools'] for result in results if isinstance(result, dict) and isinstance(result.get('tools'), list)]
                 if listings:
                     self.listed.add(name)
-                self.allowed |= {tool['name'] for tools in listings for tool in tools}
+                self.allowed |= {tool['name'] for tools in listings for tool in tools
+                                 if isinstance(tool, dict) and isinstance(tool.get('name'), str)}
             if request.get('method') not in ('tools/call', 'resources/read'):
                 return
             call = {'at': received_at, 'view': name, 'method': request['method'],

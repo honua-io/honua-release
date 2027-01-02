@@ -36,6 +36,9 @@ def _server_images(lock: dict) -> set[str]:
 
 
 def _detail(result: dict) -> str:
+    if result['verdict'] == PASS:
+        blocked = result['tasksBlockedByAServerFault']
+        return f'not run because of a filed server fault: {", ".join(sorted(blocked))}' if blocked else ''
     if result['verdict'] == SEALED:
         return 'held-out tasks are still sealed'
     return '; '.join(result.get('problems') or [
@@ -48,13 +51,18 @@ class CandidateBinding:
     skill_sha256: str | None
     evidence_url: str | None
 
-    def problems(self, plans: list[dict]) -> list[str]:
-        """Why campaigns that ran these plans say nothing about this candidate."""
-        return [*self._candidate_problems(plans[0]), *self._skill_problems(plans), *self._evidence_problems(),
+    def problems(self, plans: list[dict], seals: dict[str, str | None]) -> list[str]:
+        """Why campaigns that ran these plans, with these digests of their trials, say nothing about this candidate."""
+        return [*(f'{campaign} has no digest list, so its trials never finished or were changed' for campaign, seal in seals.items()
+                  if seal is None),
+                *('a campaign does not say when it started' for plan in plans if not plan.get('startedAt')),
+                *self._candidate_problems(plans[0]), *self._skill_problems(plans), *self._evidence_problems(),
                 *('a campaign was scored again after its trials' for plan in plans if plan.get('rescoredFrom'))]
 
-    def write_case_results(self, directory: Path, plan: dict, result: dict) -> None:
-        case = {'id': _case_of(plan), 'status': 'passed' if result['verdict'] == PASS else 'failed',
+    def write_case_results(self, directory: Path, plans: list[dict], result: dict) -> None:
+        """The evidence is as old as the first of its campaigns, however late this report is made."""
+        started = [plan.get('startedAt') for plan in plans]
+        case = {'id': _case_of(plans[-1]), 'observedAt': min(started) if all(started) else None, 'status': 'passed' if result['verdict'] == PASS else 'failed',
                 'detail': _detail(result), 'evidence': self.evidence_url or None}
         document = {'schema': CASE_RESULTS_SCHEMA, 'producer': PRODUCER, 'candidateLockSha256': sha256(self.lock),
                     'cases': [case]}

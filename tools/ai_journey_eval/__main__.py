@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Iterable
 import hashlib
 from itertools import product
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -148,7 +149,8 @@ def run(arguments: argparse.Namespace) -> int:
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
     campaign = Campaign(part, task_set, skill, hidden, arguments.output)
-    header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
+    header = {'schema': CAMPAIGN_SCHEMA, 'startedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'taskSetSha256': _file_digest(tasks), **part.identity(),
               'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
               'passRule': _rule(arguments, task_set).declared(),
@@ -284,13 +286,13 @@ def _sealed_report_of(directory: Path) -> int:
 
 
 def report(arguments: argparse.Namespace) -> int:
-    directories, binding = arguments.directories, _candidate_binding(arguments)
-    last = directories[-1]
+    directories, last = arguments.directories, arguments.directories[-1]
     (last / CASE_RESULTS_FILE).unlink(missing_ok=True)
+    binding = _candidate_binding(arguments)
     seals = {str(directory): require_unchanged(directory) for directory in directories}
     planned, trials, terms = load_campaigns(directories)
     plans = [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
-    if problems := binding.problems(plans) if binding else []:
+    if problems := binding.problems(plans, seals) if binding else []:
         result = {'verdict': INVALID, 'problems': problems, 'models': {}}
     elif not terms.held_out or execution_problems(planned, trials):
         result = judge(planned, trials, terms)
@@ -316,7 +318,7 @@ def report(arguments: argparse.Namespace) -> int:
     if seals[str(last)]:
         seal_campaign(last)
     if binding:
-        binding.write_case_results(last, header, result)
+        binding.write_case_results(last, plans, result)
     print(text, end='')
     return 0 if result['verdict'] == PASS else 1
 

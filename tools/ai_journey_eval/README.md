@@ -53,7 +53,8 @@ To bind a report to a release candidate, pass `--lock candidate-lock.json`, `--s
 `--evidence-url https://github.com/honua-io/<repo>/actions/runs/<id>` to `report`. It then writes `case-results.json`
 (`honua.gate-case-results/v1`) and fails closed if any model, task set, template, server image, skill digest or run URL
 is missing or does not match the candidate lock and approved plan, or if a campaign was scored again
-after its trials. Any earlier `case-results.json` in the output directory is removed before judging starts.
+after its trials, has no `trial-digests.json` or does not say when it started. The evidence is dated by the start of the
+oldest campaign, not by the report. Any earlier `case-results.json` in the output directory is removed before judging starts.
 Matching `--server-image` against the lock's manifest digests requires Docker's containerd image store, where
 `docker image inspect --format '{{.Id}}'` returns the manifest digest rather than the classic store's config digest.
 
