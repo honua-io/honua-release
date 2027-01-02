@@ -678,8 +678,6 @@ def _executor(state, target, observation):
     credentials = local_fixture.credentials(target, workdir, state["baseUrl"],
         **({"tenant_signing_key": os.environ["HONUA_CANARY_TENANT_SIGNING_KEY"]}
            if state.get("external") and os.environ.get("HONUA_CANARY_TENANT_SIGNING_KEY") else {}))
-    credentials.setdefault("proposer", probes.resolve_env_default(
-        target["adminPassword"]["env"], target["adminPassword"]["default"]))
     transport = Transport(state["baseUrl"], bindir / "honua-mcp-proxy", bindir / "honua", workdir, credentials)
     return executor.JourneyExecutor(state, target, observation, transport,
                                     manifest=_load_yaml(ROOT / "platform-manifest.yaml"))

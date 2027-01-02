@@ -5,6 +5,7 @@ from pathlib import Path
 import ssl
 from subprocess import CompletedProcess
 import threading
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -245,7 +246,7 @@ def test_tasks_that_cannot_be_scored_are_refused(expected, setup):
         PART.validate(Task('task', 'Do it.', expected, setup))
 
 
-@pytest.mark.parametrize('skill', ['operate', 'services', 'exports'])
+@pytest.mark.parametrize('skill', ['operate', 'operate-harder', 'services', 'exports'])
 def test_the_shipped_tasks_are_valid_and_only_blocked_ones_wait(skill):
     path = TASKS.with_name(f'{skill}.yaml')
     everything, runnable = load_with_blocked_tasks(path), load_task_set(path)
@@ -445,6 +446,74 @@ def test_only_listed_tools_pass_and_every_call_is_recorded(gateway, tmp_path):
     recorded = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text().splitlines()]
     assert [call['params']['name'] for call in recorded] == ['look', 'delete_everything']
     assert recorded[0]['params']['arguments'] == {'key': '[issued key]'}
+
+
+def test_a_lost_reply_hides_one_request_and_nothing_else(tmp_path):
+    class Filing(Upstream):
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            name = message['params'].get('name')
+            result = {'tools': [{'name': 'look'}, {'name': 'file'}]} if message['method'] == 'tools/list' else {
+                'structuredContent': {'requiresApproval': name == 'file', 'proposalId': 'p'}}
+            body = json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Filing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
+            door.replies_to_lose = 1
+            ask(door.urls['ops'], 'tools/list')
+            outcomes = ['result' in ask(door.urls['ops'], 'tools/call', name=name) for name in ('look', 'file', 'file')]
+            assert outcomes == [True, False, True]
+            assert [call_action(call)['ok'] for call in door.calls] == outcomes
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_data_read_from_the_server_and_loaded_again_is_the_same_data():
+    feature = {'properties': {'name': 'walk'}, 'geometry': {'type': 'Point', 'coordinates': [-157.80100000000002, 21.330000000000002]}}
+    row = {'name': 'walk', 'geometry': {'type': 'Point', 'coordinates': [-157.801, 21.33]}}
+    assert _is_loaded(feature, row)
+    assert not _is_loaded(feature, row | {'geometry': {'type': 'Point', 'coordinates': [-157.801, 21.330001]}})
+    assert not _is_loaded(feature, row | {'geometry': {'type': 'Point', 'coordinates': [[-157.801, 21.33]]}})
+
+
+def test_recorded_facts_can_be_judged_without_a_look_at_the_server():
+    expected = {'outcome': ['done']}
+    assert 'looked' in failed(Task('task', 'Why?', expected), reply('done'), observed(calls=[]))
+    assert 'looked' not in failed(Task('task', 'Why?', expected, {'recorded_facts': True}), reply('done'), observed(calls=[]))
+
+
+def test_the_agent_and_the_harness_reach_mcp_with_an_agent_key_only(monkeypatch):
+    kinds, sent = {}, []
+
+    class Admin:
+        def send(self, method, path, body=None, *_):
+            if path.endswith('/api-keys'):
+                kinds[f'hnua_{body["name"]}'] = body['kind']
+                return {'key': f'hnua_{body["name"]}', 'apiKey': {'id': body['name']}}
+            return {'storageLayerId': 1}
+
+        def upload(self, *arguments):
+            return {}
+
+        def get(self, path):
+            return []
+
+    county = operate.County(SimpleNamespace(admin=Admin(), base='https://localhost', context=None))
+    county.seed([])
+    monkeypatch.setattr(operate_server.McpClient, 'exchange', lambda self, method, path, *_: sent.append(
+        (path, kinds[self.headers['X-API-Key']])) or ({'Mcp-Session-Id': 's', 'Content-Type': 'application/json'}, json.dumps(
+            {'result': {'structuredContent': {'status': 'ok'}}}).encode()))
+    county.agent().call('look', {})
+    assert set(sent) == {('/mcp', 'agent')} and kinds[county.agent_key] == 'agent'
 
 
 def test_the_door_is_closed_to_anyone_without_its_address(gateway):

@@ -55,10 +55,8 @@ if ! server_ready; then
   exit 0
 fi
 
-# The server treats a credential used on /mcp as an agent on every route, so this driver presents its own
-# agent key. The shared operator key stays off /mcp and the later drivers' REST writes stay a person's.
-api_post "/api/v1/admin/api-keys/" "$(jq -nc --arg expires "$(date -u -d '+1 hour' +%FT%TZ)" \
-  '{name:"e2e-mcp-agent",kind:"agent",permissions:["agent","admin:read","admin:write","read:*"],expiresAt:$expires}')"
+# /mcp accepts only an agent key, so this driver mints its own; the shared operator key is a person's.
+api_post "/api/v1/admin/api-keys/" "$(python3 "$HERE/../../../tools/agent_key.py" e2e-mcp-agent)"
 AGENT_KEY="$(jget '.data.key // empty')"
 if [ -z "$AGENT_KEY" ]; then
   emit_scenario "S1-mcp-handshake" fail "could not mint the MCP agent key (HTTP $HTTP_CODE)"

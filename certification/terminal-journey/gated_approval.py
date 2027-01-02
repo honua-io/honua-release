@@ -168,7 +168,7 @@ class GatedApprovals:
     def proposal_operation_instance(self, proposal_id):
         """The operation instance a gated proposal will replay, from its MCP resume resource."""
         command = "read proposal resource"
-        read = self.transport.resource_read(PROPOSAL_URI + proposal_id, self.view(), self.principal(4))
+        read = self.transport.resource_read(PROPOSAL_URI + proposal_id, self.view(), self.tool_principal(4))
         result = unframed(command, unframe_resource_result, read)
         try:
             document = json.loads(result["contents"][0]["text"])

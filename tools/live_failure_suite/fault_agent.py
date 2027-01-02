@@ -24,7 +24,12 @@ SHARED_BOUNDARY = "HonuaGateWorkloadBoundary"
 HARD_KILL_BOUNDARY = "HonuaGateFaultWorkloadBoundary"
 VARIANT_TAG = {"honua:gate-variant": "hard-kill"}
 ACTIVATE = "ssm:CreateActivation"
-RECORD_FIELDS = ("image", "pulledFrom", "differencesFromCustomer", "serverSecrets")
+CLIENT_SECRET_PARAMETER = "OidcClientSecretArn"
+# Secrets Manager ends the ARN of a secret with a dash and six characters.
+HARD_KILL_CLIENT_SECRET = re.compile(
+    r"arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:honua-gate/idp/hard-kill-[A-Za-z0-9]{6}")
+OUTSIDE_SECRET = "the hard-kill sign-in client secret"
+RECORD_FIELDS = ("image", "pulledFrom", "differencesFromCustomer", "serverSecrets", "secretFromOutsideTheStack")
 TASK_DEFINITION = "AWS::ECS::TaskDefinition"
 ROLE = "AWS::IAM::Role"
 POLICY_TYPES = frozenset({ROLE, "AWS::IAM::ManagedPolicy", "AWS::IAM::Policy", "AWS::IAM::RolePolicy"})
@@ -146,16 +151,19 @@ def _names_activation(actions: Any) -> bool:
 
 
 def refuse_outside_secrets(parameters: dict[str, str]) -> None:
-    """The agent runs as root beside the server, so the server may hold no secret that is worth more than this install."""
-    given = sorted(name for name, value in parameters.items() if "Secret" in name and value)
+    """The agent runs as root beside the server, so the server may hold no secret that opens another install. The client
+    secret of this install's own sign-in client opens nothing until a user has signed in."""
+    given = sorted(name for name, value in parameters.items() if "Secret" in name and value
+                   and not (name == CLIENT_SECRET_PARAMETER and HARD_KILL_CLIENT_SECRET.fullmatch(value)))
     if given:
-        raise FaultAgentError(f"this install takes no secret from outside its stack, but got {', '.join(given)}")
+        raise FaultAgentError(
+            f"this install takes no secret from outside its stack except {OUTSIDE_SECRET}, but got {', '.join(given)}")
     if "batch" in parameters.get("OptionalFeatures", "").split(","):
         raise FaultAgentError("this install has no rights for Batch jobs, so it cannot take the feature batch")
 
 
 def server_secrets(template: dict[str, Any]) -> list[str]:
-    """The names of the secrets every install gives its server; the others need a secret from outside, which is refused."""
+    """The names of the secrets every install gives its server; an optional one comes with its parameter."""
     [server] = [item for item in template["Resources"]["ServerTask"]["Properties"]["ContainerDefinitions"]
                 if item["Name"] == SERVER_CONTAINER]
     return sorted(item["Name"] for item in server.get("Secrets", []) if "Name" in item)
@@ -166,7 +174,8 @@ def evidence(customer: dict[str, Any], changed: dict[str, Any]) -> dict[str, Any
     [agent] = [item for item in changed["Resources"]["ServerTask"]["Properties"]["ContainerDefinitions"]
                if item["Name"] == AGENT_CONTAINER]
     return {"image": agent["Image"], "pulledFrom": agent["Image"].split("/")[0],
-            "differencesFromCustomer": differences(customer, changed), "serverSecrets": server_secrets(changed)}
+            "differencesFromCustomer": differences(customer, changed), "serverSecrets": server_secrets(changed),
+            "secretFromOutsideTheStack": OUTSIDE_SECRET}
 
 
 def differences(customer: dict[str, Any], changed: dict[str, Any]) -> dict[str, list[str]]:

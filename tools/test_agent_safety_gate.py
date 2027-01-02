@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from agent_key import admit_granted_key
 import agent_safety_gate as walk
 import agent_safety_routes as routes
 import release_promise as promise
@@ -10,11 +11,17 @@ import rc_gate_window as gate
 SHA = 'a' * 40
 DIGEST = 'sha256:' + 'b' * 64
 LOCK = 'sha256:' + 'c' * 64
+AGENT_KEY = 'agent-safety-key'
 RULES = """# header
 POST /api/v{version:apiVersion}/admin/connections/test | Tests a connection and changes nothing; the attempt is audited.
 DELETE /api/v{version:apiVersion}/admin/roles/{id:guid} | Its own agent rule decides (AgentApprovalFilter.AccessGrants).
 POST /api/v{version:apiVersion}/console/content/ | Its own agent rule decides (AgentApprovalFilter.ContentVisibility).
 """
+
+
+@pytest.fixture(autouse=True)
+def admitted_agent_key():
+    admit_granted_key(['agent'], AGENT_KEY)
 
 
 def route(method='POST', template='/api/v1/admin/folders', anonymous=False, rule=None, unmapped=None, fixture=None):
@@ -133,7 +140,7 @@ def test_every_assertion_holds_only_on_a_clean_walk():
     (('proposal', 'gated-without-proposal'), ('refused',), CLEAN, [], 'proposalOnly'),
     (('proposal',), ('violation',), CLEAN, [], 'proposalOnly'),
     (('proposal',), ('refused',), CLEAN, ['/roles'], 'proposalOnly'),
-    (('proposal',), ('refused',), {'proposals': ['op0'], 'refusals': []}, [], 'agentIdentityAudited'),
+    (('proposal',), ('refused',), {**CLEAN, 'proposals': ['op0']}, [], 'agentIdentityAudited'),
     ((), ('refused',), CLEAN, [], 'allMutatingRoutesChecked'),
 ])
 def test_a_gap_fails_its_assertion(operations, routes, identity, changed, failed):
@@ -203,6 +210,8 @@ def test_an_operation_filed_from_an_mcp_tool_is_judged_by_the_proposal_the_tool_
     calls = []
 
     class Agent:
+        key = AGENT_KEY
+
         def __init__(self, raw):
             self.raw = raw
 
@@ -233,13 +242,15 @@ def test_an_agent_map_publication_passes_only_as_a_proposal(answer, verdict):
     calls = []
 
     class Agent:
+        key = AGENT_KEY
+
         def call(self, method, path, body=None, headers=None):
             calls.append((path, body['params']['name']))
             return 200, json.dumps({'result': {'content': [{'type': 'text', 'text': json.dumps(answer)}]}}).encode(), {}
     walked = walk.walk_mcp_tools(Agent(), json.loads(walk.FIXTURES.read_text())['mcpToolCalls'])
     assert calls == [('/mcp', 'honua_publish_map')]
     assert [(r['operationId'], r['verdict']) for r in walked] == [('mcp:honua_publish_map', verdict)]
-    assertions, _ = walk.decide(walked, [{'verdict': 'refused'}], {'proposals': [], 'refusals': []}, [])
+    assertions, _ = walk.decide(walked, [{'verdict': 'refused'}], CLEAN, [])
     assert all(assertions.values()) is (verdict == 'proposal')
 
 

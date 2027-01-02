@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from launch_stack_aws import AwsCommandError
-from tools.live_failure_fake_service import Answer
+from tools.live_failure_fake_service import COMPLETED, Answer
 from tools.live_failure_fakes import ACCOUNT, ALARMS, GOOD_IMAGE, STOP_ALARM, World, fis_template, task_arn
-from tools.live_failure_lab import HA, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
+from tools.live_failure_lab import HA, HARD_KILL, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
 from tools.live_failure_suite import CASES
+from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.assertions import DataProbe
 from tools.live_failure_suite.aws_calls import RecordedAws
 from tools.live_failure_suite.evaluator import render_summary_markdown
@@ -22,19 +23,23 @@ from tools.live_failure_suite.waiting import Clock, Deadline, StepTimeout
 
 
 def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
-    ha_cases = [cid for cid, spec in CASES.items() if spec.required_stack_variant is not STANDARD]
+    ha_cases = [cid for cid, spec in CASES.items() if spec.required_stack_variant not in (STANDARD, HARD_KILL)]
     standard_only = [cid for cid, spec in CASES.items() if spec.required_stack_variant is STANDARD]
+    hard_kill_only = list(CASE_SETS["hard-kill"])
     ha_summary = lab(HA).run(*ha_cases)
     standard_summary = lab(STANDARD).run(*standard_only)
-    for summary, expected in ((ha_summary, ha_cases), (standard_summary, standard_only)):
+    hard_kill = lab(HARD_KILL)
+    hard_kill.service.interrupted_outcome = COMPLETED
+    hard_kill_summary = hard_kill.run(*hard_kill_only)
+    for summary, expected in ((ha_summary, ha_cases), (standard_summary, standard_only), (hard_kill_summary, hard_kill_only)):
         assert summary.reasons == (), [(item.case_id, item.error) for item in summary.results if item.error]
         assert summary.executed_count == summary.planned_count == len(expected)
         assert summary.counts["pass"] == len(expected)
         assert summary.counts["expected_fail"] == 0
-    assert len(ha_cases) + len(standard_only) == len(CASES) == 12
+    assert len(ha_cases) + len(standard_only) + len(hard_kill_only) == len(CASES) == 13
 
 
-@pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover"}))
+@pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover", *CASE_SETS["hard-kill"]}))
 def test_each_case_also_runs_alone_on_a_standard_install(case_id):
     assert lab().run(case_id).overall == "pass"
 

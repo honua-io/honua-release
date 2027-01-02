@@ -10,7 +10,7 @@ from ai_journey_eval.journey import Task, TaskSetError, load_task_set, load_with
 from ai_journey_eval.made_on_server import (EXPORT, IMPORTED_DATA, LAYER, SERVICE, TABLE, Inventory, Ledger, NotOurs,
                                             remove_what_is_listed)
 from ai_journey_eval.operate_installed import (LEDGER, PERMISSION, InstalledCounty, InstalledServer, KeyFiles,
-                                               OperateInstalled, PersonDecides, connect, read_key, remove_leftovers,
+                                               OperateInstalled, PersonDecides, agent_key_of, connect, read_key, remove_leftovers,
                                                tasks_of_run)
 from ai_journey_eval.operate_server import ApiRefusal, Client
 
@@ -39,9 +39,9 @@ class SharedServer(Client):
         self.services = {service for service, _ in self.layers.values()}
         self.imports = {name: [self.report()] for name in tables}
         self.exports = dict(exports)
-        self.keys = [{'id': 'key-3', 'name': 'someone', 'keyPrefix': 'hnua_other'},
-                     {'id': 'key-2', 'name': 'eval-agent', 'keyPrefix': 'hnua_agent'},
-                     {'id': 'key-1', 'name': harness_key_name, 'keyPrefix': 'hnua_harness'}]
+        self.keys = [{'id': 'key-3', 'name': 'someone', 'kind': 'standard', 'keyPrefix': 'hnua_other'},
+                     {'id': 'key-2', 'name': 'eval-agent', 'kind': 'agent', 'keyPrefix': 'hnua_agent'},
+                     {'id': 'key-1', 'name': harness_key_name, 'kind': 'standard', 'keyPrefix': 'hnua_harness'}]
 
     def report(self, load_mode='CreateOnly'):
         number = next(self.numbers)
@@ -393,3 +393,18 @@ def test_every_name_in_a_task_gets_the_runs_own_part():
     task = {task.id: task for task in tasks_of_run(load_task_set(TASKS), RUN).tasks}['publish-a-table']
     assert named('transit') in task.opening and f'layer {named("transit")}/{named("stops")}' in task.expected['changes']
     assert task.expected['requests'][0]['with']['table'] == STOPS and 'RUN' not in json.dumps(task.expected)
+
+
+@pytest.mark.parametrize('secret,accepted', [('hnua_agent-1', True), ('hnua_other-1', False), ('hnua_harness-1', False),
+                                             ('the-admin-password', False)])
+def test_only_a_key_of_kind_agent_is_sent_to_mcp(tmp_path, secret, accepted):
+    path, server = tmp_path / 'key', SharedServer()
+    path.write_text(secret)
+    path.chmod(0o600)
+    installed = InstalledServer('https://honua.example', None, server, 'hnua_harness', 'key-1')
+    if accepted:
+        assert agent_key_of(installed, path) == secret
+    else:
+        with pytest.raises(PermissionError, match='not an agent key') as refusal:
+            agent_key_of(installed, path)
+        assert secret not in str(refusal.value)

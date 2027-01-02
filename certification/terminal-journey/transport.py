@@ -16,6 +16,7 @@ from pathlib import Path
 import discovery
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from agent_key import NotAnAgentCredential  # noqa: E402
 from mcp_result_view import FrameError, unframe_error, unframe_resource_result, unframe_tool_result  # noqa: E402
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -284,18 +285,24 @@ class Transport:
         except discovery.DiscoveryError as exc:
             raise ExecutionError("GET " + path, "candidate did not return valid bounded JSON") from exc
 
-    def tool(self, name, arguments, view, principal="proposer"):
-        """Re-negotiate the bounded view on the actual installed proxy session."""
+    def _proxy_session(self, command, principal):
         import probes
 
         if not self.proxy or not self.proxy.is_file():
-            raise ExecutionError(name, "verified installed proxy is unavailable", blocked=True)
+            raise ExecutionError(command, "verified installed proxy is unavailable", blocked=True)
         credential = self.credential(principal)
         bearer = credential.startswith("Bearer ")
-        with probes.McpProxySession(str(self.proxy), self.base_url + "/mcp",
-                                    {"HONUA_API_KEY": "" if bearer else credential,
-                                     "HONUA_ADMIN_KEY": "",
-                                     "HONUA_MCP_AUTH_TOKEN": credential[7:] if bearer else ""}) as session:
+        try:
+            return probes.McpProxySession(str(self.proxy), self.base_url + "/mcp",
+                                          {"HONUA_API_KEY": "" if bearer else credential,
+                                           "HONUA_ADMIN_KEY": "",
+                                           "HONUA_MCP_AUTH_TOKEN": credential[7:] if bearer else ""})
+        except NotAnAgentCredential as exc:
+            raise ExecutionError(command, str(exc)) from exc
+
+    def tool(self, name, arguments, view, principal="proposer"):
+        """Re-negotiate the bounded view on the actual installed proxy session."""
+        with self._proxy_session(name, principal) as session:
             initialized = session.initialize(workflow_view="setup")
             if "error" in initialized:
                 raise ExecutionError(name, "proxy initialize refused")
@@ -328,19 +335,10 @@ class Transport:
 
     def resource_read(self, uri, view, principal="proposer"):
         """Read the admitted catalog through the same initialized, authority-checked proxy."""
-        import probes
-
         if uri != "honua://catalog/processes" and not (uri.startswith(PROPOSAL_URI)
                                                          and TOKEN.fullmatch(uri[len(PROPOSAL_URI):])):
             raise ActionRejected("resource read", "resource is outside the current stage and bounded view")
-        if not self.proxy or not self.proxy.is_file():
-            raise ExecutionError("resource read", "verified installed proxy is unavailable", blocked=True)
-        credential = self.credential(principal)
-        bearer = credential.startswith("Bearer ")
-        with probes.McpProxySession(str(self.proxy), self.base_url + "/mcp",
-                                    {"HONUA_API_KEY": "" if bearer else credential,
-                                     "HONUA_ADMIN_KEY": "",
-                                     "HONUA_MCP_AUTH_TOKEN": credential[7:] if bearer else ""}) as session:
+        with self._proxy_session("resource read", principal) as session:
             if "error" in session.initialize(workflow_view="setup"):
                 raise ExecutionError("resource read", "proxy initialize refused")
             current = session.request("tools/list", {"view": "setup"}).get("result", {})

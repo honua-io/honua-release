@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import base64
 import hashlib
-from mcp_managed_identity_fixture import verify_receipt
+from mcp_managed_identity_fixture import profile_permissions, verify_receipt
 from mcp_deployment_identity_configuration import verify_configuration
 from mcp_deployment_identity_role import verify_role_receipt
 from mcp_deployment_workspace_store_oracle import instant
@@ -113,7 +113,7 @@ def workspace_identity(prerequisite, identity, tenant, *, requested_tenant):
     permissions=[claim["value"] for claim in claims if claim["type"]=="permission"]
     if len(permissions)!=len(set(permissions)) or sorted(permissions)!=sorted(identity["permissions"]):
         raise ValueError("actual GP submitter permission claims differ")
-    expected_role="admin" if identity["permissions"]==["admin"] else "scoped-api-key"
+    expected_role="admin" if identity["permissions"]==profile_permissions("admin") else "scoped-api-key"
     if [claim["value"] for claim in claims if claim["type"]==security["roleClaimType"]]!=[expected_role]:
         raise ValueError("actual GP submitter non-bypass role differs")
     records=[prerequisite.get("submitted"),*(prerequisite.get("polls") or []),prerequisite.get("output")]

@@ -563,6 +563,7 @@ class McpExchangeTests(unittest.TestCase):
         self.proxy.write_text(FAKE_MCP.format(python=sys.executable))
         self.proxy.chmod(0o755)
         self.expect = {"workflowView": "setup", "toolCount": 37}
+        mod._regression().agent_keys().admit_granted_key(["agent"], "agent-key")
         mint = mock.patch.object(mod, "_agent_api_key", return_value="agent-key")
         self.minted = mint.start()
         self.addCleanup(mint.stop)

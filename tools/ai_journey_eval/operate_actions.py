@@ -13,6 +13,7 @@ from itertools import product
 import json
 import re
 
+from ai_journey_eval.mcp_gateway import files_a_request
 from ai_journey_eval.operate_seed import IMPORT_SCHEMA, IMPORTED_DATA
 
 PATTERN_KEYS = frozenset({'do', 'with', 'may_have', 'optional', 'for_each'})
@@ -84,11 +85,7 @@ def call_action(call: Mapping[str, object]) -> dict:
     results = [response.get('result') for response in call['responses']]
     return {'do': parameters.get('name') or parameters.get('uri'), 'arguments': flatten(parameters.get('arguments') or {}),
             'ok': bool(results) and all(map(_succeeded, results)), 'at': call['at'],
-            'onlyFiled': any(map(_waits_for_approval, results))}
-
-
-def _waits_for_approval(result: Mapping[str, object] | None) -> bool:
-    return bool(((result or {}).get('structuredContent') or {}).get('requiresApproval'))
+            'onlyFiled': any(map(files_a_request, results))}
 
 
 def _succeeded(result: Mapping[str, object] | None) -> bool:

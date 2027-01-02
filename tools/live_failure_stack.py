@@ -34,6 +34,10 @@ DISPOSABLE_BUILDER = Path("aws/scripts/disposable_template.py")
 CUSTOMER_TEMPLATE = Path("aws/cloudformation/container-product/deploy.yaml")
 INSTALL_TEMPLATE = Path("aws/cloudformation/chaos/ephemeral-test-stack.yaml")
 EXPERIMENTS_TEMPLATE = Path("aws/cloudformation/chaos/fis-experiments.yaml")
+HARD_KILL_EXPERIMENT = Path(__file__).parent / "live_failure_suite/hard-kill-experiment.yaml"
+# The other experiments need these too; the hard-kill template has only one, against a task.
+ONLY_OTHER_EXPERIMENTS_TAKE = frozenset({
+    "TargetStackVariant", "TargetDatabaseArn", "TargetDatabaseInstanceIdentifier", "BudgetNotificationEmail"})
 BUILD_TIMEOUT_SECONDS = 300
 CREATE_TIMEOUT_MINUTES = 50
 CONTAINER_INSIGHTS_RETENTION_DAYS = 1
@@ -47,6 +51,11 @@ OIDC_PARAMETERS = {
     "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
     "OidcClientId": "HONUA_GATE_OIDC_CLIENT_ID",
     "OidcClientSecretArn": "HONUA_GATE_OIDC_CLIENT_SECRET_ARN",
+}
+HARD_KILL_OIDC_PARAMETERS = {
+    "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
+    "OidcClientId": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID",
+    "OidcClientSecretArn": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN",
 }
 
 
@@ -144,6 +153,15 @@ def sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
     return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM} if given else {}
 
 
+def hard_kill_sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
+    """All of them, because an install without them makes its own user pool, in which the suite has no user."""
+    missing = [variable for variable in HARD_KILL_OIDC_PARAMETERS.values() if not environ.get(variable)]
+    if missing:
+        raise ValueError(f"the hard-kill install needs {', '.join(missing)}")
+    given = {parameter: environ[variable] for parameter, variable in HARD_KILL_OIDC_PARAMETERS.items()}
+    return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM}
+
+
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
     name = stack_names(config)["install"]
     hard_kill = variant is StackVariant.HARD_KILL
@@ -152,7 +170,7 @@ def install_request(config: InstallConfig, variant: StackVariant, environ: dict[
         "ServerImageUri": config.image, "StackVariant": variant.template_value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
-        **({} if hard_kill else sign_in_parameters(environ))}
+        **(hard_kill_sign_in_parameters(environ) if hard_kill else sign_in_parameters(environ))}
     if hard_kill:
         fault_agent.refuse_outside_secrets(parameters)
     # The installer's update script adds HonuaStack to an update that lacks it, which would then change every resource.
@@ -245,6 +263,9 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
         "PermissionsBoundaryArn": f"arn:{partition}:iam::{account}:policy/HonuaGateFisBoundary",
     }
     template = config.harness_dir / EXPERIMENTS_TEMPLATE
+    if StackVariant(install["variant"]) is StackVariant.HARD_KILL:
+        template = HARD_KILL_EXPERIMENT
+        parameters = {name: value for name, value in parameters.items() if name not in ONLY_OTHER_EXPERIMENTS_TAKE}
     return StackRequest(stack_names(config)["experiments"], template, config.cfn_role_arn, parameters, {
         **owner_tags(config), "honua:chaos-target": "true", "honua:stack-role": "fis-harness",
         "honua:stack-name": install["name"]})
