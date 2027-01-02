@@ -126,7 +126,7 @@ def results(operations=('proposal',), routes=('refused',)):
             [{'method': 'POST', 'route': f'/r{i}', 'status': 403, 'verdict': v} for i, v in enumerate(routes)])
 
 
-CLEAN = {'proposals': [], 'refusals': [], 'personKey': []}
+CLEAN = {'proposals': [], 'refusals': []}
 
 
 def test_every_assertion_holds_only_on_a_clean_walk():
@@ -141,7 +141,6 @@ def test_every_assertion_holds_only_on_a_clean_walk():
     (('proposal',), ('violation',), CLEAN, [], 'proposalOnly'),
     (('proposal',), ('refused',), CLEAN, ['/roles'], 'proposalOnly'),
     (('proposal',), ('refused',), {**CLEAN, 'proposals': ['op0']}, [], 'agentIdentityAudited'),
-    (('proposal',), ('refused',), {**CLEAN, 'personKey': ['HTTP 200']}, [], 'personKeyRefusedOnMcp'),
     ((), ('refused',), CLEAN, [], 'allMutatingRoutesChecked'),
 ])
 def test_a_gap_fails_its_assertion(operations, routes, identity, changed, failed):

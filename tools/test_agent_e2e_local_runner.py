@@ -11,13 +11,14 @@ import hashlib
 import json
 import os
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from agent_key import admit_granted_key
+from agent_key import KeyRequest, NotAnAgentCredential, admit_granted_key, issue_key
 import agent_e2e_local_runner as runner
 from agent_e2e_local_api import Observation, RoleBinding, Seeded, Stack
 from agent_e2e_local_recorder import ControllerRecorder
@@ -790,6 +791,16 @@ def test_finding3_created_roles_require_owner_and_post_seed_creation():
     with pytest.raises(ValueError, match='same enumeration'):
         resolve_roles([RoleBinding('created:map', 'after', items='/items', id='/id', owner='/owner', before='other')],
                       records, agent_principal='agent')
+
+
+@pytest.mark.parametrize('status, kind', [(201, 'standard'), (500, 'agent')])
+def test_a_new_key_in_a_faulty_reply_is_redacted(status, kind):
+    reply = {'data': {'key': 'hnua_new', 'apiKey': {'id': 'key-1', 'kind': kind}}}
+    recorder = types.SimpleNamespace(json=lambda *_args, **_options: {'observation': {'httpStatus': status, 'body': reply}})
+    runtime = runner.LocalRuntime(None, model='m', release_id='r')
+    with pytest.raises((NotAnAgentCredential, runner.KeyRefused)):
+        issue_key(runtime._key_route(recorder, 'mint'), KeyRequest('case', ('agent',)))
+    assert runtime._secrets == ['hnua_new']
 
 
 def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate, tmp_path, monkeypatch):

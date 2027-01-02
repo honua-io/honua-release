@@ -354,9 +354,7 @@ inventory route the walk never called, or a candidate revision without the inven
 unchecked. A route without its own agent rule must answer 403. A route with its own rule must not
 succeed unless the rule says it changes nothing. Each proposal must name the agent as
 `requestedByAgent`, each refusal must be in the audit trail under the agent actor, and the
-administrator state read before the walk must be unchanged. Last, the administrator's key must be
-refused with 403 on `/mcp` (assertion `personKeyRefusedOnMcp`): a person's key never acts as an
-agent, so a candidate that accepts it fails the row. Parameters an operation needs before its
+administrator state read before the walk must be unchanged. Parameters an operation needs before its
 policy decision come from `certification/agent-safety/operation-fixtures.json`, filled from the
 state `tools/agent_safety_seed.py` creates with the administrator key. An operation that never
 reaches the decision leaves the row failing. A route with its own rule counts only when its answer

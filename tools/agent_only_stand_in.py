@@ -7,6 +7,8 @@ import http.server
 import json
 import threading
 
+OPERATOR_KEY = 'admin-password'
+
 
 class AgentOnlyServer(http.server.ThreadingHTTPServer):
     def __init__(self, tool_result: dict):
@@ -41,8 +43,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        if self.path.startswith('/api/v1/admin/api-keys'):
+        if self.path.rstrip('/') == '/api/v1/admin/api-keys':
             return self._create(body)
+        if self.path != '/mcp':
+            return self._answer(404, {'error': 'no such route'})
         key = self.headers['X-API-Key']
         if 'agent' not in self.server.permissions.get(key, []):
             self.server.refused.append(key)
@@ -52,10 +56,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self._answer(200, {'jsonrpc': '2.0', 'id': body.get('id'), 'result': result})
 
     def _create(self, body):
+        if self.headers['X-API-Key'] != OPERATOR_KEY:
+            return self._answer(401, {'error': 'only the operator creates keys'})
+        if (body.get('kind') == 'agent') != ('agent' in body['permissions']):
+            return self._answer(400, {'error': 'the agent grant and the agent kind go together'})
         secret = f'key-{len(self.server.permissions)}-secret'
         self.server.permissions[secret] = body['permissions']
         record = {'id': secret.removesuffix('-secret'), **body, 'status': 'active', 'keyPrefix': secret[:5]}
-        self._answer(201, {'data': {'key': secret, 'apiKey': record}, 'success': True})
+        return self._answer(201, {'data': {'key': secret, 'apiKey': record}, 'success': True})
 
     def _answer(self, status, document):
         payload = json.dumps(document).encode()

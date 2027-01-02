@@ -239,7 +239,8 @@ class McpProxySession:
     caller's environment holds. A credential in ``env`` must be an agent's.
     """
 
-    CREDENTIALS = ("HONUA_API_KEY", "HONUA_MCP_AUTH_TOKEN")
+    # Every variable the installed proxy reads a credential from.
+    CREDENTIALS = ("HONUA_API_KEY", "HONUA_MCP_AUTH_TOKEN", "HONUA_ADMIN_KEY")
 
     def __init__(self, argv: list[str] | str, remote_url: str, env: dict[str, str] | None = None):
         self.argv = [argv] if isinstance(argv, str) else list(argv)

@@ -1,8 +1,10 @@
 """The one way a tool creates an API key and addresses /mcp, where the server accepts only an agent's credential.
 
-A credential is an agent's when `issue_key` created it with the agent grant, when the server lists it as
-an active agent key, or when it is a token this repository signed for an agent. `mcp_path` and `mcp_url`
-refuse every other credential, so a person's key or the admin password never reaches /mcp.
+A credential is an agent's when the server says so: in its reply to `issue_key`, in its key list
+(`admit_listed_key`), or in the grants it reported for a key another client created (`admit_granted_key`,
+which trusts the caller to pass that report). A token this repository signed for an agent counts too.
+`mcp_path` and `mcp_url` refuse every other credential, so a person's key or the admin password never
+reaches /mcp.
 """
 from __future__ import annotations
 
@@ -76,7 +78,7 @@ def admit_listed_key(listing: dict, secret: str) -> dict | None:
 
 
 def admit_granted_key(permissions: Iterable[str], secret: str) -> None:
-    """Admit a key that this run created with these permissions outside `issue_key`."""
+    """Admit a key another client created. Pass the permissions the server reported, not the ones requested."""
     if AGENT_GRANT not in permissions:
         raise NotAnAgentCredential('a key without the agent grant is not an agent key')
     _admit(secret)

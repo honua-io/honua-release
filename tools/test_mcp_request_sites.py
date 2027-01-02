@@ -23,6 +23,8 @@ CHECKOUT_FOLDERS = r'(?<!RUNNER_TEMP)(?<!WORK)(?<!TEMP/mcp)'
 MCP = re.compile(CHECKOUT_FOLDERS + r'''(?<!removesuffix\(['"])/mcp(?=/?(?:['"`?{$\s\\]|$))|\[['"]endpoints['"]\]\[['"]mcp['"]\]|urljoin\(.*\bmcp\b''')
 KEY_CREATION = re.compile(r'''^(?=.*(?:\bPOST\b|\bpost\(|api_post|request\())(?!.*(?:\bGET\b|[=!]=)).*(?:/api-keys/?['"]|\bAPI_KEYS\w*(?!\w|\}/))(?!\s*\+\s*[a-z])''')
 
+CALLERS_WORD = re.compile(r'\badmit_granted_key\(')
+
 
 def test_every_line_that_addresses_mcp_is_a_known_one():
     assert sites(MCP) == accepted('mcp')
@@ -32,8 +34,12 @@ def test_every_line_that_creates_an_api_key_is_a_known_one():
     assert sites(KEY_CREATION) == accepted('apiKeyCreation')
 
 
+def test_every_line_that_trusts_the_callers_word_for_a_key_is_a_known_one():
+    assert sites(CALLERS_WORD) == accepted('callersWord')
+
+
 def test_every_known_line_says_why_it_is_safe():
-    assert all(entry['why'] for kind in ('mcp', 'apiKeyCreation') for entry in ACCEPTED[kind])
+    assert all(entry['why'] for kind in ACCEPTED for entry in ACCEPTED[kind])
 
 
 @pytest.mark.parametrize('line', [
@@ -88,7 +94,7 @@ def code_lines(path: str, text: str) -> Iterator[str]:
 
 
 def pattern_may_match(text: str) -> bool:
-    return 'mcp' in text or '/api-keys' in text
+    return 'mcp' in text or '/api-keys' in text or 'admit_granted_key' in text
 
 
 def docstring_lines(text: str) -> set[int]:

@@ -15,14 +15,13 @@ import urllib.request
 import pytest
 
 import agent_key
-from agent_only_stand_in import agent_only_server
+from agent_only_stand_in import OPERATOR_KEY as ADMIN_PASSWORD, agent_only_server
 import agent_safety_gate
 import agent_safety_seed
 import ecs_honua_recovery
 import gp_native_cancellation
 
 ROOT = Path(__file__).resolve().parents[1]
-ADMIN_PASSWORD = 'admin-password'
 FEATURES = 60
 COUNT = {'isError': False, 'structuredContent': {'count': FEATURES}}
 KEY_ID = '11111111-1111-4111-8111-111111111111'
@@ -41,7 +40,8 @@ def server():
 
 def create(server, permissions):
     def post(body):
-        request = urllib.request.Request(server.url + agent_key.API_KEYS, json.dumps(body).encode(), method='POST')
+        request = urllib.request.Request(server.url + agent_key.API_KEYS, json.dumps(body).encode(),
+                                         {'X-API-Key': ADMIN_PASSWORD}, method='POST')
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)['data']
     return agent_key.issue_key(post, agent_key.KeyRequest('self-test', permissions)).secret
@@ -90,10 +90,12 @@ def test_the_agent_safety_session_belongs_to_a_second_agent(server, monkeypatch)
     assert agent_safety_gate.other_agent_mcp_session_alive(agent_safety_gate.Client(server.url, other_agent), world)
 
 
-@pytest.mark.parametrize('status, finding', [(403, []), (200, ['HTTP 200']), (401, ['HTTP 401'])])
-def test_the_agent_safety_walk_reports_a_persons_key_that_mcp_does_not_refuse(status, finding):
-    admin = types.SimpleNamespace(call=lambda *arguments: (status, b'', {}))
-    assert agent_safety_gate.person_key_on_mcp(admin) == finding
+def test_the_mcp_driver_sends_only_the_agent_key_it_creates(server, tmp_path):
+    subprocess.run(['bash', str(ROOT / 'e2e/drivers/mcp/run.sh')], check=True, capture_output=True, timeout=120,
+                   env={**os.environ, 'E2E_BASE': server.url, 'E2E_API_KEY': ADMIN_PASSWORD, 'E2E_OUT': str(tmp_path)})
+    (created, permissions), = server.permissions.items()
+    assert 'agent' in permissions and set(server.accepted) == {created}
+    assert set(server.refused) == {None}
 
 
 def test_the_live_round_counts_features_with_an_agent_key(server):
@@ -107,6 +109,18 @@ def test_the_live_round_counts_features_with_an_agent_key(server):
         with pytest.raises(agent_key.NotAnAgentCredential):
             operations.mcp_call(stack, stack.api_key, {'name': 'honua_query_features', 'arguments': {}})
     assert server.refused == []
+
+
+def test_the_live_round_revokes_a_key_the_server_made_a_persons():
+    with live_round_modules():
+        live_stack = importlib.import_module('live_stack')
+        reply = {'data': {'key': 'secret', 'apiKey': {'id': KEY_ID, 'kind': 'standard'}}}
+        connections = [{'connectionId': 'c1', 'storageType': 'managed', 'isActive': True}]
+        stack = types.SimpleNamespace(json=lambda *_args, **_options: reply, admin_data=lambda *_args: connections)
+        resources = live_stack.RoundResources(stack, 'round')
+        with pytest.raises(agent_key.NotAnAgentCredential):
+            resources.create_key('agent', agent_key.READING_AGENT_GRANTS)
+    assert resources.keys == [KEY_ID]
 
 
 def listing(kind, status):

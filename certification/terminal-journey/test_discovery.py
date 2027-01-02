@@ -245,11 +245,12 @@ class HttpSessionTests(unittest.TestCase):
         self.assertEqual(self.requests[1][0]["method"], "notifications/initialized")
 
     def test_a_credential_that_is_not_an_agents_is_never_sent(self):
-        for open_session in (lambda: discovery.HttpSession(self.url, "admin-password").initialize(),
-                             lambda: probes.McpProxySession("proxy", self.url, {"HONUA_API_KEY": "admin-password"}),
-                             lambda: probes.McpProxySession("proxy", self.url, {"HONUA_MCP_AUTH_TOKEN": "a.b.c"})):
-            with self.assertRaises(NotAnAgentCredential):
-                open_session()
+        with self.assertRaises(NotAnAgentCredential):
+            discovery.HttpSession(self.url, "admin-password").initialize()
+        for name, credential in (("HONUA_API_KEY", "admin-password"), ("HONUA_MCP_AUTH_TOKEN", "a.b.c"),
+                                 ("HONUA_ADMIN_KEY", "admin-password")):
+            with self.subTest(name=name), self.assertRaises(NotAnAgentCredential):
+                probes.McpProxySession("proxy", self.url, {name: credential})
         self.assertEqual(self.requests, [])
 
     def test_wrong_credential_is_not_session_authority(self):

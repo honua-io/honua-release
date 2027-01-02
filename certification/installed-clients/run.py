@@ -821,6 +821,19 @@ def client_labels(pins: dict[str, Any]) -> dict[str, str]:
     return {artifact: f"{pin['package']} {pin['version']}" for artifact, pin in pins.items()}
 
 
+def _admit_prepared_agents(regression: Any, server: str | None, prepared: tuple[dict[str, dict[str, str]], ...]) -> str:
+    """Why the prepared agent keys cannot be used, or an empty string."""
+    if not server:
+        return ""
+    api = regression.AdminApi(server, os.environ.get("E2E_API_KEY", DEFAULT_ADMIN_KEY))
+    try:
+        for principals in prepared:
+            regression.admit_prepared_agents(api, principals)
+    except regression.RegressionError as exc:
+        return f"prepared agent keys were not accepted: {exc}"
+    return ""
+
+
 def run_suite(manifest: dict[str, Any], matrix: dict[str, Any], base: Path, endpoint_context: dict | None = None) -> dict[str, tuple[str, str, list[dict[str, Any]]]]:
     """Run every regression cell (SDK, command-line and MCP): one install and one driver run per client."""
     regression = _regression()
@@ -845,6 +858,7 @@ def run_suite(manifest: dict[str, Any], matrix: dict[str, Any], base: Path, endp
         interop_principals = endpoint_context["interopPrincipals"]
         db_password = endpoint_context["dbPassword"]
         fixture["lifecycle"]["database"] = endpoint_context["database"]
+        harness_failure = _admit_prepared_agents(regression, server, (principals, interop_principals))
     elif server:
         try:
             family = lambda driver: regression.DRIVER_CLIENTS[driver][0]  # noqa: E731

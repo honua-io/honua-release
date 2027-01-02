@@ -902,6 +902,7 @@ class WorkflowTests(unittest.TestCase):
                              "print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': {'env': dict(os.environ)}}), flush=True)\n")
             proxy.chmod(0o700)
             plan.write_text(json.dumps({"baseUrl": "http://localhost:8080"}))
+            regression.agent_keys().admit_granted_key(["agent"], "secret-proposer")
             inherited = regression.driver_env({"PATH": os.environ["PATH"], "E2E_API_KEY": "admin", "HONUA_API_KEY": "operator",
                                                "HONUA_SERVER_URL": "http://localhost:8080"},
                                               api_key="root", bearer="bearer", db_password="db", plan_path=plan,
@@ -1085,9 +1086,23 @@ class WorkflowTests(unittest.TestCase):
         env = regression.driver_env({}, api_key="k", bearer="b", db_password="p", plan_path=Path("/tmp/plan.json"),
                                     principals=PRINCIPALS)
         self.assertEqual((env["SDKREG_PROPOSER_KEY"], env["SDKREG_APPROVER_KEY"]), ("secret-proposer", "secret-approver"))
-        with mock.patch.dict(os.environ, {regression.agent_keys().ADMITTED: env[regression.agent_keys().ADMITTED]}):
-            self.assertEqual([regression.agent_keys().is_admitted(key) for key in ("secret-proposer", "secret-approver", "k")],
+
+    def test_a_prepared_principal_is_an_agent_only_when_the_candidate_lists_it_as_one(self):
+        keys, api = regression.agent_keys(), mock.Mock()
+        proposer = {"status": "active", "kind": "agent", "keyPrefix": "secret-prop"}
+        api.request.return_value = [proposer]
+        with mock.patch.dict(os.environ, {keys.ADMITTED: ""}):
+            regression.admit_prepared_agents(api, PRINCIPALS)
+            env = regression.driver_env({}, api_key="k", bearer="b", db_password="p", plan_path=Path("/tmp/plan.json"),
+                                        principals=PRINCIPALS)
+            self.assertEqual(env[keys.ADMITTED], os.environ[keys.ADMITTED])
+            self.assertEqual([keys.is_admitted(key) for key in ("secret-proposer", "secret-approver", "k")],
                              [True, False, False])
+        for answer in ([], [{**proposer, "kind": "standard"}], [{**proposer, "status": "revoked"}]):
+            api.request.return_value = answer
+            with self.subTest(answer=answer), mock.patch.dict(os.environ, {keys.ADMITTED: ""}), \
+                 self.assertRaisesRegex(regression.RegressionError, "no active agent key for the prepared proposer"):
+                regression.admit_prepared_agents(api, PRINCIPALS)
 
     def test_the_interop_identity_that_opens_an_mcp_session_is_an_agent_key(self):
         interop = json.loads((HERE / "interop/fixture.v1.json").read_text())

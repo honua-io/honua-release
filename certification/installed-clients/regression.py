@@ -320,6 +320,15 @@ def mint_principals(api: AdminApi, tag: str) -> dict[str, dict[str, str]]:
     return {name: mint_principal(api, tag, name) for name in PRINCIPAL_GRANTS}
 
 
+def admit_prepared_agents(api: AdminApi, principals: dict[str, dict[str, str]]) -> None:
+    """Ask the candidate whether the agent principals an earlier job prepared hold agent keys."""
+    keys = agent_keys()
+    listing = {"data": api.request("GET", keys.API_KEYS + "/")}
+    for name, value in principals.items():
+        if keys.AGENT_GRANT in PRINCIPAL_GRANTS[name] and keys.admit_listed_key(listing, value["key"]) is None:
+            raise RegressionError(f"the candidate lists no active agent key for the prepared {name} principal")
+
+
 def mint_bearer(signing_key: str, *, lifetime: int = 3600, issuer: str = BEARER_ISSUER,
                 audience: str = BEARER_AUDIENCE) -> str:
     """An HS256 operator token for the candidate's generic OIDC issuer (per-run key)."""
@@ -583,12 +592,10 @@ def driver_env(base: dict[str, str], *, api_key: str, bearer: str, db_password: 
     env = {key: value for key, value in base.items() if not key.startswith("SDKREG_")}
     env.update({"SDKREG_PLAN": str(plan_path), "SDKREG_API_KEY": api_key, "SDKREG_BEARER": bearer,
                 "SDKREG_DB_PASSWORD": db_password})
-    keys = agent_keys()
     for name, value in (principals or {}).items():
         env[f"SDKREG_{name.upper()}_KEY"] = value["key"]
-        if keys.AGENT_GRANT in PRINCIPAL_GRANTS[name]:
-            keys.admit_granted_key(PRINCIPAL_GRANTS[name], value["key"])
-    env[keys.ADMITTED] = os.environ.get(keys.ADMITTED, "")
+    admitted = agent_keys().ADMITTED
+    env[admitted] = os.environ.get(admitted, "")
     return env
 
 

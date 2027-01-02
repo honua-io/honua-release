@@ -66,7 +66,7 @@ def test_an_uncalled_route_or_a_missing_inventory_leaves_the_row_unchecked(tmp_p
     operations = [{'operationId': 'op', 'verdict': 'proposal'}]
     for gaps, finding in ((inventory.uncovered(listed, walked[1:]), 'POST /metrics -> not called'),
                           (inventory.uncovered(missing, walked), f'FILE {inventory.INVENTORY} -> missing at the candidate revision')):
-        assertions, findings = walk.decide(operations, walked[1:] + gaps, {'proposals': [], 'refusals': [], 'personKey': []}, [])
+        assertions, findings = walk.decide(operations, walked[1:] + gaps, {'proposals': [], 'refusals': []}, [])
         assert assertions['allMutatingRoutesChecked'] is False and assertions['proposalOnly'] is True
         assert findings['unchecked'] == [finding]
 

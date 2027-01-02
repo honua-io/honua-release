@@ -1585,7 +1585,6 @@ class LocalRuntime:
                                            _case_key(f'{stack.compose_project}-bootstrap', ['admin:write']))
         if not bootstrap_id:
             raise RuntimeError('controller could not mint the case bootstrap credential')
-        self._secrets.append(bootstrap_key)
         os.environ[self.BOOTSTRAP_ENV] = bootstrap_key
         recorder.principals['bootstrap'] = (self.BOOTSTRAP_ENV, bootstrap_id)
         customer_subject = 'customer-' + uuid.uuid4().hex if stack.extra.get('needsStudioIdentity') else None
@@ -1598,7 +1597,6 @@ class LocalRuntime:
             minted_by = 'controller'
         if not agent_id:
             raise RuntimeError('could not mint the case agent credential')
-        self._secrets.append(agent_key)
         os.environ[self.AGENT_ENV] = agent_key
         recorder.principals['agent'] = (self.AGENT_ENV, agent_id)
         controller_agent_id, controller_agent_key = mint(
@@ -1606,7 +1604,6 @@ class LocalRuntime:
             _case_key(f'{stack.compose_project}-controller-agent', FULL_AGENT_GRANTS))
         if not controller_agent_id:
             raise RuntimeError('could not mint the agent credential of the controller')
-        self._secrets.append(controller_agent_key)
         os.environ[self.CONTROLLER_AGENT_ENV] = controller_agent_key
         recorder.mcp_credentials['controller'] = (self.CONTROLLER_AGENT_ENV, controller_agent_id)
         revoke = recorder.json('runner-custody-revoke-bootstrap', 'POST',
@@ -1742,17 +1739,19 @@ class LocalRuntime:
                            _case_key(f'{stack.compose_project}-{name}', grants))
         env = 'HONUA_CORPUS_PRINCIPAL_' + name.upper().replace('-', '_')
         os.environ[env] = issued.secret
-        self._secrets.append(issued.secret)
         recorder.principals[name] = (env, issued.id)
         return issued.id
 
-    @staticmethod
-    def _key_route(recorder, step, principal='controller'):
+    def _key_route(self, recorder, step, principal='controller'):
         def create(body):
             observation = recorder.json(step, 'POST', API_KEYS + '/', body, principal=principal)['observation']
+            reply = observation['body']
+            created = reply.get('data') if isinstance(reply, dict) else None
+            if isinstance(created, dict) and isinstance(created.get('key'), str) and created['key']:
+                self._secrets.append(created['key'])
             if observation['httpStatus'] != 201:
                 raise KeyRefused(f"{step}: HTTP {observation['httpStatus']}")
-            return observation['body']['data']
+            return created
         return create
 
     def restart_server(self, stack, prefix):

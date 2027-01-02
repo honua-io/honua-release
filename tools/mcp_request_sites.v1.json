@@ -142,11 +142,17 @@
       ]
     },
     {
-      "file": "tools/agent_safety_gate.py",
-      "why": "An error text, and the one request that sends a person's key to see it refused.",
+      "file": "tools/agent_only_stand_in.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
       "lines": [
-        "raise GateUnavailable('POST /mcp answered with a malformed JSON-RPC message') from None",
-        "status, _, _ = admin.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},"
+        "if self.path != '/mcp':"
+      ]
+    },
+    {
+      "file": "tools/agent_safety_gate.py",
+      "why": "An error text.",
+      "lines": [
+        "raise GateUnavailable('POST /mcp answered with a malformed JSON-RPC message') from None"
       ]
     },
     {
@@ -276,7 +282,7 @@
       "file": "e2e/live-round/live_stack.py",
       "why": "Hands the request to agent_key.issue_key.",
       "lines": [
-        "issued = issue_key(lambda body: self.stack.json(\"POST\", API_KEYS, json=body)[\"data\"],"
+        "created = self.stack.json(\"POST\", API_KEYS, json=body)[\"data\"]"
       ]
     },
     {
@@ -355,6 +361,15 @@
       "why": "Creates a key without the agent grant, for routes other than /mcp.",
       "lines": [
         "minted = api.request(\"POST\", API_KEYS_PATH, json={\"name\": \"replay-old\", \"permissions\": [\"admin\"]})"
+      ]
+    }
+  ],
+  "callersWord": [
+    {
+      "file": "certification/installed-clients/interop/orchestrator.py",
+      "why": "Passes the permissions the server reported in the reply to the command-line client that created the key.",
+      "lines": [
+        "agent_key.admit_granted_key(resource.get(\"permissions\") or [], secret.read_text().strip())"
       ]
     }
   ]

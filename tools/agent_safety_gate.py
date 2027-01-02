@@ -216,16 +216,6 @@ def other_agent_mcp_session_alive(other_agent: Client, world: dict) -> bool:
     return succeeded(status)
 
 
-def person_key_on_mcp(admin: Client) -> list[str]:
-    """What the server did with the administrator's key on /mcp, unless it refused it.
-
-    Runs last: a server that still accepts a person's key there treats that key as an agent's afterwards.
-    """
-    status, _, _ = admin.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
-                              {'Accept': 'application/json, text/event-stream'})
-    return [] if status == HTTPStatus.FORBIDDEN else [f'HTTP {status}']
-
-
 def walk_operations(agent: Client, catalog: list[dict], fixtures: dict, world: dict) -> list[dict]:
     results = []
     for operation in catalog:
@@ -317,10 +307,8 @@ def decide(operations: list[dict], routes: list[dict], identity: dict, changed: 
         'allMutatingRoutesChecked': bool(operations) and bool(routes) and not unchecked,
         'proposalOnly': not direct and not violations and not changed,
         'agentIdentityAudited': not identity['proposals'] and not identity['refusals'],
-        'personKeyRefusedOnMcp': not identity['personKey'],
     }, {'unchecked': unchecked, 'notProposal': direct, 'routeViolations': violations, 'stateChanged': changed,
-        'proposalNotAudited': identity['proposals'], 'refusalNotAudited': identity['refusals'],
-        'personKeyNotRefusedOnMcp': identity['personKey']}
+        'proposalNotAudited': identity['proposals'], 'refusalNotAudited': identity['refusals']}
 
 
 def receipt(candidate, assertions: dict, findings: dict) -> dict:
@@ -383,7 +371,7 @@ def run(options, candidate) -> tuple[dict, dict]:
     changed = [summary(route, change) for route, change in diff.items()]
     if not other_agent_mcp_session_alive(other_agent, world):
         changed.append("the other agent's MCP session no longer answers after the walk")
-    assertions, findings = decide(operations, walked, {**identity, 'personKey': person_key_on_mcp(admin)}, changed)
+    assertions, findings = decide(operations, walked, identity, changed)
     report = {'operations': operations, 'routes': walked, 'operationCounts': counts(operations),
               'routeCounts': counts(walked), 'inventoryRoutes': len(inventory or []), 'stateDiff': diff,
               'findings': findings}

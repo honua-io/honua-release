@@ -24,7 +24,7 @@ from pathlib import Path
 
 import discovery
 import probes
-from agent_key import AGENT_GRANT, API_KEYS, KeyRequest, admit_granted_key, issue_key
+from agent_key import AGENT_GRANT, API_KEYS, KeyRequest, admit_listed_key, is_admitted, issue_key
 from transport import ExecutionError, Transport
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -309,6 +309,18 @@ def _mint_key(transport, name, grants):
     return issued.id, issued.secret
 
 
+def _admit_agents(target, base_url, keys):
+    """Ask the candidate about the agent keys an earlier process of this run created."""
+    unknown = [name for name, key in keys.items() if AGENT_GRANT in GRANTS[name] and not is_admitted(key)]
+    if not unknown:
+        return
+    transport = Transport(base_url, None, None, ".", {"bootstrap": _bootstrap(target)})
+    listing = transport.get_json(API_KEYS + "/", principal="bootstrap")
+    for name in unknown:
+        if admit_listed_key(listing, keys[name]) is None:
+            raise ExecutionError("resolve journey principals", f"candidate lists no active agent key for {name}")
+
+
 @contextlib.contextmanager
 def discovery_agent_key(target, base_url):
     """An agent key for the setup discovery, which runs before the journey principals exist."""
@@ -357,9 +369,7 @@ def credentials(target, workdir, base_url, *, mint=False, tenant_signing_key=Non
             if (sorted(effective["permissions"]) != sorted(grants) or effective["status"] != "active"
                     or effective["canAuthenticate"] is not True):
                 raise ExecutionError("mint journey principals", "candidate effective permissions differ from fixture grants")
-    for name, key in private["keys"].items():
-        if AGENT_GRANT in GRANTS[name]:
-            admit_granted_key(GRANTS[name], key)
+    _admit_agents(target, base_url, private["keys"])
     resolved.update(private["keys"])
     if tenant_fixture is not None:
         # Subject and role are identical. Only the signed tenant differs; every request gets a

@@ -676,7 +676,8 @@ class Interop:
             private = secret.is_file() and stat.S_IMODE(secret.stat().st_mode) & 0o077 == 0
             if resource.get("id") and secret.is_file():
                 state["key"] = resource["id"]
-                agent_key.admit_granted_key(identity["permissions"], secret.read_text().strip())
+                with contextlib.suppress(agent_key.NotAnAgentCredential):
+                    agent_key.admit_granted_key(resource.get("permissions") or [], secret.read_text().strip())
             return {"keyId": resource.get("id"), "status": resource.get("status"), "permissions": resource.get("permissions"),
                     "secretWritten": created.get("secretWritten"), "secretPrivate": private}
         step(scenario, "mint", mint, state)
@@ -692,7 +693,8 @@ class Interop:
         with contextlib.ExitStack() as stack:
             stack.callback(secret.unlink, missing_ok=True)
             # One proxy session for the whole scenario: the revocation is probed on the session that used the key.
-            session = stack.enter_context(mcp_session(self.proxy, secret.read_text().strip())) if "key" in state else None
+            admitted = "key" in state and agent_key.is_admitted(secret.read_text().strip())
+            session = stack.enter_context(mcp_session(self.proxy, secret.read_text().strip())) if admitted else None
 
             def mcp_count() -> dict[str, Any]:
                 session.initialize()

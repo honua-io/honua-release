@@ -319,6 +319,8 @@ class EndpointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.dict(os.environ, {"HONUA_SERVER_URL": context["binding"]["endpoint"], "E2E_API_KEY": "app"}, clear=True), \
              mock.patch.object(run, "install_suite_client", side_effect=install), \
+             mock.patch.object(rx.AdminApi, "request", return_value=[
+                 {"status": "active", "kind": "agent", "keyPrefix": "proposer-"}]), \
              mock.patch.object(rx, "seed", side_effect=AssertionError("Docker seed on endpoint")), \
              mock.patch.object(rx, "publish_harness", side_effect=AssertionError("publication repeated")), \
              mock.patch.object(rx, "mint_bearer", side_effect=AssertionError("signer in client job")), \
@@ -332,6 +334,22 @@ class EndpointTests(unittest.TestCase):
         self.assertTrue(plan["lifecycle"]["database"]["sslRequired"])
         self.assertEqual(context["bearer"], env["SDKREG_BEARER"])
         self.assertEqual(context["dbPassword"], env["SDKREG_DB_PASSWORD"])
+
+    def test_endpoint_suite_starts_no_client_when_the_prepared_key_is_a_persons(self):
+        manifest, matrix, context, _ = inputs()
+        matrix["cells"] = [cell for cell in matrix["cells"] if cell["driver"] == "pypi-sdk"]
+        rx = run._regression()
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"HONUA_SERVER_URL": context["binding"]["endpoint"], "E2E_API_KEY": "app"}, clear=True), \
+             mock.patch.object(run, "install_suite_client", return_value=(True, "installed", ["client"], {})), \
+             mock.patch.object(rx.AdminApi, "request", return_value=[
+                 {"status": "active", "kind": "standard", "keyPrefix": "proposer-"}]), \
+             mock.patch.object(rx, "run_driver", side_effect=AssertionError("client started")):
+            results = run.run_suite(manifest, matrix, Path(tmp), context)
+        self.assertEqual(len(matrix["cells"]), len(results))
+        for status, detail, _ in results.values():
+            self.assertEqual("fail", status)
+            self.assertIn("no active agent key", detail)
 
 
 if __name__ == "__main__":

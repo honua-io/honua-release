@@ -139,9 +139,11 @@ class RoundResources:
                               request.layer_name, imported["storedSrid"])
 
     def create_key(self, suffix: str, permissions: Iterable[str]) -> tuple[str, str]:
-        issued = issue_key(lambda body: self.stack.json("POST", API_KEYS, json=body)["data"],
-                           KeyRequest(self.name(suffix), tuple(permissions), KEY_LIFETIME_SECONDS))
-        self.keys.append(issued.id)
+        def create(body: dict) -> dict:
+            created = self.stack.json("POST", API_KEYS, json=body)["data"]
+            self.keys.append(created["apiKey"]["id"])
+            return created
+        issued = issue_key(create, KeyRequest(self.name(suffix), tuple(permissions), KEY_LIFETIME_SECONDS))
         return issued.id, issued.secret
 
     def revoke_key(self, key_id: str) -> int:
