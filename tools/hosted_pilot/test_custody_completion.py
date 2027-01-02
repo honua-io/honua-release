@@ -15,6 +15,61 @@ import deploy
 import history_reconciliation
 
 
+def argument(args, name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+class PagedRecoveryStore:
+    """Serves two stored receipts, one per listing page."""
+
+    def __init__(self, payloads, kms_key_id):
+        self.payloads = payloads
+        self.kms_key_id = kms_key_id
+        self.list_calls = []
+        self.head_keys = []
+
+    @property
+    def continuation_tokens(self):
+        return [argument(args, '--continuation-token') for args in self.list_calls]
+
+    def aws(self, *args):
+        operations = {'list-objects-v2': self._list, 'head-object': self._head, 'get-object': self._get}
+        return operations[args[1]](args)
+
+    def _list(self, args):
+        self.list_calls.append(args)
+        first, second = self.payloads
+        if argument(args, '--continuation-token') is None:
+            return {'Contents': [{'Key': first}], 'IsTruncated': True, 'NextContinuationToken': 'page-2-token'}
+        return {'Contents': [{'Key': second}], 'IsTruncated': False}
+
+    def _head(self, args):
+        key = argument(args, '--key')
+        self.head_keys.append(key)
+        return {'VersionId': 'ver-1', 'ContentLength': len(self.payloads[key]),
+                'ServerSideEncryption': 'aws:kms', 'SSEKMSKeyId': self.kms_key_id}
+
+    def _get(self, args):
+        Path(args[-1]).write_bytes(self.payloads[argument(args, '--key')])
+        return {'VersionId': 'ver-1'}
+
+
+def recovery_run_api(argv):
+    path = argv[-1]
+    if '/artifacts?' in path:
+        return json.dumps({'total_count': 2, 'artifacts': [
+            {'id': 1, 'name': 'hosted-pilot-custody-applied-102-1', 'digest': 'sha256:' + 'b' * 64},
+            {'id': 2, 'name': 'hosted-pilot-phase-review-102-1-custody-only', 'digest': 'sha256:' + 'c' * 64},
+        ]}).encode()
+    run_id = int(path.split('/runs/')[1].split('/')[0])
+    return json.dumps({
+        'id': run_id, 'run_attempt': 1, 'head_sha': 'a' * 40,
+        'path': '.github/workflows/hosted-pilot-bootstrap.yml', 'event': 'workflow_dispatch',
+        'head_branch': 'trunk', 'status': 'completed',
+        'conclusion': 'failure' if run_id == 101 else 'success',
+    }).encode()
+
+
 class CustodyCompletionPagination(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -60,66 +115,17 @@ class CustodyCompletionPagination(unittest.TestCase):
             payloads[key] = payload
             keys.append(key)
 
-        list_calls = []
-        head_keys = []
-
-        def aws(*args):
-            if args[:2] == ('s3api', 'list-objects-v2'):
-                list_calls.append(args)
-                if '--continuation-token' not in args:
-                    return {
-                        'Contents': [{'Key': keys[0]}],
-                        'IsTruncated': True,
-                        'NextContinuationToken': 'page-2-token',
-                    }
-                self.assertEqual(args[args.index('--continuation-token') + 1], 'page-2-token')
-                return {'Contents': [{'Key': keys[1]}], 'IsTruncated': False}
-            if args[:2] == ('s3api', 'head-object'):
-                key = args[args.index('--key') + 1]
-                head_keys.append(key)
-                return {
-                    'VersionId': 'ver-1',
-                    'ContentLength': len(payloads[key]),
-                    'ServerSideEncryption': 'aws:kms',
-                    'SSEKMSKeyId': self.binding['kms_key_id'],
-                }
-            if args[:2] == ('s3api', 'get-object'):
-                key = args[args.index('--key') + 1]
-                Path(args[-1]).write_bytes(payloads[key])
-                return {'VersionId': 'ver-1'}
-            raise AssertionError(args)
-
-        def call(argv):
-            path = argv[-1]
-            if '/artifacts?' in path:
-                return json.dumps({
-                    'total_count': 2,
-                    'artifacts': [
-                        {'id': 1, 'name': 'hosted-pilot-custody-applied-102-1', 'digest': 'sha256:' + 'b' * 64},
-                        {'id': 2, 'name': 'hosted-pilot-phase-review-102-1-custody-only', 'digest': 'sha256:' + 'c' * 64},
-                    ],
-                }).encode()
-            run_id = int(path.split('/runs/')[1].split('/')[0])
-            conclusion = 'failure' if run_id == 101 else 'success'
-            return json.dumps({
-                'id': run_id,
-                'run_attempt': 1,
-                'head_sha': 'a' * 40,
-                'path': '.github/workflows/hosted-pilot-bootstrap.yml',
-                'event': 'workflow_dispatch',
-                'head_branch': 'trunk',
-                'status': 'completed',
-                'conclusion': conclusion,
-            }).encode()
+        store = PagedRecoveryStore(payloads, self.binding['kms_key_id'])
 
         with patch.object(history_reconciliation, 'native_artifact', return_value=json.loads(payloads[keys[1]])), \
                 patch.object(history_reconciliation, 'authenticate', return_value=({}, {}, {}, None)):
             result = custody_completion.observe_successful_recovery(
-                self.configuration, self.binding, self.original, self.work, aws=aws, call=call,
+                self.configuration, self.binding, self.original, self.work,
+                aws=store.aws, call=recovery_run_api,
             )
-        self.assertEqual(len(list_calls), 2)
-        self.assertTrue(all('--no-paginate' in args for args in list_calls))
-        self.assertEqual(head_keys, keys)
+        self.assertEqual(store.continuation_tokens, [None, 'page-2-token'])
+        self.assertTrue(all('--no-paginate' in args for args in store.list_calls))
+        self.assertEqual(store.head_keys, keys)
         self.assertEqual(result['successful_recovery']['producer']['runId'], 102)
         self.assertEqual([item['producer']['runId'] for item in result['retained_unsuccessful_completions']], [101])
         self.assertTrue((self.work / 'original-successful-custody.json').exists())
