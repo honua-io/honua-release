@@ -15,7 +15,7 @@ from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
 from .injectors import MISSING_WEBHOOK_SECRET, TargetContext, build_update_request
 from .models import CaseSpec
-from .recovery_clock import task_stop_clock
+from .recovery_clock import ACTION_END, TaskStop, task_stop_clock
 from .service_api import LIVENESS_PATH
 from .update_timeline import UpdateTimeline
 from .waiting import StepTimeout
@@ -159,13 +159,15 @@ class TaskKill(ExperimentProcedure):
 
     def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
         """The time AWS takes to start the experiment is not the product's; both times are kept."""
-        ended = self.experiments.action_ended_at()
-        clock = task_stop_clock(recovery, self.session.outage_tally.first_failure, ended)
+        clock = task_stop_clock(recovery, self.session.outage_tally.first_failure, self.task_stop())
         stopping, stopped = self._stop_times()
         return clock.judged_seconds, {
             "judgedFrom": clock.judged_from, "secondsSinceTaskStopped": clock.since_task_stopped,
             "secondsSinceExperimentRequested": clock.since_requested,
-            "actionEndedAt": ended, "taskStoppingAt": stopping, "taskStoppedAt": stopped}
+            "actionEndedAt": self.experiments.action_ended_at(), "taskStoppingAt": stopping, "taskStoppedAt": stopped}
+
+    def task_stop(self) -> TaskStop:
+        return TaskStop(self.experiments.action_ended_at(), ACTION_END)
 
     def _stop_times(self) -> tuple[Any, Any]:
         try:

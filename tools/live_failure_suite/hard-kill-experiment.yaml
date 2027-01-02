@@ -1,0 +1,177 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The one AWS FIS experiment that kills the server process of a hard-kill gate install without warning.
+  The gate creates it for one install and deletes it after the case.
+
+Parameters:
+  TargetStackName:
+    Type: String
+    AllowedPattern: ^honua-gate-[1-9][0-9]*$
+  TargetClusterArn:
+    Type: String
+    AllowedPattern: ^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:cluster/honua-gate-[1-9][0-9]*-[A-Za-z0-9-]+$
+  TargetServiceName:
+    Type: String
+    AllowedPattern: ^[A-Za-z0-9_-]{1,255}$
+  ServiceHealthAlarmArn:
+    Type: String
+    AllowedPattern: ^arn:aws[a-z-]*:cloudwatch:[a-z0-9-]+:[0-9]{12}:alarm:honua-gate-[1-9][0-9]*-[A-Za-z0-9-]*ops-NoHealthyTargets$
+  ServiceErrorAlarmArn:
+    Type: String
+    AllowedPattern: ^arn:aws[a-z-]*:cloudwatch:[a-z0-9-]+:[0-9]{12}:alarm:honua-gate-[1-9][0-9]*-[A-Za-z0-9-]*ops-Target5xx$
+  PermissionsBoundaryArn:
+    Type: String
+    AllowedPattern: ^arn:aws[a-z-]*:iam::[0-9]{12}:policy/HonuaGateFisBoundary$
+
+Resources:
+  FisLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: {'Fn::Sub': '/honua/${TargetStackName}/fis'}
+      RetentionInDays: 1
+
+  FisExperimentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: {'Fn::Sub': '${TargetStackName}-fis-role'}
+      PermissionsBoundary: {Ref: PermissionsBoundaryArn}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: fis.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {'aws:SourceAccount': {Ref: 'AWS::AccountId'}}
+              ArnLike:
+                aws:SourceArn: {'Fn::Sub': 'arn:${AWS::Partition}:fis:${AWS::Region}:${AWS::AccountId}:experiment/*'}
+      Policies:
+        - PolicyName: find-the-task
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: tag:GetResources
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecs:ListTasks, ecs:DescribeTasks]
+                Resource: '*'
+                Condition: {ArnEquals: {'ecs:cluster': {Ref: TargetClusterArn}}}
+        - PolicyName: kill-the-server
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SendOnlyTheKillDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: {'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWSFIS-Run-Kill-Process'}
+              - Sid: SendToTasksOfThisInstall
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: {'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:managed-instance/*'}
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/HonuaGate: 'true'
+                    aws:ResourceTag/honua:chaos-target: 'true'
+                    aws:ResourceTag/honua:stack-name: {Ref: TargetStackName}
+                  StringLike:
+                    aws:ResourceTag/ECS_TASK_ARN:
+                      Fn::Sub:
+                        - arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*
+                        - ClusterName: {'Fn::Select': [1, {'Fn::Split': ['/', {Ref: TargetClusterArn}]}]}
+              - Sid: FollowTheCommand
+                Effect: Allow
+                Action: [ssm:ListCommands, ssm:CancelCommand]
+                Resource: '*'
+        - PolicyName: stop-alarms
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:DescribeAlarms
+                Resource: [{Ref: ServiceHealthAlarmArn}, {Ref: ServiceErrorAlarmArn}]
+        - PolicyName: experiment-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogDelivery
+                  - logs:GetLogDelivery
+                  - logs:UpdateLogDelivery
+                  - logs:DeleteLogDelivery
+                  - logs:ListLogDeliveries
+                  - logs:DescribeLogGroups
+                  - logs:DescribeResourcePolicies
+                  - logs:PutResourcePolicy
+                Resource: '*'
+        # The denies hold even if a later change widens an allow above. A node without a tag has no value to compare,
+        # which StringNotEquals counts as different.
+        - PolicyName: guardrails
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DenyNonGateTargets
+                Effect: Deny
+                Action: ssm:SendCommand
+                Resource: {'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:*'}
+                Condition: {StringNotEquals: {'aws:ResourceTag/HonuaGate': 'true'}}
+              - Sid: DenyNonChaosTargets
+                Effect: Deny
+                Action: ssm:SendCommand
+                Resource: {'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:*'}
+                Condition: {StringNotEquals: {'aws:ResourceTag/honua:chaos-target': 'true'}}
+              - Sid: DenyOtherInstalls
+                Effect: Deny
+                Action: ssm:SendCommand
+                Resource: {'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:*'}
+                Condition: {StringNotEquals: {'aws:ResourceTag/honua:stack-name': {Ref: TargetStackName}}}
+
+  WorkerKillTemplate:
+    Type: AWS::FIS::ExperimentTemplate
+    Properties:
+      Description: Kill the server process of one running task without warning.
+      RoleArn: {'Fn::GetAtt': [FisExperimentRole, Arn]}
+      StopConditions:
+        - {Source: 'aws:cloudwatch:alarm', Value: {Ref: ServiceHealthAlarmArn}}
+        - {Source: 'aws:cloudwatch:alarm', Value: {Ref: ServiceErrorAlarmArn}}
+      Targets:
+        TargetTasks:
+          ResourceType: aws:ecs:task
+          ResourceTags:
+            HonuaGate: 'true'
+            honua:chaos-target: 'true'
+            honua:stack-name: {Ref: TargetStackName}
+            honua:stack-variant: standard
+          Filters:
+            - {Path: LastStatus, Values: [RUNNING]}
+            - {Path: ClusterArn, Values: [{Ref: TargetClusterArn}]}
+            - {Path: Group, Values: [{'Fn::Sub': 'service:${TargetServiceName}'}]}
+          SelectionMode: COUNT(1)
+      Actions:
+        KillServer:
+          ActionId: aws:ecs:task-kill-process
+          Parameters:
+            processName: Honua.Server
+            # The default is SIGTERM, which is one more graceful stop.
+            signal: SIGKILL
+            # The agent container has killall from its start, so the kill waits for no download.
+            installDependencies: 'false'
+          Targets: {Tasks: TargetTasks}
+      ExperimentOptions:
+        AccountTargeting: single-account
+        EmptyTargetResolutionMode: fail
+      LogConfiguration:
+        LogSchemaVersion: 2
+        CloudWatchLogsConfiguration:
+          LogGroupArn: {'Fn::GetAtt': [FisLogGroup, Arn]}
+      Tags:
+        Name: {'Fn::Sub': '${TargetStackName}-worker-kill'}
+        HonuaGate: 'true'
+        honua:chaos-target: 'true'
+        honua:stack-role: fis-harness
+        honua:stack-variant: standard
+        honua:stack-name: {Ref: TargetStackName}
+        honua:chaos-case: worker_killed_without_warning

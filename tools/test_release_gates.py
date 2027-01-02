@@ -36,6 +36,7 @@ PLANNED_CASES = {
                'clients-through-waf': 'candidate-round', 'live-regression': 'candidate-round'},
     'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
                     'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
+                    'worker_killed_without_warning': 'live-failure-suite',
                     'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
                     'expired_credential': 'live-failure-suite', 'storage_outage': 'live-failure-suite',
                     'storage_throttled': 'live-failure-suite', 'database_connections_exhausted': 'live-failure-suite',
@@ -65,7 +66,7 @@ def every_producer_built() -> dict:
         producer.pop('missing', None)
         producer['state'] = gates.BUILT
     for case in (case for gate in plan['gates'] for case in gate['cases'] if case.pop('missing', None)):
-        case['fault'] = built(case['fault'])
+        case.update({'fault': built(case['fault'])} if 'fault' in case else {})
     return plan
 
 
