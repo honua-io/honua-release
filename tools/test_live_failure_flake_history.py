@@ -104,7 +104,7 @@ def test_escalate_breaches_updates_existing_issue_without_creating_duplicate():
     assert not any(call[:2] == ["issue", "create"] for call in calls)
 
 
-def test_filter_escalations_for_summary_keeps_only_executed_cases():
+def test_filter_escalations_keeps_only_executed_cases():
     report = {
         "status": "FAIL",
         "escalations": [
@@ -113,7 +113,7 @@ def test_filter_escalations_for_summary_keeps_only_executed_cases():
         ],
     }
     summary = _suite_summary([_case_row("ecs_task_kill")])
-    filtered = flake_history.filter_escalations_for_summary(report, summary)
+    filtered = flake_history.filter_escalations(report, [summary])
     assert [item["caseId"] for item in filtered["escalations"]] == ["ecs_task_kill"]
 
 
@@ -227,7 +227,7 @@ def test_escalate_breaches_searches_each_label_case_insensitively():
 @pytest.mark.parametrize("bad_size", [None, 0, -1, 25 * 1024 * 1024 + 1])
 def test_fetch_prior_history_refuses_oversized_or_invalid_artifact_without_downloading(bad_size):
     calls: list[list[str]] = []
-    art = {"id": 500, "name": "live-failure-suite-100-1", "expired": False, "created_at": "2026-12-10T00:00:00Z"}
+    art = {"id": 500, "name": "live-failure-flake-history-100-1", "expired": False, "created_at": "2026-12-10T00:00:00Z"}
     if bad_size is not None:
         art["size_in_bytes"] = bad_size
     fake_gh = _fake_history_gh([{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}], {"100": [art]}, calls=calls)
@@ -236,7 +236,7 @@ def test_fetch_prior_history_refuses_oversized_or_invalid_artifact_without_downl
     assert not any(call[1].endswith("/zip") for call in calls)
 
 
-def test_fetch_prior_history_prefers_small_dedicated_history_artifact_over_large_suite_artifact():
+def test_fetch_prior_history_never_downloads_the_report_of_an_install():
     expected = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1)]}])
     calls: list[list[str]] = []
     fake_gh = _fake_history_gh(

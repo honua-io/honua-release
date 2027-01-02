@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import datetime as dt
 from enum import Enum
 import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -33,7 +34,6 @@ from live_failure_flake_github import (
     HistoryQuery,
     MAX_HISTORY_JSON_BYTES,
     MAX_HISTORY_ZIP_BYTES,
-    SUITE_ARTIFACT_PREFIX,
     WORKFLOW_FILENAME,
     _run_gh,
     escalate_breaches,
@@ -41,8 +41,16 @@ from live_failure_flake_github import (
 )
 from live_failure_suite.cases import CASES
 
+SUITE_REPORT_RE = re.compile(r"live-failure-suite-(\d+)-(\d+)")
 SUITE_SUMMARY_SCHEMA = "honua.live-failure-suite/v1"
 MIN_RETAINED_RUNS = 50
+
+
+@dataclass(frozen=True)
+class SuiteReport:
+    attempt: int
+    install: int
+    summary: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -126,6 +134,23 @@ def summary_to_case_runs(summary: Any, options: RecordOptions) -> dict[str, tupl
     return entries
 
 
+def read_suite_reports(root: Path) -> list[SuiteReport]:
+    """The summary of every install of every attempt of a run, in the order in which the attempts ran."""
+    reports = []
+    for folder in root.iterdir():
+        if (name := SUITE_REPORT_RE.fullmatch(folder.name)) is None:
+            continue
+        path = folder / "summary.json"
+        if not path.is_file():
+            print(f"::warning::{folder.name} has no summary.json, so no case of it is recorded", file=sys.stderr)
+            continue
+        summary = require_mapping(json.loads(path.read_text(encoding="utf-8")), folder.name, FlakeBudgetError)
+        reports.append(SuiteReport(attempt=int(name[2]), install=int(name[1]), summary=summary))
+    if not reports:
+        raise FlakeBudgetError("no install of this run wrote a summary.json")
+    return sorted(reports, key=lambda report: (report.attempt, report.install))
+
+
 def _index_prior_cases(prior_history: Any) -> dict[str, dict[str, Any]]:
     if prior_history is None:
         return {}
@@ -183,30 +208,28 @@ def append_run_history(prior_history: Any, summary: Any, options: RecordOptions)
             {"caseId": case_id, "currentDefinitionSha256": definition_sha, "admittedGating": False, "runs": []},
         )
         case_entry["currentDefinitionSha256"] = definition_sha
-        case_entry["runs"].append(run_entry)
+        if all(run.get("runId") != run_entry["runId"] for run in case_entry["runs"]):
+            case_entry["runs"].append(run_entry)
     cases = [_finalize_case(entry, idx, options.config) for idx, entry in enumerate(cases_by_id.values())]
     return {"schema": HISTORY_SCHEMA, "cases": cases}
 
 
-def filter_escalations_for_summary(report: Any, summary: Any) -> dict[str, Any]:
+def append_reports(prior_history: Any, reports: list[SuiteReport], options: RecordOptions) -> Any:
+    history = prior_history
+    for report in reports:
+        attempt = replace(options, run_id=f"{options.run_id}-{report.attempt}")
+        history = append_run_history(history, report.summary, attempt)
+    return history
+
+
+def filter_escalations(report: Any, summaries: list[dict[str, Any]]) -> dict[str, Any]:
     raw_report = require_mapping(report, "report", FlakeBudgetError)
     escalations = raw_report.get("escalations")
     if escalations is None:
         return dict(raw_report)
     if not isinstance(escalations, list):
         raise FlakeBudgetError("report.escalations: expected list")
-    raw_summary = require_mapping(summary, "summary", FlakeBudgetError)
-    cases = raw_summary.get("cases")
-    if not isinstance(cases, list):
-        raise FlakeBudgetError("summary.cases: expected list")
-    executed = {
-        require_nonempty_str(
-            require_mapping(case, f"summary.cases[{idx}]", FlakeBudgetError).get("caseId"),
-            f"summary.cases[{idx}].caseId",
-            FlakeBudgetError,
-        )
-        for idx, case in enumerate(cases)
-    }
+    executed = {case.get("caseId") for summary in summaries for case in summary["cases"]}
     filtered = [
         entry for idx, item in enumerate(escalations)
         if (entry := require_mapping(item, f"report.escalations[{idx}]", FlakeBudgetError)).get("caseId") in executed
@@ -218,27 +241,25 @@ def _load_prior_history(args: argparse.Namespace) -> Any:
     if args.prior_history is not None:
         return json.loads(args.prior_history.read_text(encoding="utf-8"))
     if args.fetch_github_repo:
-        query = HistoryQuery(args.fetch_github_repo, args.current_run_id or "", args.current_attempt)
+        query = HistoryQuery(args.fetch_github_repo, args.run_id, args.attempt)
         return fetch_prior_history(query)
     return None
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
     config = load_config(json.loads(args.config.read_text(encoding="utf-8")))
-    summary = json.loads(args.summary.read_text(encoding="utf-8"))
+    reports = read_suite_reports(args.reports)
     prior = _load_prior_history(args)
     recorded_at = args.recorded_at or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     options = RecordOptions(run_id=args.run_id, recorded_at=recorded_at, config=config)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(append_run_history(prior, summary, options), indent=2) + "\n", encoding="utf-8")
+    args.out.write_text(json.dumps(append_reports(prior, reports, options), indent=2) + "\n", encoding="utf-8")
     return 0
 
 
 def _cmd_escalate(args: argparse.Namespace) -> int:
     report = json.loads(args.report.read_text(encoding="utf-8"))
-    if args.summary is not None:
-        summary = json.loads(args.summary.read_text(encoding="utf-8"))
-        report = filter_escalations_for_summary(report, summary)
+    report = filter_escalations(report, [found.summary for found in read_suite_reports(args.reports)])
     escalate_breaches(report, args.run_url)
     return 0
 
@@ -246,20 +267,19 @@ def _cmd_escalate(args: argparse.Namespace) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    rec = sub.add_parser("record", help="Append a live failure suite summary into run history.")
+    rec = sub.add_parser("record", help="Append the live failure suite reports of a run to the run history.")
     rec.add_argument("--config", type=Path, required=True)
-    rec.add_argument("--summary", type=Path, required=True)
+    rec.add_argument("--reports", type=Path, required=True)
     rec.add_argument("--run-id", required=True)
     rec.add_argument("--recorded-at", default="")
     rec.add_argument("--prior-history", type=Path)
     rec.add_argument("--fetch-github-repo", default="")
-    rec.add_argument("--current-run-id", default="")
-    rec.add_argument("--current-attempt", type=int, default=1)
+    rec.add_argument("--attempt", type=int, default=1)
     rec.add_argument("--out", type=Path, required=True)
     rec.set_defaults(handler=_cmd_record)
     esc = sub.add_parser("escalate", help="Open or update tracking issues for flake-budget breaches.")
     esc.add_argument("--report", type=Path, required=True)
-    esc.add_argument("--summary", type=Path)
+    esc.add_argument("--reports", type=Path, required=True)
     esc.add_argument("--run-url", required=True)
     esc.set_defaults(handler=_cmd_escalate)
     return parser
@@ -284,16 +304,18 @@ __all__ = [
     "MAX_HISTORY_ZIP_BYTES",
     "MIN_RETAINED_RUNS",
     "RecordOptions",
-    "SUITE_ARTIFACT_PREFIX",
+    "SuiteReport",
     "SUITE_SUMMARY_SCHEMA",
     "WORKFLOW_FILENAME",
     "_run_gh",
+    "append_reports",
     "append_run_history",
     "case_definition_sha256",
     "escalate_breaches",
     "fetch_prior_history",
-    "filter_escalations_for_summary",
+    "filter_escalations",
     "main",
+    "read_suite_reports",
     "summary_to_case_runs",
 ]
 

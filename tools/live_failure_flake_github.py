@@ -28,7 +28,6 @@ GH_MIN_WAIT_SECONDS = 0.01
 GH_TIMEOUT_SECONDS = 60.0
 WORKFLOW_FILENAME = "live-failure-suite.yml"
 HISTORY_ARTIFACT_PREFIX = "live-failure-flake-history-"
-SUITE_ARTIFACT_PREFIX = "live-failure-suite-"
 
 GhRunner = Callable[[list[str]], bytes]
 
@@ -117,13 +116,10 @@ def _extract_history_from_zip(raw_zip: bytes) -> dict[str, Any] | None:
         raise FlakeBudgetError(f"prior run-history.json is unreadable: {exc}") from None
 
 
-def _artifact_attempt(name: str, run_id: str) -> tuple[int, bool] | None:
-    for prefix, dedicated in ((HISTORY_ARTIFACT_PREFIX, True), (SUITE_ARTIFACT_PREFIX, False)):
-        full = f"{prefix}{run_id}-"
-        suffix = name[len(full):] if name.startswith(full) else ""
-        if suffix.isdigit() and int(suffix) >= 1:
-            return int(suffix), dedicated
-    return None
+def _artifact_attempt(name: str, run_id: str) -> int | None:
+    full = f"{HISTORY_ARTIFACT_PREFIX}{run_id}-"
+    suffix = name[len(full):] if name.startswith(full) else ""
+    return int(suffix) if suffix.isdigit() and int(suffix) >= 1 else None
 
 
 def _artifact_recency(artifact: dict[str, Any]) -> tuple[str, int]:
@@ -133,15 +129,13 @@ def _artifact_recency(artifact: dict[str, Any]) -> tuple[str, int]:
 def _run_artifacts(ctx: _GhContext, run_id: str, max_attempt: int | None = None) -> list[dict[str, Any]]:
     endpoint = f"repos/{ctx.repo}/actions/runs/{run_id}/artifacts?per_page=100"
     payload = json.loads(ctx.gh_call(["api", endpoint]).decode("utf-8"))
-    by_attempt: dict[int, tuple[bool, int, dict[str, Any]]] = {}
+    by_attempt: dict[int, dict[str, Any]] = {}
     for item in payload.get("artifacts") or []:
-        parsed = None if item.get("expired") else _artifact_attempt(str(item.get("name", "")), run_id)
-        if parsed is None or (max_attempt is not None and parsed[0] >= max_attempt):
+        attempt = None if item.get("expired") else _artifact_attempt(str(item.get("name", "")), run_id)
+        if attempt is None or (max_attempt is not None and attempt >= max_attempt):
             continue
-        rank = (parsed[1], int(item.get("id") or 0))
-        if parsed[0] not in by_attempt or rank > by_attempt[parsed[0]][:2]:
-            by_attempt[parsed[0]] = (rank[0], rank[1], item)
-    return [by_attempt[att][2] for att in sorted(by_attempt, reverse=True)]
+        by_attempt[attempt] = max(by_attempt.get(attempt, item), item, key=lambda found: int(found.get("id") or 0))
+    return [by_attempt[attempt] for attempt in sorted(by_attempt, reverse=True)]
 
 
 def _load_artifact_history(ctx: _GhContext, artifact: dict[str, Any]) -> dict[str, Any] | None:

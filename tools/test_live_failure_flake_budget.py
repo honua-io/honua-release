@@ -383,14 +383,25 @@ def _install_gh_stub(bin_dir: Path, state: dict, calls_log: Path) -> None:
     gh.chmod(0o755)
 
 
-def _workflow_steps() -> tuple[dict, dict]:
+def _flake_job() -> dict:
     import yaml
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/live-failure-suite.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["live-failure-suite"]["steps"]
-    flake_step = next(step for step in steps if "tools/live_failure_flake_budget.py" in str(step.get("run", "")))
-    verdict_step = next(step for step in steps if step.get("name") == "Enforce fail-closed suite verdict")
-    return flake_step, verdict_step
+    return workflow["jobs"]["flake-budget"]
+
+
+def _flake_step() -> dict:
+    return next(step for step in _flake_job()["steps"] if "tools/live_failure_flake_budget.py" in str(step.get("run", "")))
+
+
+def _write_report(run_root: Path, name: str, rows: list[dict], overall: str = "pass") -> None:
+    folder = run_root / "live-failure-reports" / f"live-failure-suite-{name}"
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text(json.dumps(_suite_summary(rows, overall)), encoding="utf-8")
+
+
+def _recorded_history(run_root: Path) -> dict:
+    return json.loads((run_root / "flake-budget" / "run-history.json").read_text(encoding="utf-8"))
 
 
 def _run_workflow_step(step: dict, run_root: Path, gh_state: dict) -> tuple[int, Path, Path]:
@@ -418,54 +429,47 @@ def _run_workflow_step(step: dict, run_root: Path, gh_state: dict) -> tuple[int,
 
 
 def test_live_failure_workflow_wires_run_history_and_flake_budget():
-    import yaml
-
-    workflow = yaml.safe_load((ROOT / ".github/workflows/live-failure-suite.yml").read_text(encoding="utf-8"))
-    assert workflow["permissions"]["actions"] == "read"
-    assert workflow["permissions"]["issues"] == "write"
-    steps = workflow["jobs"]["live-failure-suite"]["steps"]
-    names = [step.get("name", "") for step in steps]
-    flake_idx = next(i for i, step in enumerate(steps) if "tools/live_failure_flake_budget.py" in str(step.get("run", "")))
-    history_upload_idx = next(
-        i for i, step in enumerate(steps)
-        if "upload-artifact" in str(step.get("uses", ""))
-        and "live-failure-flake-history-" in str((step.get("with") or {}).get("name", ""))
-    )
-    upload_idx = next(
-        i for i, step in enumerate(steps)
-        if "upload-artifact" in str(step.get("uses", ""))
-        and "live-failure-suite-" in str((step.get("with") or {}).get("name", ""))
-    )
-    verdict_idx = names.index("Enforce fail-closed suite verdict")
-    assert flake_idx < history_upload_idx < upload_idx < verdict_idx
-    assert steps[history_upload_idx]["with"]["retention-days"] == 90
-    flake_step = steps[flake_idx]
-    assert flake_step.get("timeout-minutes") == 5
-    assert "always()" in str(flake_step.get("if", ""))
-    assert "tools/live_failure_flake_history.py record" in flake_step["run"]
-    assert "--current-run-id" in flake_step["run"]
-    assert "--current-attempt" in flake_step["run"]
-    assert "contracts/live-failure-flake-budget.json" in flake_step["run"]
-    assert "tools/live_failure_flake_history.py escalate" in flake_step["run"]
-    assert '--summary "$SUMMARY_FILE"' in flake_step["run"]
-    assert "any tracked case breaching its budget blocks the suite" in flake_step["run"]
-    assert "flake-budget-report.json" in steps[verdict_idx]["run"]
+    job = _flake_job()
+    assert job["needs"] == "live-failure-suite" and "strategy" not in job
+    assert job["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
+    condition = " ".join(job["if"].split())
+    assert condition.startswith("always() && needs.live-failure-suite.result != 'skipped' && !inputs.soak_dry_run")
+    assert "inputs.case_set != 'soak' && inputs.case_set != 'soak-verdict'" in condition
+    [download] = [step["run"] for step in job["steps"] if "gh run download" in str(step.get("run"))]
+    assert "--pattern 'live-failure-suite-*'" in download and '"$RUNNER_TEMP/live-failure-reports"' in download
+    [upload] = [step for step in job["steps"] if "upload-artifact" in str(step.get("uses"))]
+    assert upload["if"] == "always()" and upload["with"]["path"].endswith("/flake-budget/run-history.json")
+    assert upload["with"]["name"] == "live-failure-flake-history-${{ github.run_id }}-${{ github.run_attempt }}"
+    assert "any tracked case breaching its budget blocks the suite" in _flake_step()["run"]
 
 
 def test_live_failure_workflow_flake_step_bootstraps_first_run(tmp_path):
-    flake_step, verdict_step = _workflow_steps()
-    suite_dir = tmp_path / "live-failure-suite"
-    suite_dir.mkdir(parents=True)
-    (suite_dir / "summary.json").write_text(json.dumps(_suite_summary([_case_row("ecs_task_kill")])), encoding="utf-8")
-    rc, summary_md, _ = _run_workflow_step(flake_step, tmp_path, {"runs": []})
+    _write_report(tmp_path, "101-1", [_case_row("ecs_task_kill")])
+    rc, summary_md, _ = _run_workflow_step(_flake_step(), tmp_path, {"runs": []})
     assert rc == 0
-    history = json.loads((suite_dir / "run-history.json").read_text(encoding="utf-8"))
+    history = _recorded_history(tmp_path)
     assert history["schema"] == flake_budget.HISTORY_SCHEMA
     assert len(history["cases"][0]["runs"]) == 1
-    assert json.loads((suite_dir / "flake-budget-report.json").read_text(encoding="utf-8"))["status"] == "PASS"
+    report = json.loads((tmp_path / "flake-budget" / "flake-budget-report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "PASS"
     assert "Soak / Entry Cases (1)" in summary_md.read_text(encoding="utf-8")
-    verdict_rc, _, _ = _run_workflow_step(verdict_step, tmp_path, {"runs": []})
-    assert verdict_rc == 0
+
+
+def test_one_history_keeps_the_cases_of_installs_side_by_side_and_of_a_rerun(tmp_path):
+    _write_report(tmp_path, "10101-1", [_case_row("ecs_task_kill")])
+    _write_report(tmp_path, "10102-1", [_case_row("database_failover", status="unexpected_fail")], "fail")
+    _write_report(tmp_path, "10102-2", [_case_row("database_failover")])
+    (tmp_path / "live-failure-reports" / "live-failure-suite-10103-1").mkdir()
+    assert _run_workflow_step(_flake_step(), tmp_path, {"current_run_id": "101", "current_attempt": "2"})[0] == 0
+    recorded = _recorded_history(tmp_path)
+    expected = {"ecs_task_kill": [("101-1", "pass")], "database_failover": [("101-1", "fail"), ("101-2", "pass")]}
+    assert {case["caseId"]: [(run["runId"], run["verdict"]) for run in case["runs"]] for case in recorded["cases"]} == expected
+
+
+def test_a_run_without_any_summary_cannot_pass_the_flake_budget(tmp_path):
+    (tmp_path / "live-failure-reports" / "live-failure-suite-101-1").mkdir(parents=True)
+    assert _run_workflow_step(_flake_step(), tmp_path, {"runs": []})[0] == 1
+    assert not (tmp_path / "flake-budget" / "run-history.json").exists()
 
 
 def _artifact_meta(artifact_id: int, name: str, size: int = 512) -> dict:
@@ -475,7 +479,6 @@ def _artifact_meta(artifact_id: int, name: str, size: int = 512) -> dict:
 def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path):
     import live_failure_flake_history as flake_history
 
-    flake_step, verdict_step = _workflow_steps()
     sha = flake_history.case_definition_sha256("ecs_task_kill")
     prior = _history([{
         "caseId": "ecs_task_kill",
@@ -484,20 +487,18 @@ def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path
         "runs": [_make_run(1, "pass", definitionSha256=sha), _make_run(2, "fail", definitionSha256=sha),
                  _make_run(3, "pass", definitionSha256=sha), _make_run(4, "pass", definitionSha256=sha)],
     }])
-    suite_dir = tmp_path / "live-failure-suite"
-    suite_dir.mkdir(parents=True)
-    (suite_dir / "summary.json").write_text(json.dumps(_suite_summary([_case_row("ecs_task_kill")])), encoding="utf-8")
+    _write_report(tmp_path, "102-1", [_case_row("ecs_task_kill")])
     gh_state = {
         "current_run_id": "102",
         "runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}],
-        "artifacts": [_artifact_meta(999, "live-failure-suite-100-1", 1024)],
+        "artifacts": [_artifact_meta(999, "live-failure-flake-history-100-1", 1024)],
         "zip_files": {"run-history.json": prior},
         "open_issues": [],
         "labels": ["area/ci", "rc.3"],
     }
-    rc, summary_md, calls_log = _run_workflow_step(flake_step, tmp_path, gh_state)
+    rc, summary_md, calls_log = _run_workflow_step(_flake_step(), tmp_path, gh_state)
     assert rc == 1
-    report = json.loads((suite_dir / "flake-budget-report.json").read_text(encoding="utf-8"))
+    report = json.loads((tmp_path / "flake-budget" / "flake-budget-report.json").read_text(encoding="utf-8"))
     assert report["status"] == "FAIL" and [c["caseId"] for c in report["budgetBreachingCases"]] == ["ecs_task_kill"]
     assert "Budget-Breaching Cases (1)" in summary_md.read_text(encoding="utf-8")
     gh_calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
@@ -506,23 +507,18 @@ def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path
     ]
     create_calls = [c for c in gh_calls if c[:2] == ["issue", "create"]]
     assert len(create_calls) == 1 and "Flake budget breach: ecs_task_kill" in create_calls[0]
-    assert _run_workflow_step(verdict_step, tmp_path, gh_state)[0] == 1
 
 
 def test_live_failure_workflow_flake_step_fails_closed_on_history_api_error(tmp_path):
-    flake_step, _ = _workflow_steps()
-    suite_dir = tmp_path / "live-failure-suite"
-    suite_dir.mkdir(parents=True)
-    (suite_dir / "summary.json").write_text(json.dumps(_suite_summary([_case_row("ecs_task_kill")])), encoding="utf-8")
-    rc, _, _ = _run_workflow_step(flake_step, tmp_path, {"fail_api": True, "current_run_id": "103"})
+    _write_report(tmp_path, "103-1", [_case_row("ecs_task_kill")])
+    rc, _, _ = _run_workflow_step(_flake_step(), tmp_path, {"fail_api": True, "current_run_id": "103"})
     assert rc == 1
-    assert not (suite_dir / "run-history.json").exists()
+    assert not (tmp_path / "flake-budget" / "run-history.json").exists()
 
 
 def test_live_failure_workflow_prior_breach_blocks_without_commenting_unexecuted_case(tmp_path):
     import live_failure_flake_history as flake_history
 
-    flake_step, _ = _workflow_steps()
     sha_failover = flake_history.case_definition_sha256("database_failover")
     prior = _history([{
         "caseId": "database_failover",
@@ -530,9 +526,7 @@ def test_live_failure_workflow_prior_breach_blocks_without_commenting_unexecuted
         "admittedGating": True,
         "runs": [_make_run(1, "fail", dataLossDetected=True, definitionSha256=sha_failover)],
     }])
-    suite_dir = tmp_path / "live-failure-suite"
-    suite_dir.mkdir(parents=True)
-    (suite_dir / "summary.json").write_text(json.dumps(_suite_summary([_case_row("ecs_task_kill")])), encoding="utf-8")
+    _write_report(tmp_path, "104-1", [_case_row("ecs_task_kill")])
     gh_state = {
         "current_run_id": "104",
         "runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}],
@@ -541,7 +535,7 @@ def test_live_failure_workflow_prior_breach_blocks_without_commenting_unexecuted
         "open_issues": [{"number": 88, "title": "Flake budget breach: database_failover"}],
         "labels": ["flake-budget-breach", "area/ci", "rc.3"],
     }
-    rc, _, calls_log = _run_workflow_step(flake_step, tmp_path, gh_state)
+    rc, _, calls_log = _run_workflow_step(_flake_step(), tmp_path, gh_state)
     assert rc == 1
     gh_calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
     assert not any(call[:1] == ["issue"] for call in gh_calls)
@@ -550,36 +544,31 @@ def test_live_failure_workflow_prior_breach_blocks_without_commenting_unexecuted
 def test_live_failure_workflow_rerun_attempt_preserves_attempt_one_failure(tmp_path):
     import live_failure_flake_history as flake_history
 
-    flake_step, _ = _workflow_steps()
     sha = flake_history.case_definition_sha256("ecs_task_kill")
     run99_history = _history([{
         "caseId": "ecs_task_kill", "currentDefinitionSha256": sha, "admittedGating": False,
         "runs": [_make_run(1, "pass", runId="99-1", definitionSha256=sha)],
     }])
-    suite_dir = tmp_path / "live-failure-suite"
-    suite_dir.mkdir(parents=True)
     art99 = {**_artifact_meta(990, "live-failure-flake-history-99-1"), "created_at": "2026-12-09T00:00:00Z"}
-    (suite_dir / "summary.json").write_text(
-        json.dumps(_suite_summary([_case_row("ecs_task_kill", status="unexpected_fail")], overall="fail")), encoding="utf-8")
-    rc1, _, _ = _run_workflow_step(flake_step, tmp_path, {
+    _write_report(tmp_path, "100-1", [_case_row("ecs_task_kill", status="unexpected_fail")], "fail")
+    rc1, _, _ = _run_workflow_step(_flake_step(), tmp_path, {
         "current_run_id": "100", "current_attempt": "1",
         "runs": [{"id": 99, "updated_at": "2026-12-09T00:00:00Z"}],
         "artifacts_by_run": {"99": [art99]},
         "zip_files_by_artifact": {"990": {"run-history.json": run99_history}},
     })
     assert rc1 == 0
-    attempt1_history = json.loads((suite_dir / "run-history.json").read_text(encoding="utf-8"))
+    attempt1_history = _recorded_history(tmp_path)
     assert [(r["runId"], r["verdict"]) for r in attempt1_history["cases"][0]["runs"]] == [("99-1", "pass"), ("100-1", "fail")]
-    (suite_dir / "summary.json").write_text(
-        json.dumps(_suite_summary([_case_row("ecs_task_kill", status="pass")], overall="pass")), encoding="utf-8")
-    rc2, _, _ = _run_workflow_step(flake_step, tmp_path, {
+    _write_report(tmp_path, "100-2", [_case_row("ecs_task_kill")])
+    rc2, _, _ = _run_workflow_step(_flake_step(), tmp_path, {
         "current_run_id": "100", "current_attempt": "2",
         "runs": [{"id": 99, "updated_at": "2026-12-09T00:00:00Z"}],
         "artifacts_by_run": {"99": [art99], "100": [_artifact_meta(1001, "live-failure-flake-history-100-1", 640)]},
         "zip_files_by_artifact": {"990": {"run-history.json": run99_history}, "1001": {"run-history.json": attempt1_history}},
     })
     assert rc2 == 0
-    attempt2_history = json.loads((suite_dir / "run-history.json").read_text(encoding="utf-8"))
+    attempt2_history = _recorded_history(tmp_path)
     assert [(r["runId"], r["verdict"]) for r in attempt2_history["cases"][0]["runs"]] == [
         ("99-1", "pass"), ("100-1", "fail"), ("100-2", "pass"),
     ]
