@@ -369,7 +369,7 @@ class World:
 
     def find(self, rule: str, **facts: Any) -> None:
         self.findings.append({
-            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning", "title": f"A {rule} finding",
+            "id": f"{rule}-{len(self.findings):032x}", "rule": rule, "severity": "warning", "title": f"A {rule} finding",
             "explanation": "", "subject": {}, "evidenceRefs": [], "detectedAt": self.time.utc().isoformat(), **facts})
 
     def report_watchdog_stage(self, stage: str, incident: str = "incident-1") -> None:

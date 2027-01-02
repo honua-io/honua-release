@@ -116,6 +116,9 @@ def _check_ops_inbox(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
         detail = ("; ".join([f"unexpected ops-inbox entries: {', '.join(unexpected)}", *records])
                   if unexpected else "ops inbox stayed quiet")
         return AssertionResult("ops_inbox_entry", True, not unexpected, detail, list(entries))
+    if obs.repeated_inbox_kinds:
+        detail = "; ".join(f"{count} ops-inbox entries '{kind}' for one fault" for kind, count in obs.repeated_inbox_kinds.items())
+        return AssertionResult("ops_inbox_entry", True, False, detail, list(entries))
     ok = expected in entries
     detail = (
         f"found expected ops-inbox entry '{expected}'"

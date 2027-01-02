@@ -213,6 +213,7 @@ class CaseObservation:
     rig_faults: tuple[str, ...] = ()
     # The entries the case answers for, in full and redacted.
     ops_inbox_records: tuple[dict[str, Any], ...] = ()
+    repeated_inbox_kinds: dict[str, int] = field(default_factory=dict)
     phases: tuple[dict[str, Any], ...] = ()
 
     @property

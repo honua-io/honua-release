@@ -6,6 +6,7 @@ import json
 from typing import Any, Iterable
 
 from .assertions import inbox_kind, ops_inbox_kinds_between
+from .case_rules import ONE_ENTRY_PER_FAULT_KINDS
 from .models import WATCHDOG_RECOVERED_TITLE, WATCHDOG_RULE
 from .service_api import ServiceApi, ServiceError
 from .waiting import Deadline, StepTimeout
@@ -33,6 +34,13 @@ def inbox_record(entry: dict[str, Any]) -> dict[str, Any]:
 
 def distinct_kinds(entries: Iterable[dict[str, Any]]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(map(inbox_kind, entries)))
+
+
+def repeated_kinds(entries: list[dict[str, Any]]) -> dict[str, int]:
+    """The kinds that told the operator of one fault more than once, and how often. Takes unredacted entries: redaction
+    makes every id of the server the same."""
+    ids = {kind: {entry["id"] for entry in entries if inbox_kind(entry) == kind} for kind in ONE_ENTRY_PER_FAULT_KINDS}
+    return {kind: len(found) for kind, found in ids.items() if len(found) > 1}
 
 
 def described(record: dict[str, Any]) -> str:

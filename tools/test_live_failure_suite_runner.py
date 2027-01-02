@@ -483,6 +483,27 @@ def test_a_missing_inbox_entry_is_red():
     red(subject.run("database_failover"), "missing expected ops-inbox entry 'rds-failover'")
 
 
+@pytest.mark.parametrize("case_id", ["bad_config_push", "bad_image_deploy", "upgrade_bad_config", "upgrade_bad_image"])
+@pytest.mark.parametrize(("same_entry", "overall"), [(True, "pass"), (False, "fail")])
+def test_an_undone_release_is_one_entry_whose_title_may_change(case_id, same_entry, overall):
+    rule = "ecs-deployment-failed"
+    subject = lab(HA)
+    report = subject.world.find
+
+    def report_and_follow_up(reported, **facts):
+        report(reported, **facts)
+        if reported == rule:
+            entry = subject.world.findings[-1]
+            follow_up = {**entry, "title": "It is over"} | ({} if same_entry else {"id": f"{rule}-{'f' * 32}"})
+            subject.world.time.after(60, lambda: subject.world.findings.append(follow_up))
+
+    subject.world.find = report_and_follow_up
+    summary = subject.run(case_id)
+    assert summary.overall == overall
+    if not same_entry:
+        red(summary, f"2 ops-inbox entries '{rule}' for one fault")
+
+
 def test_an_unexpected_inbox_entry_is_red():
     subject = lab()
     subject.world.time.after(100, lambda: subject.world.find("job-failed"))
