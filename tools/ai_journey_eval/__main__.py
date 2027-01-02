@@ -158,7 +158,7 @@ def run(arguments: argparse.Namespace) -> int:
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
     seal_campaign(arguments.output)
-    return _write_report([arguments.output])
+    return _sealed_report_of(arguments.output)
 
 
 def _keep_crash(output: Path, name: str) -> None:
@@ -196,7 +196,7 @@ def retry(arguments: argparse.Namespace) -> int:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
     seal_campaign(output)
-    return _write_report([output])
+    return _sealed_report_of(output)
 
 
 def _require_same_kinds_of_task(header: dict, task_set: TaskSet) -> None:
@@ -233,7 +233,7 @@ def rescore(arguments: argparse.Namespace) -> int:
                **_about_tasks(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     seal_campaign(arguments.output)
-    return _write_report([arguments.output])
+    return _sealed_report_of(arguments.output)
 
 
 def _sealed_report(trials: list[dict], held_out: frozenset[str]) -> dict:
@@ -273,14 +273,18 @@ def _rescored_from(directories: list[Path]) -> dict[str, str]:
     return {name: plan['rescoredFrom'] for name, plan in plans.items() if plan.get('rescoredFrom')}
 
 
-def report(arguments: argparse.Namespace) -> int:
+def _candidate_binding(arguments: argparse.Namespace) -> CandidateBinding | None:
     if not arguments.lock:
-        return _write_report(arguments.directories, reveal_held_out=arguments.reveal_held_out)
-    binding = CandidateBinding(arguments.lock.read_bytes(), arguments.skill_sha256, arguments.evidence_url)
-    return _write_report(arguments.directories, reveal_held_out=arguments.reveal_held_out, binding=binding)
+        return None
+    return CandidateBinding(arguments.lock.read_bytes(), arguments.skill_sha256, arguments.evidence_url)
 
 
-def _write_report(directories: list[Path], *, reveal_held_out: bool = False, binding: CandidateBinding | None = None) -> int:
+def _sealed_report_of(directory: Path) -> int:
+    return report(argparse.Namespace(directories=[directory], reveal_held_out=False, lock=None))
+
+
+def report(arguments: argparse.Namespace) -> int:
+    directories, binding = arguments.directories, _candidate_binding(arguments)
     last = directories[-1]
     (last / CASE_RESULTS_FILE).unlink(missing_ok=True)
     seals = {str(directory): require_unchanged(directory) for directory in directories}
@@ -290,7 +294,7 @@ def _write_report(directories: list[Path], *, reveal_held_out: bool = False, bin
         result = {'verdict': INVALID, 'problems': problems, 'models': {}}
     elif not terms.held_out or execution_problems(planned, trials):
         result = judge(planned, trials, terms)
-    elif reveal_held_out:
+    elif arguments.reveal_held_out:
         result = _revealed_report(planned, trials, terms)
     else:
         result = _sealed_report(trials, terms.held_out)
@@ -302,7 +306,7 @@ def _write_report(directories: list[Path], *, reveal_held_out: bool = False, bin
     header = plans[-1]
     result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
                'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(
-                   terms.taught if reveal_held_out else terms.taught - terms.held_out),
+                   terms.taught if arguments.reveal_held_out else terms.taught - terms.held_out),
                'rescoredFrom': _rescored_from(directories),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
                'scoringChangedAfterResults': header.get('changedAfterResults', []), 'limits': header.get('limits', []),
