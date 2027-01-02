@@ -249,6 +249,17 @@ jobs:
           path: ${{ runner.temp }}/expected-ga-boot/
           if-no-files-found: ignore
 
+  # The release verdict finds a failed night of a candidate's server by the name of this job.
+  candidate_server:
+    needs: resolve
+    if: needs.resolve.outputs.no_candidate_yet != 'true'
+    name: Candidate server ${{ needs.resolve.outputs.server_image }} source ${{ needs.resolve.outputs.server_sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "Every later job of this night tests the server in the name of this job."
+
   # honua-release#386: the night produces the protocol-certification ledger for the candidate it
   # resolved. Catalog staging, every producer run, the honua-evidence aggregation and the binding
   # are this job's own outputs; nothing is hand-dispatched and no repository variable is read or

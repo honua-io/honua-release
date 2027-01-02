@@ -165,6 +165,28 @@ def test_advertised_ga_keys_selection():
     assert {e["key"] for e in ga.advertised_ga_keys(matrix)} == {"serve.wfs"}
 
 
+def test_non_ga_status_excluded_even_with_implemented_maturity():
+    matrix = {"capabilities": [
+        {**_entry("serve.wfs"), "status": "live"},
+        {**_entry("serve.i3s-scene", implemented=16, proving=68), "status": "experimental"},
+        {**_entry("serve.wmts", implemented=1, proving=10), "status": "preview"},
+        {**_entry("scene.catalog", implemented=9, proving=10), "status": "deferred"},
+        {**_entry("admin.multi-tenancy", implemented=7, proving=10), "status": "internal"},
+        {**_entry("analytics.future", implemented=3, proving=10), "status": "roadmap"},
+    ]}
+    assert {e["key"] for e in ga.advertised_ga_keys(matrix)} == {"serve.wfs"}
+    rows, overall = ga.evaluate_ga_surface(matrix, min_proving_tests=5)
+    assert overall == "pass" and [r["key"] for r in rows] == ["serve.wfs"]
+
+
+def test_committed_matrix_excludes_experimental_i3s_from_advertised_ga():
+    import json
+    matrix_path = ga.REPO_ROOT / "certification/sources/server/capability-matrix.v1.json"
+    matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
+    keys = {e["key"] for e in ga.advertised_ga_keys(matrix)}
+    assert "serve.i3s-scene" not in keys
+
+
 if __name__ == "__main__":
     import traceback
 

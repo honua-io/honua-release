@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import json
 import math
 import re
+import threading
+import uuid
 from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
@@ -19,6 +21,8 @@ FAILED = 3
 CANCELLED = 4
 # An import of the tests' usual size keeps its task busy for this long, well past the end of a stopped task.
 JOB_SECONDS = 400.0
+# The server lists this many of a job's latest events when nobody asks for more.
+USUAL_JOB_EVENTS = 50
 # One task takes imports until it is full, before another gets any.
 IMPORTS_PER_TASK = 2
 REQUEST_SECONDS = 0.05
@@ -59,6 +63,11 @@ class Job:
     outcome: int | None = None
     error_code: str | None = None
     cancel_requested: float = math.inf
+
+
+def worker_name(task: str) -> str:
+    """The server names a worker after the start of its host's name and a random part, and never after its task."""
+    return f"worker-ip-10-0--{uuid.uuid5(uuid.NAMESPACE_OID, task).hex}"
 
 
 @dataclass
@@ -125,20 +134,25 @@ class FakeService:
         self.liveness = lambda: Answer(200)
         # The jobs a durable runner keeps, whose attempts the diagnostics list.
         self.lost_attempts: dict[str, dict[str, Any]] = {}
+        self.lost_attempt_changes: dict[str, Any] = {}
+        self.events_after_a_loss = 0
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
+        self._lock = threading.Lock()
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
-        self.world.time.advance(REQUEST_SECONDS)
-        assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
-        if url == f"{ORIGIN}/healthz/live":
-            return self.liveness()
-        if not self.world.reachable:
-            raise ConnectionError("connection refused")
-        if self.world.fault:
-            return Answer(500, headers={"X-Honua-Qualification-Fault": self.world.fault})
-        if not self.keys.get(options["headers"]["X-API-Key"]):
-            return self._refuse(method, url.removeprefix(ORIGIN))
-        return self._route(method, url.removeprefix(ORIGIN), options)
+        with self._lock:
+            if not self.world.time.has_listeners:
+                self.world.time.advance(REQUEST_SECONDS)
+            assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
+            if url == f"{ORIGIN}/healthz/live":
+                return self.liveness()
+            if not self.world.reachable:
+                raise ConnectionError("connection refused")
+            if self.world.fault:
+                return Answer(500, headers={"X-Honua-Qualification-Fault": self.world.fault})
+            if not self.keys.get(options["headers"]["X-API-Key"]):
+                return self._refuse(method, url.removeprefix(ORIGIN))
+            return self._route(method, url.removeprefix(ORIGIN), options)
 
     def _refuse(self, method: str, path: str) -> Answer:
         self.refusals += 1
@@ -155,7 +169,7 @@ class FakeService:
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
             ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
-            ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1])),
+            ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1], options)),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
         )
         if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
@@ -268,6 +282,7 @@ class FakeService:
     def _features(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         found = re.fullmatch(r"/ogc/features/collections/([^/]+)/items(?:/(.+))?", path)
         assert found, f"the suite made an unexpected request: {method} {path}"
+        self.world.note_request()
         if int(found[1]) not in self.collections:
             return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
         if method == "POST":
@@ -307,9 +322,11 @@ class FakeService:
         self.stored_password = self.world.database_password
         return wrapped([{"connectionId": CONNECTION, "name": "Imported data"}])
 
-    def _diagnostics(self, job_id: str) -> Answer:
+    def _diagnostics(self, job_id: str, options: dict[str, Any]) -> Answer:
         lost = self.lost_attempts.get(job_id)
-        return Answer(200, {"events": {"items": [lost] if lost else []}})
+        events = [lost, *[{**lost, "phase": "progress", "message": "Copied more rows."}] * self.events_after_a_loss] if lost else []
+        job = self.jobs.get(job_id)
+        return Answer(200, {"worker": {"claimedBy": worker_name(job.worker)} if job else {}, "events": {"items": events[-options.get("params", {}).get("events", USUAL_JOB_EVENTS):]}})
 
     def _cancel(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
@@ -370,4 +387,4 @@ class FakeService:
         self.lost_attempts[self._id_of(job)] = {
             "timestamp": self.world.time.utc().isoformat(), "level": "Warning", "phase": "worker-lost",
             "message": "Attempt 1 of 3 lost: the worker stopped heartbeating (no heartbeat for 60 s).",
-            "metadata": {"worker.id": job.worker}}
+            "metadata": {"worker.id": worker_name(job.worker)}, **self.lost_attempt_changes}

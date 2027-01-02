@@ -1,14 +1,20 @@
 """HTTP access to one installed Honua stack, and the layers a live round creates and removes on it."""
 from __future__ import annotations
 
-import json
-import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import sys
 
 import requests
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from agent_key import API_KEYS, KeyRequest, issue_key, mcp_path  # noqa: E402
+
 TIMEOUT_SECONDS = 120
 EDITING = ["Query", "Create", "Update", "Delete", "Editing"]
+KEY_LIFETIME_SECONDS = 6 * 3600
 OGC_CRS = "http://www.opengis.net/def/crs/EPSG/0/{}"
 
 
@@ -34,6 +40,9 @@ class StackClient:
 
     def post(self, path: str, **kwargs) -> requests.Response:
         return self.request("POST", path, **kwargs)
+
+    def mcp(self, agent_key: str, message: dict, headers: dict) -> requests.Response:
+        return self.post(mcp_path(agent_key), key=agent_key, headers=headers, json=message)
 
     def json(self, method: str, path: str, **kwargs) -> dict:
         response = self.request(method, path, **kwargs)
@@ -91,7 +100,7 @@ class RoundResources:
         self.stack = stack
         self.prefix = prefix
         self.connection_id = self._managed_connection()
-        self.tables: list[str] = []
+        self.tables: list[tuple[str, str]] = []
         self.layers: list[int] = []
         self.services: list[str] = []
         self.keys: list[str] = []
@@ -110,7 +119,8 @@ class RoundResources:
         report = self.stack.json("POST", "/api/v1/admin/import/upload", files=files,
                                  data={"TableName": self.name(suffix)})
         if report.get("physicalTableName"):
-            self.tables.append(report["physicalTableName"])
+            schema = report.get("schema") or "honua_data"
+            self.tables.append((schema, report["physicalTableName"]))
         assert report.get("success") and report.get("failedFeatureCount") == 0, report
         return report
 
@@ -128,12 +138,13 @@ class RoundResources:
         return PublishedLayer(data["storageLayerId"], request.service, data["serviceLayerIndex"],
                               request.layer_name, imported["storedSrid"])
 
-    def create_key(self, suffix: str, permissions: list[str]) -> tuple[str, str]:
-        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 6 * 3600))
-        data = self.stack.admin_data("POST", "/api-keys", json={
-            "name": self.name(suffix), "permissions": permissions, "expiresAt": expires})
-        self.keys.append(data["apiKey"]["id"])
-        return data["apiKey"]["id"], data["key"]
+    def create_key(self, suffix: str, permissions: Iterable[str]) -> tuple[str, str]:
+        def create(body: dict) -> dict:
+            created = self.stack.json("POST", API_KEYS, json=body)["data"]
+            self.keys.append(created["apiKey"]["id"])
+            return created
+        issued = issue_key(create, KeyRequest(self.name(suffix), tuple(permissions), KEY_LIFETIME_SECONDS))
+        return issued.id, issued.secret
 
     def revoke_key(self, key_id: str) -> int:
         return self.stack.request("POST", f"/api/v1/admin/api-keys/{key_id}/revoke").status_code
@@ -148,8 +159,8 @@ class RoundResources:
             leftovers += self._delete(f"{base}/layers/{layer}", f"layer {layer}")
         for service in self.services:
             leftovers += self._delete(f"{base}/services/{service}", f"service {service}")
-        for table in self.tables:
-            leftovers += self._delete(f"{base}/tables/honua_data/{table}", f"table {table}")
+        for schema, table in self.tables:
+            leftovers += self._delete(f"{base}/tables/{schema}/{table}", f"table {schema}.{table}")
         return leftovers
 
     def _delete(self, path: str, label: str) -> list[str]:

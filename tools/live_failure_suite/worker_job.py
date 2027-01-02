@@ -22,7 +22,7 @@ from .probe_layer import (
     submit_import,
 )
 from .procedures import TaskKill, check
-from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, JOBS_PATH, NOT_FOUND, ServiceError
+from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, JOBS_PATH, NOT_FOUND, ServiceApi, ServiceError
 from .waiting import StepTimeout
 
 # Seen on the smallest install, for each of two imports on one task: 133,000 rows in the 16 s since it was queued.
@@ -57,6 +57,8 @@ LAYER_VISIBLE_SECONDS = 60.0
 # The server's own word for an import that its task's shutdown ended; such an import keeps the id of that task.
 INTERRUPTED_ERROR_CODE = "import.interrupted"
 JOB_FAILED_RULE = "background-job-failed"
+# The server lists the latest events only, and at most this many.
+MOST_JOB_EVENTS = 500
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
 IMPORTS_PER_TASK = 2
@@ -66,6 +68,11 @@ def job_rows(count: int) -> Iterator[str]:
     yield CSV_HEADER
     for row in range(count):
         yield f"row-{row},{-160 + (row % 5000) / 1000:.4f},{19 + (row % 3000) / 1000:.4f}\n"
+
+
+def worker_of(event: dict[str, Any]) -> str:
+    """The worker whose loss an event reports, by the name it claimed the job with."""
+    return (event.get("metadata") or {}).get("worker.id", "")
 
 
 @dataclass(kw_only=True)
@@ -87,6 +94,16 @@ class ImportJob(BackgroundJob):
         return self.state.get("featuresProcessed") or 0
 
 
+def diagnostics_of(api: ServiceApi, job: ImportJob) -> dict[str, Any]:
+    """What an operator who asks about the job can read; a job no runner kept has no diagnostics."""
+    try:
+        return api.request("GET", f"{JOBS_PATH}/{job.job_id}/diagnostics", params={"events": MOST_JOB_EVENTS})
+    except ServiceError as error:
+        if error.status != NOT_FOUND:
+            raise
+        return {"events": {"items": []}}
+
+
 @dataclass
 class WorkerKilledMidJob(TaskKill):
     # The database load alarms judge two periods of five minutes, so an import's alarm can come that late.
@@ -99,8 +116,12 @@ class WorkerKilledMidJob(TaskKill):
     verdicts: list[tuple[bool, str]] = field(default_factory=list)
 
     @property
+    def first_rows(self) -> int:
+        return JOB_ROWS
+
+    @property
     def rows(self) -> int:
-        return int(JOB_ROWS * RETRY_ROWS_FACTOR ** (self.context.attempt - 1))
+        return int(self.first_rows * RETRY_ROWS_FACTOR ** (self.context.attempt - 1))
 
     def prepare(self) -> None:
         """Queue enough imports to give every task one, so that whichever task is stopped is running one."""
@@ -168,17 +189,12 @@ class WorkerKilledMidJob(TaskKill):
         return {EvidenceSource.JOB: lambda: [fact for job in self.jobs for fact in self._job_facts(job)]}
 
     def _job_facts(self, job: ImportJob) -> list[Fact]:
-        """How the job ended, and the attempts its diagnostics list; a job no runner kept has no diagnostics."""
+        """How the job ended, and the attempts its diagnostics list."""
         end = {"job": job.job_id, "status": job.status, "errorCode": job.state.get("errorCode") or "",
                "message": job.state.get("errorMessage") or "", "worker": job.state.get("instanceId") or ""}
-        try:
-            events = self.harness.api.request("GET", f"{JOBS_PATH}/{job.job_id}/diagnostics")["events"]["items"]
-        except ServiceError as error:
-            if error.status != NOT_FOUND:
-                raise
-            events = []
         return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
-                        "worker": (event.get("metadata") or {}).get("worker.id", "")} for event in events)]
+                        "worker": worker_of(event)}
+                       for event in diagnostics_of(self.harness.api, job)["events"]["items"])]
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:

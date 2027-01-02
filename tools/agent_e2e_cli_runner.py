@@ -87,8 +87,10 @@ class CliRuntime(corpus.LocalRuntime):
         if self.target != 'local' and 'recorder' in stack.extra:
             recorder = stack.extra['recorder']
             recorder.set_phase('observe')
-            for index, (name, (_env, identity)) in enumerate(list(recorder.principals.items())):
-                if name in ('controller', 'anonymous') or not identity: continue
+            minted = [identity for name, (_env, identity) in recorder.principals.items()
+                      if name not in ('controller', 'anonymous') and identity]
+            minted += [identity for _env, identity in recorder.mcp_credentials.values()]
+            for index, identity in enumerate(minted):
                 try:
                     answer = recorder.json(f'cli-cleanup-key-{index}', 'POST',
                                            f'/api/v1/admin/api-keys/{identity}/revoke')

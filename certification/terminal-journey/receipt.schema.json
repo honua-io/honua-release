@@ -197,7 +197,7 @@
     },
 
     "failure": {
-      "description": "Set whenever status is 'fail'. Names the numbered stage and the exact command or tool that broke, so a failure identifies a broken contract rather than a flaky run.",
+      "description": "Set whenever status is 'fail'. Names either the numbered stage (1-8) or the 'control-plane-roster' gate (number null) and the exact command or tool that broke, so a failure identifies a broken contract rather than a flaky run.",
       "anyOf": [
         {"type": "null"},
         {
@@ -206,9 +206,21 @@
           "required": ["number", "stage", "command", "check", "detail"],
           "properties": {
             "number": {"type": "integer", "minimum": 1, "maximum": 8},
-            "stage": {"type": "string", "minLength": 1},
+            "stage": {"type": "string", "minLength": 1, "not": {"const": "control-plane-roster"}},
             "command": {"type": "string", "minLength": 1},
             "check": {"type": "string", "minLength": 1},
+            "detail": {"type": "string", "minLength": 1}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["number", "stage", "command", "check", "detail"],
+          "properties": {
+            "number": {"type": "null"},
+            "stage": {"const": "control-plane-roster"},
+            "command": {"type": "string", "minLength": 1},
+            "check": {"const": "control-plane-roster"},
             "detail": {"type": "string", "minLength": 1}
           }
         }
@@ -245,9 +257,28 @@
       }
     },
     {
-      "description": "A failing receipt must name the numbered stage and command that failed.",
+      "description": "A failing receipt must name the numbered stage (or control-plane-roster) and command that failed.",
       "if": {"properties": {"status": {"const": "fail"}}, "required": ["status"]},
       "then": {"required": ["failure"], "properties": {"failure": {"type": "object"}}}
+    },
+    {
+      "description": "A control-plane-roster failure is valid only when the receipt and roster verdict failed.",
+      "if": {
+        "properties": {
+          "failure": {
+            "type": "object",
+            "properties": {"stage": {"const": "control-plane-roster"}},
+            "required": ["stage"]
+          }
+        },
+        "required": ["failure"]
+      },
+      "then": {
+        "properties": {
+          "status": {"const": "fail"},
+          "roster": {"properties": {"status": {"const": "fail"}}}
+        }
+      }
     },
     {
       "description": "Live evidence is attributed to the receipt's own target kind; a receipt for a target cannot carry another target's live source (the cloud harness also binds the kind to its cell).",

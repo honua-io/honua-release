@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import json
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from launch_stack_aws import AwsCommandError
 
 from .aws_calls import AwsCall, all_pages
 from .gate_stack import GateStack, Installation
-from .injectors import InjectionGuardError, TargetContext, build_fis_start_command, resolve_fis_template
+from .injectors import ONE_TASK_ACTIONS, InjectionGuardError, TargetContext, build_fis_start_command, resolve_fis_template
 from .models import CaseSpec
 from .waiting import Deadline, StepTimeout
 
@@ -27,8 +27,7 @@ ARN_RE = re.compile(r'arn:[\w-]*:([\w-]*):[\w-]*:\d*:([\w-]*)([^\s"]*)')
 EXPERIMENT_LIMIT_SECONDS = 600.0
 NEW_ALARM_LIMIT_SECONDS = 600.0
 STOP_LIMIT_SECONDS = 180.0
-STOP_TASK_ACTION = "aws:ecs:stop-task"
-TARGET_TYPES = {STOP_TASK_ACTION: "aws:ecs:task", "aws:rds:reboot-db-instances": "aws:rds:db"}
+TARGET_TYPES = {**dict.fromkeys(ONE_TASK_ACTIONS, "aws:ecs:task"), "aws:rds:reboot-db-instances": "aws:rds:db"}
 STOP_ALARM_SOURCE = "aws:cloudwatch:alarm"
 SERVICE_STOP_ALARMS = ("OpsAlarmNoHealthyTargets", "OpsAlarmTarget5xx")
 
@@ -38,7 +37,7 @@ class ExperimentFailed(RuntimeError):
 
 
 def _expected_filters(spec: CaseSpec, installation: Installation) -> dict[str, list[str]]:
-    if spec.injection.action_id == STOP_TASK_ACTION:
+    if spec.injection.action_id in ONE_TASK_ACTIONS:
         return {
             "LastStatus": ["RUNNING"],
             "ClusterArn": [installation.resources["Cluster"]],
@@ -112,6 +111,7 @@ class ExperimentRunner:
         self._stack = stack
         self._deadline = deadline
         self._running_id = ""
+        self.last_id = ""
         self._started_at = 0.0
         self._last_state: dict[str, Any] = {}
         self._actions: dict[str, dict[str, Any]] = {}
@@ -147,10 +147,17 @@ class ExperimentRunner:
             started = self._aws(*command)
         except TimeoutError:
             # The same client token returns the experiment the lost answer belonged to, and starts no second one.
-            started = self._aws(*command)
-        self._running_id = str(started["experiment"]["id"])
+            started = self._start_again(command)
+        self._running_id = self.last_id = str(started["experiment"]["id"])
         self._started_at = self._deadline.clock.monotonic()
         self._last_state, self._actions = {}, {}
+
+    def _start_again(self, command: Sequence[str]) -> dict[str, Any]:
+        """A refusal of this call does not say that the lost one started nothing."""
+        try:
+            return self._aws(*command)
+        except AwsCommandError as error:
+            raise ExperimentFailed(f"{error}; the answer to an earlier start was lost") from error
 
     def finish(self, each_round: Callable[[], object]) -> str:
         """Wait for the experiment to complete and return the one resource it acted on.

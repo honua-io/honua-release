@@ -19,6 +19,10 @@ from run_launch_stack_qualification import DEFAULT_ADMIN_EMAIL
 CATALOG_SCHEMA = 'honua.parameter-packages/v1'
 CATALOG_PATH = ROOT / 'certification/parameter-packages.v1.json'
 FIXED_PSEUDO_REFS = frozenset({'AWS::NoValue', 'AWS::StackName', 'AWS::StackId'})
+# Branches no package can reach. Preflight names each one in its result; any other unseen branch fails it.
+UNTESTED_BRANCHES = {
+    'OpsEast': (False, 'no gate installs outside us-east-1, honua-io/honua-release#2099'),
+}
 IMAGE_REPO_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]*[a-z0-9]$')
 REF_RE = re.compile(r'"Ref": "([^"]+)"')
 CONDITION_RE = re.compile(r'"Condition": "([^"]+)"')
@@ -51,6 +55,7 @@ class ConditionCoverage:
     required: frozenset[str]
     observed: dict[str, frozenset[bool]]
     uncovered: dict[str, list[bool]]
+    untested: tuple[str, ...]
     has_default_sign_in: bool
 
 
@@ -190,7 +195,11 @@ def check_condition_coverage(
             observed[name].add(value)
     uncovered = {name: sorted({True, False} - observed[name])
                  for name in sorted(required) if observed[name] != {True, False}}
-    return ConditionCoverage(required, {k: frozenset(v) for k, v in observed.items()}, uncovered, has_default_sign_in)
+    untested = tuple(f'{name}={_text(branch)} ({reason})' for name, (branch, reason) in UNTESTED_BRANCHES.items()
+                     if uncovered.get(name) == [branch])
+    uncovered = {name: missing for name, missing in uncovered.items()
+                 if name not in UNTESTED_BRANCHES or missing != [UNTESTED_BRANCHES[name][0]]}
+    return ConditionCoverage(required, {k: frozenset(v) for k, v in observed.items()}, uncovered, untested, has_default_sign_in)
 
 
 def _resolve_oidc(spec: ParameterPackage, environ: Mapping[str, str]) -> IdentityProviderConfig:

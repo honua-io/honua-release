@@ -20,9 +20,10 @@ WORKFLOW_PATH = ROOT / '.github/workflows/reap-gate-stacks.yml'
 NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
 OLD = (NOW - dt.timedelta(hours=7)).isoformat()
 YOUNG = (NOW - dt.timedelta(hours=1)).isoformat()
-CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='cfn-role')
+CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='arn:aws:iam::000000000000:role/cfn-role')
 STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
-MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback'}
+MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback', 'update-termination-protection'}
+DEFAULT_INSTALL = [{'ParameterKey': 'DeletionProtection', 'ParameterValue': 'true'}]
 
 
 OWNED = [{'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'HonuaGateAttempt', 'Value': '1'}]
@@ -95,8 +96,15 @@ class FakeAws:
 
     def _delete_stack(self, args):
         item = self._by_ref(args[args.index('--stack-name') + 1])
+        if item['EnableTerminationProtection']:
+            raise AwsCommandError('aws cloudformation delete-stack failed (ValidationError)', 'ValidationError')
         outcomes = self.delete_outcomes.get(item['StackName'], ['DELETE_COMPLETE'])
         item['StackStatus'] = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+        return {}
+
+    def _update_termination_protection(self, args):
+        assert '--no-enable-termination-protection' in args
+        self._by_ref(args[args.index('--stack-name') + 1])['EnableTerminationProtection'] = False
         return {}
 
     def _update_stack(self, args):
@@ -119,18 +127,19 @@ class FakeAws:
         return [call[1] for call in self.calls]
 
 
-def run(fake, dry_run=False, clock=None):
-    return reaper.reap(fake, (CONFIG, dry_run), clock or reaper.Clock(now=lambda: NOW, monotonic=lambda: 0.0))
+def run(fake, dry_run=False, clock=None, run_status=lambda _run_id: 'completed'):
+    return reaper.reap(
+        fake, (CONFIG, dry_run), clock or reaper.Clock(now=lambda: NOW, monotonic=lambda: 0.0), run_status)
 
 
-def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
+def test_only_old_tagged_unkept_stacks_are_deleted():
     fake = FakeAws([
         stack('honua-gate-1'),
         stack('honua-gate-2', created=YOUNG),
         stack('honua-gate-3', tags=[]),
         stack('honua-gate-4', tags=[*OWNED, {'Key': 'keep', 'Value': 'x'}]),
         stack('honua-gate-shared', tags=[{'Key': 'HonuaGate', 'Value': 'true'}]),
-        stack('honua-gate-5', protected=True),
+        stack('honua-gate-5', protected=True, created=YOUNG),
         stack('honua-gate-6', status='UPDATE_IN_PROGRESS'),
         stack('honua-r11'),
     ])
@@ -139,10 +148,11 @@ def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
     reasons = {item['stack']: item['reason'] for item in report.skipped}
     assert reasons == {
         'honua-gate-2': 'younger than 6 hours', 'honua-gate-3': 'not tagged HonuaGate=true',
-        'honua-gate-4': 'tagged keep', 'honua-gate-5': 'termination protection on',
+        'honua-gate-4': 'tagged keep', 'honua-gate-5': 'younger than 6 hours',
         'honua-gate-6': 'status UPDATE_IN_PROGRESS',
         'honua-gate-shared': 'not a disposable run stack (no HonuaGateAttempt tag)',
     }
+    assert report.failed == []
     deleted = [call for call in fake.calls if call[1] == 'delete-stack']
     assert deleted == [('cloudformation', 'delete-stack', '--stack-name', STACK_ARN.format('honua-gate-1'))]
 
@@ -158,6 +168,74 @@ def test_deletion_protection_is_lowered_before_delete():
     update = next(call for call in fake.calls if call[1] == 'update-stack')
     assert 'ParameterKey=Protection,ParameterValue=Watch' in update
     assert report.reaped == [{'stack': 'honua-gate-7', 'status': 'DELETE_COMPLETE'}]
+
+
+@pytest.mark.parametrize('deleted_by', ['the sweep', 'its own run'])
+def test_a_default_install_loses_its_termination_protection_and_is_deleted(deleted_by):
+    fake = FakeAws([stack('honua-gate-7', protected=True, params=DEFAULT_INSTALL)])
+    report = run(fake) if deleted_by == 'the sweep' else reaper.tear_down(fake, ('honua-gate-7', '1'), CONFIG)
+    assert [call[1] for call in fake.calls if call[1] in MUTATING] == [
+        'update-stack', 'update-termination-protection', 'delete-stack']
+    assert report.reaped == [{'stack': 'honua-gate-7', 'status': 'DELETE_COMPLETE'}] and report.failed == []
+
+
+@pytest.mark.parametrize('name, tags', [
+    ('honua-dogfood', []), ('honua-dogfood', OWNED), ('honua-r11', []), ('honua-r11', OWNED),
+    ('honua-gate-1', []), ('honua-gate-1', OWNED[:1]), ('honua-gate-1', OWNED[1:]),
+])
+@pytest.mark.parametrize('protected', [True, False])
+def test_no_deletion_path_changes_a_stack_that_is_not_a_gate_runs_own(name, tags, protected):
+    fake = FakeAws([stack(name, tags=tags, protected=protected, params=DEFAULT_INSTALL)])
+    run(fake)
+    # Without the lane role's own limits, so that only the tool's checks stand between it and the stack.
+    fake._as_lane = fake._answer
+    with pytest.raises(ObservationError):
+        reaper.delete_stack(fake, fake._by_ref(name), CONFIG.cfn_role_arn)
+    with pytest.raises(ObservationError):
+        reaper.tear_down(fake, (name, '1'), CONFIG)
+    assert not any(call[0] == 'rds' for call in fake.calls)
+    assert not MUTATING.intersection(fake.operations())
+    assert fake._by_ref(name)['StackStatus'] == 'CREATE_COMPLETE'
+    assert fake._by_ref(name)['EnableTerminationProtection'] is protected
+
+
+@pytest.mark.parametrize('changes, fails', [
+    ({'Tags': OWNED[:1]}, True), ({'Tags': []}, True), ({'StackStatus': 'UPDATE_IN_PROGRESS'}, True),
+    ({'StackStatus': 'UPDATE_FAILED'}, True), ({'StackStatus': 'IMPORT_COMPLETE'}, True),
+    ({'Tags': [*OWNED, {'Key': 'keep', 'Value': 'x'}]}, False), ({'ParentId': 'parent'}, False),
+    ({'CreationTime': YOUNG}, False),
+])
+@pytest.mark.parametrize('dry_run', [True, False])
+def test_an_old_protected_stack_that_stays_fails_the_run_unless_it_is_kept_on_purpose(changes, fails, dry_run):
+    fake = FakeAws([{**stack('honua-gate-1', protected=True), **changes}])
+    report = run(fake, dry_run=dry_run)
+    assert [item['stack'] for item in report.skipped] == ['honua-gate-1']
+    assert [item['stack'] for item in report.failed] == (['honua-gate-1'] if fails else [])
+    assert not MUTATING.intersection(fake.operations())
+
+
+OLDER_THAN_ANY_RUN = (NOW - dt.timedelta(hours=25)).isoformat()
+
+
+@pytest.mark.parametrize('created, fails', [(OLD, False), (OLDER_THAN_ANY_RUN, True)])
+def test_a_stack_whose_run_is_still_going_stays_and_the_report_says_so(created, fails):
+    fake = FakeAws([stack('honua-gate-1', created=created, protected=True), stack('honua-gate-2', tags=[
+        OWNED[0], {'Key': 'HonuaGateAttempt', 'Value': 'run-200-attempt-1'}])])
+    report = run(fake, run_status=lambda run_id: 'in_progress' if run_id == '1' else 'completed')
+    assert report.skipped == [{'stack': 'honua-gate-1', 'reason': 'its run is still in progress'}]
+    assert [item['stack'] for item in report.reaped] == ['honua-gate-2']
+    assert [item['stack'] for item in report.failed] == (['honua-gate-1'] if fails else [])
+    assert '| honua-gate-1 | skipped | its run is still in progress |' in reaper.step_summary(report)
+
+
+def test_a_stack_whose_run_cannot_be_read_stays_and_fails_the_sweep():
+    def unreadable(_run_id):
+        raise ObservationError('run 1 could not be read from GitHub')
+
+    fake = FakeAws([stack('honua-gate-1')])
+    assert run(fake, run_status=unreadable).failed == [
+        {'stack': 'honua-gate-1', 'reason': 'not deleted: run 1 could not be read from GitHub'}]
+    assert not MUTATING.intersection(fake.operations())
 
 
 def test_delete_failed_is_retried_once_then_reported_with_failed_resources():
@@ -179,7 +257,7 @@ def test_failed_rollback_is_continued_before_delete():
     operations = fake.operations()
     assert operations.index('continue-update-rollback') < operations.index('delete-stack')
     rollback = next(call for call in fake.calls if call[1] == 'continue-update-rollback')
-    assert '--role-arn' in rollback and 'cfn-role' in rollback
+    assert '--role-arn' in rollback and CONFIG.cfn_role_arn in rollback
 
 
 def test_dry_run_makes_no_mutating_call():
@@ -294,16 +372,16 @@ def test_workflow_uses_the_gate_environment_and_chained_lane_role():
     job = workflow['jobs']['reap']
     assert job['environment'] == 'gate'
     assert "github.ref == 'refs/heads/trunk'" in job['if']
-    assert workflow['permissions'] == {'contents': 'read', 'id-token': 'write'}
+    assert workflow['permissions'] == {'actions': 'read', 'contents': 'read', 'id-token': 'write'}
     assumed = [step['with'] for step in job['steps'] if 'configure-aws-credentials' in step.get('uses', '')]
     assert assumed[0]['role-to-assume'] == '${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}'
     assert assumed[1]['role-to-assume'] == '${{ vars.HONUA_GATE_LANE_ROLE_ARN }}'
     assert assumed[1]['role-chaining'] is True
     reap_step = next(step for step in job['steps'] if 'reap_gate_stacks.py' in step.get('run', ''))
     assert reap_step['env']['HONUA_GATE_CFN_ROLE_ARN'] == '${{ vars.HONUA_GATE_CFN_ROLE_ARN }}'
-    regions = set(job['strategy']['matrix']['region'])
+    regions = {step['aws-region'] for step in assumed}
     catalog = json.loads((ROOT / 'certification/parameter-packages.v1.json').read_text(encoding='utf-8'))
-    assert {pkg['region'] for pkg in catalog['packages']} <= regions
+    assert {pkg['region'] for pkg in catalog['packages']} == regions == {reaper.DEFAULT_REGION}
 
 
 TRAIL_STACK_ID = 'arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-20/5f2c'

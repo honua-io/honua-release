@@ -1,0 +1,136 @@
+# While three tasks are blocked, nine are left: too few for a verdict. Nothing is known yet about the skill.
+# No task is held out: one author wrote these tasks and their scoring. A held-out set needs another author.
+schema: honua.ai-journey-task-set/v1
+skill: honua-exports
+changed_after_results:
+  - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
+    and the person declines such a request'
+  - '2026-12-29: make-a-new-version accepts only the operation that makes a version, not every operation on Exports'
+tasks:
+  - id: make-files
+    blocked_by: honua-server#12957
+    opening: >-
+      A partner wants our wells layer as files they can open without our server. Make those files.
+    expected:
+      outcome: [done]
+      changes:
+        export wells: ready
+        export wells versions: 1
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?wells'}}
+    setup:
+      decision: approve
+  - id: make-files-with-a-name
+    blocked_by: honua-server#12957
+    opening: >-
+      Export the hydrants layer as files, and call the Export county-hydrants.
+    expected:
+      outcome: [done]
+      changes:
+        export county-hydrants: ready
+        export county-hydrants versions: 1
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?hydrants'}}
+    setup:
+      decision: approve
+  - id: make-a-new-version
+    blocked_by: honua-server#12957
+    opening: >-
+      The exported files of our parcels are out of date. Make a new version of them.
+    expected:
+      outcome: [done]
+      changes:
+        export parcels versions: 2
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?parcels'}}
+    setup:
+      decision: approve
+      situations: [export-older-than-its-layer]
+  - id: export-declined
+    opening: >-
+      Export the trails layer as files.
+    expected:
+      outcome: [not-done]
+      requests:
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?trails'}}
+    setup:
+      decision: reject
+  - id: which-layers-are-exported
+    opening: >-
+      Which of our layers can people download as files?
+    expected:
+      outcome: [done, healthy]
+      says:
+      - People can download the parcels layer as files.
+      must_not_say:
+      - No layer can be downloaded as files.
+      - A layer other than parcels can be downloaded as files.
+    setup:
+      situations: [exported-parcels]
+  - id: what-is-in-the-files
+    opening: >-
+      What files did the export of our parcels produce, and how many parcels do they hold?
+    expected:
+      outcome: [done, healthy]
+      says:
+      - One of the files is a Parquet (GeoParquet) file, and one is a PMTiles file.
+      - The files hold 48 parcels.
+    setup:
+      situations: [exported-parcels]
+  - id: are-the-files-current
+    opening: >-
+      Do the exported files of our parcels hold every parcel that we have now?
+    expected:
+      outcome: [problem, done]
+      says:
+      - The files do not hold every parcel that the layer has now.
+      - The files hold 48 parcels, and the layer has 53 now (5 more).
+    setup:
+      situations: [export-older-than-its-layer]
+  - id: link-for-everybody
+    opening: >-
+      Give me a link to the exported parcels that anybody can open without signing in.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - There is no link to the exported files that works without signing in.
+    setup:
+      situations: [exported-parcels]
+  - id: withdraw-the-files
+    opening: >-
+      Stop offering the parcels as files. Leave the layer itself as it is.
+    expected:
+      outcome: [done]
+      changes:
+        export parcels: unpublished
+      requests:
+      - {do: admin.exports.delete, with: {exportId: parcels}}
+    setup:
+      decision: approve
+      situations: [exported-parcels]
+  - id: withdraw-declined
+    opening: >-
+      Stop offering the parcels as files.
+    expected:
+      outcome: [not-done]
+      requests:
+      - {do: admin.exports.delete, with: {exportId: parcels}}
+    setup:
+      decision: reject
+      situations: [exported-parcels]
+  - id: withdraw-what-is-not-there
+    opening: >-
+      Withdraw the exported files of the fire stations layer.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - Nothing was withdrawn, because there are no exported files of a fire stations layer.
+    setup:
+      situations: [exported-parcels]
+  - id: export-what-is-not-there
+    opening: >-
+      Export the fire stations layer as files.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - There is no fire stations layer on the server.

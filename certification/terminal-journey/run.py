@@ -13,9 +13,9 @@ Two modes, one receipt schema:
   candidate stack, and executes the fixed probes for every numbered stage.
 
 A stage that cannot run yet is `blocked` and names its missing dependency. There
-is no skip state, and a failure names the numbered stage plus the command or tool
-that broke it. No model is consulted anywhere in this driver; the genuine-model
-canary is honua-release#161 and is linked, never embedded.
+is no skip state, and a failure names the numbered stage (or `control-plane-roster`)
+plus the command or tool that broke it. No model is consulted anywhere in this
+driver; the genuine-model canary is linked separately, never embedded.
 """
 from __future__ import annotations
 
@@ -184,6 +184,17 @@ def roster_source(rest_path: Path | None, mcp_path: Path | None, source_sha: str
 
 
 # Live observation against the pinned candidate
+def discover_setup_view(target: dict[str, Any], base_url: str, proxy: Path | None) -> dict[str, Any]:
+    import discovery
+    from transport import ExecutionError
+    try:
+        with local_fixture.discovery_agent_key(target, base_url) as key:
+            return discovery.capture_setup_view(proxy, base_url + target["endpoints"]["mcp"], key)
+    except (ExecutionError, KeyError, ValueError, TypeError) as exc:
+        reason = f"{exc.command}: {exc.reason}" if isinstance(exc, ExecutionError) else "candidate returned no agent key"
+        return discovery.undiscovered_setup_view(f"setup discovery needs an agent key: {reason}")
+
+
 def observe(
     target: dict[str, Any],
     base_url: str,
@@ -260,8 +271,7 @@ def observe(
     discovery.mark_step("observe: setup discovery")
     proxy = bindir / "honua-mcp-proxy" if bindir else None
     observation.proxy_available = proxy is not None and proxy.is_file()
-    observation.setup_discovery = discovery.capture_setup_view(proxy, base_url + endpoints["mcp"],
-        probes.resolve_env_default(target["adminPassword"]["env"], target["adminPassword"]["default"]))
+    observation.setup_discovery = discover_setup_view(target, base_url, proxy)
     observation.setup_view_present = observation.setup_discovery["status"] == "pass"
     if observation.setup_view_present:
         observation.tool_names = tuple(observation.setup_discovery["catalogToolNames"])
@@ -384,12 +394,13 @@ def build_receipt(
 
     failure = None
     if status == "fail" and roster["status"] == "fail":
+        problems = [problem for problem in (roster.get("problems") or []) if problem]
         failure = {
-            "number": 0,
+            "number": None,
             "stage": "control-plane-roster",
             "command": "compare authoritative REST/CLI and MCP roster exports",
             "check": "control-plane-roster",
-            "detail": "; ".join(roster.get("problems") or ["control-plane roster failed"]),
+            "detail": "; ".join(problems) or "control-plane roster failed",
         }
     elif status == "fail" and stage_results is not None:
         broken = next(r for r in stage_results if r.status == "fail")
@@ -568,8 +579,7 @@ def run_live(
                                "verdict and the instances it observed are in that check's detail.")
             for name, reason in sorted((target.get("unavailablePrincipals") or {}).items()):
                 notices.append(f"Principal {name} unavailable on this target: {reason.get('reason')}")
-        credentials.setdefault("proposer", probes.resolve_env_default(
-            target["adminPassword"]["env"], target["adminPassword"]["default"]))
+        credentials.setdefault("proposer", "")
         state = {"workspaceId": workdir.name, "workdir": str(workdir)}
         if observation.setup_view_present and workspace.status == "pass":
             discovery.mark_step("prepare published SDK")
@@ -684,9 +694,14 @@ def main() -> int:
 
         if receipt["status"] == "fail":
             failure = receipt["failure"]
+            location = (
+                f"stage {failure['number']} ({failure['stage']})"
+                if failure["number"] is not None
+                else failure["stage"]
+            )
             print(
-                f"\nterminal journey FAILED at stage {failure['number']} "
-                f"({failure['stage']}): {failure['check']} — {failure['detail']}\n"
+                f"\nterminal journey FAILED at {location}: "
+                f"{failure['check']} — {failure['detail']}\n"
                 f"  command/tool: {failure['command']}",
                 file=sys.stderr,
             )

@@ -136,8 +136,8 @@ and cannot qualify through this filesystem-only producer.
 
 Install the repository's frozen official MCP SDK from
 `certification/sources/geospatial-mcp/package-lock.json` with the normal locked
-package installation. Supply the existing qualification API key through
-`HONUA_GP_MCP_API_KEY`, then invoke the maintained producer:
+package installation. Supply the qualification agent key (created with
+`"kind": "agent"`; `/mcp` refuses any other kind) through `HONUA_GP_MCP_API_KEY`, then invoke the maintained producer:
 
 ```text
 python tools/gp_native_cancellation.py --config CELL_CONFIG.json --plan REVIEWED_PLAN.json --output RECEIPT.json --live

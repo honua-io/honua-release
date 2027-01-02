@@ -1670,12 +1670,12 @@
       "blocks": [
         {
           "index": 0,
-          "line": 21,
+          "line": 22,
           "language": "yaml",
           "infoString": "yaml",
           "intent": "file",
           "intentSource": "marker",
-          "sha256": "07b1cfd1fce5d15c91ca412a542ebd4c6ed5c8c7e980a55dfaa40ebaa5c605fc",
+          "sha256": "dfcb97835008e97a4b60ee228ad221639c8ce37822a76eea3c0b25b3b537b195",
           "file": "compose.yaml",
           "marker": {
             "file": "compose.yaml"
@@ -1683,7 +1683,7 @@
         },
         {
           "index": 1,
-          "line": 66,
+          "line": 67,
           "language": "shell",
           "infoString": "sh",
           "intent": "run",
@@ -1692,7 +1692,7 @@
         },
         {
           "index": 2,
-          "line": 75,
+          "line": 76,
           "language": "yaml",
           "infoString": "yaml",
           "intent": "illustrative",
@@ -1702,7 +1702,7 @@
         },
         {
           "index": 3,
-          "line": 91,
+          "line": 93,
           "language": "shell",
           "infoString": "sh",
           "intent": "run",

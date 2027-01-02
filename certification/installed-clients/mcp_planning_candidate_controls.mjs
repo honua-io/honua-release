@@ -12,7 +12,7 @@ const save = () => {
   writeFileSync(statePath + ".next", JSON.stringify(state));
   renameSync(statePath + ".next", statePath);
 };
-const metadata = entry => ({ id: entry.record.Id, name: entry.record.Name,
+const metadata = entry => ({ id: entry.record.Id, name: entry.record.Name, kind: "agent",
   permissions: entry.record.Permissions, status: entry.record.RevokedAt ? "revoked" : "active" });
 const server = createServer(async (request, response) => {
   const reply = (status, value, headers = {}) => {
@@ -28,9 +28,10 @@ const server = createServer(async (request, response) => {
     if (path.startsWith("/api/v1/admin/api-keys/")) {
       assert.equal(key, "controlled-fixture-admin");
       if (request.method === "POST" && path === "/api/v1/admin/api-keys/") {
-        assert.deepEqual(Object.keys(body).sort(), ["expiresAt", "name", "permissions"]);
+        assert.deepEqual(Object.keys(body).sort(), ["expiresAt", "kind", "name", "permissions"]);
+        assert.equal(body.kind, "agent");
         assert.match(body.name, /^mcp-owned-read-[a-f0-9]{24}$/);
-        assert.ok(JSON.stringify(body.permissions) === '["admin"]' || JSON.stringify(body.permissions) === '["read:*"]');
+        assert.ok(JSON.stringify(body.permissions) === '["agent","admin"]' || JSON.stringify(body.permissions) === '["agent","read:*"]');
         const id = randomUUID(), secret = "hnua_" + randomBytes(32).toString("base64url");
         const now = new Date().toISOString();
         const record = { Id: id, Name: body.name, KeyPrefix: secret.slice(0, 12), Permissions: body.permissions,
@@ -38,7 +39,7 @@ const server = createServer(async (request, response) => {
           ExpiresAt: body.expiresAt, LastUsedAt: null, RevokedAt: null, RotatedAt: null, CreatedBy: "controlled-owner" };
         const entry = { key: secret, record, rawRecord: JSON.stringify(record) };
         state.keys[id] = entry;
-        state.api.push({ method: request.method, action: "create", role: body.permissions[0] === "admin" ? "full" : "limited" });
+        state.api.push({ method: request.method, action: "create", role: body.permissions.includes("admin") ? "full" : "limited" });
         save();
         reply(201, { success: true, data: { key: secret, apiKey: metadata(entry) } });
         return;
@@ -49,7 +50,7 @@ const server = createServer(async (request, response) => {
       // lookup cannot traverse Object.prototype before the normal revocation.
       const entry = new Map(Object.entries(state.keys)).get(match[1]);
       assert.ok(entry);
-      const role = entry.record.Permissions[0] === "admin" ? "full" : "limited";
+      const role = entry.record.Permissions.includes("admin") ? "full" : "limited";
       state.api.push({ method: request.method, action: match[2], role });
       if (match[2] === "revoke") {
         assert.equal(request.method, "POST");
@@ -61,7 +62,7 @@ const server = createServer(async (request, response) => {
       } else assert.equal(request.method, "GET");
       save();
       const data = metadata(entry);
-      if (match[2] === "effective-permissions") Object.assign(data, { kind: "standard", canAuthenticate: entry.record.RevokedAt === null });
+      if (match[2] === "effective-permissions") Object.assign(data, { canAuthenticate: entry.record.RevokedAt === null });
       reply(200, { success: true, data });
       return;
     }
@@ -82,7 +83,7 @@ const server = createServer(async (request, response) => {
     else {
       const entry = Object.values(state.keys).find(item => item.key === key);
       assert.ok(entry && entry.record.RevokedAt === null);
-      assert.deepEqual(entry.record.Permissions, expected.credentialRole === "limited" ? ["read:*"] : ["admin"]);
+      assert.deepEqual(entry.record.Permissions, expected.credentialRole === "limited" ? ["agent", "read:*"] : ["agent", "admin"]);
     }
     state.seen.push({ id: expected.id, method: body.method, role: expected.credentialRole });
     save();

@@ -21,7 +21,7 @@ class SetupRetirement(unittest.TestCase):
         agent_id, item_id = '22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333'
         setup = {'apiKeyId': key_id, 'secretArn': 'arn:aws:secretsmanager:us-east-1:585192672263:secret:honua-pilot-unit-agent/native-agent/setup-ABC123',
                  'versionId': 'e'*64, 'permissions': ['admin:write']}
-        issued = {'setup': setup, 'agent': {'apiKeyId': agent_id, 'permissions': ['agent:workspace', 'agent:studio-compose:'+item_id]}}
+        issued = {'setup': setup, 'agent': {'apiKeyId': agent_id, 'permissions': ['agent', 'agent:workspace', 'agent:studio-compose:'+item_id]}}
         original_http = {'original-fixture-response': {'httpStatus': 200, 'candidateKey': candidate, 'body': {'itemId': item_id}}}
         fixture = {'schema': 'honua.agent-e2e.studio-bootstrap/v1', 'candidateKey': candidate,
                    'fixture': {'ownerPrincipalId': agent_id, 'itemId': item_id}, 'nativeOriginals': original_http}

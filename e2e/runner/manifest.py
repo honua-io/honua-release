@@ -72,15 +72,9 @@ class Manifest:
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> Manifest:
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as e:
-        # The scaffold manifest still carries non-YAML placeholders (e.g. contractVersions `v?`) until
-        # Phase 0 encodes real values. Degrade to all-placeholder pins so the harness stays runnable
-        # and reports BLOCKED honestly (rather than crashing / fabricating a green). TODO(#7): once the
-        # manifest holds real, valid pins this branch is dead.
-        print(f"WARN: platform-manifest.yaml not yet valid YAML ({e}); treating all pins as placeholder")
-        data = {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"manifest {path} must decode to a YAML mapping")
     components = data.get("components", {}) or {}
 
     srv = components.get("honua-server", {}) or {}

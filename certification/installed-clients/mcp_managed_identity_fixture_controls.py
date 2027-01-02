@@ -36,7 +36,7 @@ class OfflineNormalApi:
         return json.dumps(self.value).encode() if self.value else None
 
     def metadata(self):
-        return {"id": KEY_ID, "name": self.value["Name"], "permissions": self.value["Permissions"],
+        return {"id": KEY_ID, "name": self.value["Name"], "kind": "agent", "permissions": self.value["Permissions"],
                 "status": "revoked" if self.value["RevokedAt"] else "active"}
 
     def open(self, request, timeout):
@@ -60,13 +60,13 @@ class OfflineNormalApi:
             elif self.fault == "foreign-response-name":
                 self.value["Name"] = "unowned-existing-key"; data["apiKey"]["name"] = self.value["Name"]
             elif self.fault == "foreign-response-permission":
-                self.value["Permissions"] = ["admin"]; data["apiKey"]["permissions"] = ["admin"]
+                self.value["Permissions"] = ["agent", "admin"]; data["apiKey"]["permissions"] = ["agent", "admin"]
             elif self.fault == "foreign-response-hash": self.value["KeyHash"] = base64.b64encode(b"z" * 32).decode()
             status = 201
         elif request.method == "GET" and path.endswith("/effective-permissions"):
-            data = {**self.metadata(), "kind": "standard", "canAuthenticate": not bool(self.value["RevokedAt"])}
-            if self.fault == "wrong-effective": data["permissions"] = ["admin"]
-            elif self.fault == "agent-effective-kind": data["kind"] = "agent"
+            data = {**self.metadata(), "canAuthenticate": not bool(self.value["RevokedAt"])}
+            if self.fault == "wrong-effective": data["permissions"] = ["agent", "admin"]
+            elif self.fault == "standard-effective-kind": data["kind"] = "standard"
         elif request.method == "GET" and path == "/api/v1/admin/api-keys/":
             data = [self.metadata()] if self.value else []
         elif request.method == "POST" and path.endswith("/revoke"):
@@ -148,7 +148,7 @@ class ManagedIdentityControls(unittest.TestCase):
             self.assertFalse(api.active)
 
     def test_partial_create_is_revoked_but_unknown_inflight_create_stays_ambiguous(self):
-        for fault in ("timeout-after-create", "ambiguous-empty-create", "wrong-effective", "agent-effective-kind"):
+        for fault in ("timeout-after-create", "ambiguous-empty-create", "wrong-effective", "standard-effective-kind"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 api = OfflineNormalApi(fault); managed = self.setup_fixture(directory, api)
                 with patch.object(fixture, "build_opener", return_value=api), self.assertRaises(ValueError): managed.create()
@@ -192,7 +192,7 @@ class ManagedIdentityControls(unittest.TestCase):
                     managed.create()
                     if mutation == "id": api.value["Id"] = "22222222-2222-4222-8222-222222222222"
                     elif mutation == "name": api.value["Name"] = "unowned-existing-key"
-                    elif mutation == "permission": api.value["Permissions"] = ["admin"]
+                    elif mutation == "permission": api.value["Permissions"] = ["agent", "admin"]
                     elif mutation == "hash": api.value["KeyHash"] = base64.b64encode(b"x" * 32).decode()
                     else: api.value["KeyHash"] = "not-base64"
                     with self.assertRaises(ValueError): managed.revoke()

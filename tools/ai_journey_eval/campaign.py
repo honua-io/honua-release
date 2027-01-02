@@ -1,11 +1,13 @@
 """Run every task in both arms, each trial in its own sandbox, and keep what happened."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -16,7 +18,7 @@ from ai_journey_eval.agents import AGENTS, AgentCli, Turn, failure_reason
 from ai_journey_eval.journey import WITH_SKILL, Check, JourneyPart, Task, TaskSet, World, count_sentences
 from ai_journey_eval.pass_rule import SCORED, trial_key
 from ai_journey_eval.sandbox import (HOST_AGENT_HOMES, ExpectedSession, Sandbox, SessionInventory, host_skill_names,
-                                     probe, require_expected_session)
+                                     probe, require_expected_session, require_private_environment)
 
 TURN_TIMEOUT_SECONDS = 600
 MAX_CORRECTIONS = 2
@@ -77,13 +79,21 @@ class TrialSession:
             shutil.copytree(self.campaign.skill,
                             self.workspace / self.agent.skill_directory / self.campaign.task_set.skill)
 
+    def adopt(self, declared: Mapping[str, str]) -> None:
+        """The world's variables, also for the login shells a CLI starts, which set their own PATH."""
+        added = self.sandbox.environment(dict(declared))
+        require_private_environment(added, self.environment)
+        self.environment |= added
+        exports = ''.join(f'export {name}={shlex.quote(value)}\n' for name, value in added.items())
+        (self.home / '.bash_profile').write_text(exports, encoding='utf-8')
+
     def execute(self, arguments: list[str], prompt: str) -> str:
         completed = subprocess.run(self.sandbox.command([self.executable, *arguments]), input=prompt,
                                    env=self.environment, capture_output=True, text=True,
                                    timeout=TURN_TIMEOUT_SECONDS)
         if completed.returncode:
-            detail = completed.stderr.strip()[-500:] or failure_reason(completed.stdout)
-            raise RuntimeError(f'{self.agent.name} exited {completed.returncode}: {detail}')
+            raise RuntimeError(f'{self.agent.name} exited {completed.returncode}: '
+                               f'{failure_reason(completed.stdout, completed.stderr)}')
         return completed.stdout
 
 
@@ -147,6 +157,8 @@ class Trial:
             probe(session.sandbox, list(self.campaign.hidden))
             with self.campaign.part.world(self.task, session.workspace, self.directory) as world:
                 self.secrets |= world.secrets
+                if declared := getattr(world, 'environment', None):
+                    session.adopt(declared)
                 try:
                     self._converse(session, world)
                 except subprocess.TimeoutExpired as failure:

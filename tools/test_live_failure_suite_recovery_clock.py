@@ -65,9 +65,9 @@ def test_a_recovery_too_long_after_the_stop_is_red():
 
 
 @pytest.mark.parametrize(("end", "reason"), [
-    (None, "no readable end time"), ("soon", "no readable end time"), ("2026-12-22T00:01:00", "no readable end time"),
-    ((START - dt.timedelta(hours=1)).isoformat(), "before the request"),
-    ((START + dt.timedelta(hours=1)).isoformat(), "after the observed recovery")])
+    (None, "no readable time"), ("soon", "no readable time"), ("2026-12-22T00:01:00", "no readable time"),
+    ((START - dt.timedelta(hours=1)).isoformat(), "came before the request"),
+    ((START + dt.timedelta(hours=1)).isoformat(), "came after the observed recovery")])
 def test_an_unusable_end_time_leaves_the_start_up_in_the_judged_time(end, reason):
     subject = lab()
     report_action_end(subject, end)

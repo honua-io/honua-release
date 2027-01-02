@@ -386,7 +386,7 @@ def test_p15_model_context_has_only_ab_prompt_and_product_tools(tmp_path, monkey
     original_http = recorded.http
     def with_issued_key(rec, principal, method, path, raw, headers):
         if path == '/api/v1/admin/api-keys/' and method == 'POST':
-            return 201, json.dumps({'data': {'apiKey': {'id': 'operator-id'}, 'key': 'operator-secret-' + 'x' * 32}}).encode()
+            return 201, json.dumps({'data': {'apiKey': {'id': 'operator-id', 'kind': json.loads(raw)['kind']}, 'key': 'operator-secret-' + 'x' * 32}}).encode()
         return original_http(rec, principal, method, path, raw, headers)
     recorded.http = with_issued_key
     try:

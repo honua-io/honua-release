@@ -423,7 +423,8 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
         return (now - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def listed(run_id, started, ended, status, conclusion):
-        return {"id": run_id, "created_at": stamp(started), "run_started_at": stamp(started), "updated_at": stamp(ended),
+        return {"id": run_id, "run_number": run_id, "run_attempt": 1, "head_sha": SHA, "html_url": f"https://github.com/run/{run_id}",
+                "created_at": stamp(started), "run_started_at": stamp(started), "updated_at": stamp(ended),
                 "status": status, "conclusion": conclusion, "event": "workflow_dispatch", "head_branch": "trunk",
                 "head_repository": {"full_name": "honua-io/honua-server"}, "path": ".github/workflows/cite-evidence-report.yml",
                 "display_title": f"CITE {LOCK}"}
@@ -432,6 +433,12 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     history = [passed]
 
     def github(url, token):
+        if "/jobs?" in url:
+            return {"jobs": [], "total_count": 0}
+        if "/commits/" in url:
+            return {"commit": {"committer": {"date": stamp(48)}}}
+        if "/cite-evidence-report.yml/" not in url:
+            return {"workflow_runs": [], "total_count": 0}
         wanted = "completed" if "status=completed" in url else None
         found = [run for run in history if wanted in (None, run["status"])]
         return {"workflow_runs": found, "total_count": len(found)}
@@ -442,16 +449,14 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     monkeypatch.setattr(w, "_get", github)
     monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: receipt if run_id == 1 else None)
     admission = promise.Admission(candidate, now, dt.timedelta(days=7))
-    source = w.ReceiptSource("honua-io/honua-server", "cite-evidence-report.yml", "cite.json")
 
     def status():
-        runs = w._producer_runs(source, "token", now - admission.window)
-        return promise.evaluate_row(row, {"cite-evidence-report.yml": runs}, admission)["status"]
+        return promise.evaluate_row(row, w._row_runs(row, "token", admission), admission)["status"]
 
     assert status() == "PASS"
-    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CITE for another candidate"})
+    history.append(listed(2, 1, 0, "queued", None) | {"display_title": "CITE for another candidate"})
     assert status() == "PASS"
-    history.append(listed(2, 1, 0, "in_progress", None))
+    history.append(listed(3, 1, 0, "in_progress", None))
     assert status() == "FAIL"
 
 
@@ -484,7 +489,7 @@ def test_a_commit_listing_that_is_short_of_its_total_is_unknown(monkeypatch):
 def test_the_full_ci_row_reads_only_its_candidates_commit(monkeypatch):
     listings = []
     monkeypatch.setattr(w, "_get", lambda url, token: listings.append(url) or {"workflow_runs": [], "total_count": 0})
-    admission = promise.Admission(promise.Candidate(LOCK, {}, SHA), NOW, dt.timedelta(days=7))
+    admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), NOW, dt.timedelta(days=7))
     records = w.fetch_promise_records(promise.load_contract(), "token", admission)
     assert records["full-ci"] == {"ci.yml": []}
     assert [COMMIT_LISTING in url for url in listings if "/ci.yml/" in url] == [True]
@@ -547,3 +552,17 @@ def test_a_cancelled_affected_run_tells_a_timeout_from_a_replacement(monkeypatch
                         else {"workflow_runs": [run], "total_count": 1})
     [read] = w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token")
     assert read["failed_jobs"] == failed
+
+
+@pytest.mark.parametrize("code", [403, 404, 429])
+def test_a_read_that_github_refuses_is_a_red_row_that_names_the_address(monkeypatch, code):
+    def refuse(url, token):
+        raise w.urllib.error.HTTPError(url, code, "refused", None, None)
+
+    monkeypatch.setattr(w, "_get", refuse)
+    admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), NOW, dt.timedelta(days=7))
+    contract = promise.load_contract()
+    report = promise.evaluate(contract, w.fetch_promise_records(contract, "t", admission), admission)
+    reasons = {row["id"]: row["reason"] for row in report["rows"]}
+    assert not report["admissible"] and f"HTTP Error {code}: refused https://api.github.com/" in reasons["supply"]
+    assert all(limit in promise.render_markdown(report) for limit in promise.HISTORY_LIMITS)

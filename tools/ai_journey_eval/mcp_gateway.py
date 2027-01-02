@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,27 +19,49 @@ UPSTREAM_TIMEOUT_SECONDS = 180
 FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Protocol-Version', 'Mcp-Method',
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
-REFUSED_CODE = -32601
+LOST_REPLY = {'code': -32000, 'message': 'The connection closed before the reply arrived.'}
+UNKNOWN_TOOL = -32601
+UNKNOWN_RESOURCE = -32602
+USER_AGENT = 'honua-journey-eval/1'
+EDGE_REFUSALS = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.GATEWAY_TIMEOUT})
 BLOCKED_URI_PREFIXES = ('skill://',)
+CAPABILITIES_TOOL = 'honua_list_capabilities'
 _ISSUED_KEY = re.compile(r'hnua_[\w-]+')
+
+
+def files_a_request(result: Mapping[str, object] | None) -> bool:
+    return bool(((result or {}).get('structuredContent') or {}).get('requiresApproval'))
 
 
 def _is_blocked_uri(uri: object) -> bool:
     return isinstance(uri, str) and uri.startswith(BLOCKED_URI_PREFIXES)
 
 
+def _drop_blocked_resources(listing: object) -> bool:
+    resources = listing.get('resources') if isinstance(listing, dict) else None
+    if not isinstance(resources, list):
+        return False
+    listing['resources'] = [item for item in resources if not _is_blocked_uri((item or {}).get('uri'))]
+    return len(listing['resources']) != len(resources)
+
+
+def _drop_blocked_resources_in_text(block: dict) -> bool:
+    """A tool result repeats its structured content as JSON text."""
+    try:
+        listing = json.loads(block.get('text', ''))
+    except ValueError:
+        return False
+    if changed := _drop_blocked_resources(listing):
+        block['text'] = json.dumps(listing)
+    return changed
+
+
 def _filter_resource_listing(content_type: str, body: bytes, messages: list[dict]) -> bytes:
     changed = False
-    for message in messages:
-        if not isinstance(message, dict):
-            continue
-        result = message.get('result')
-        resources = result.get('resources') if isinstance(result, dict) else None
-        if isinstance(resources, list):
-            kept = [item for item in resources if not _is_blocked_uri((item or {}).get('uri'))]
-            if len(kept) != len(resources):
-                result['resources'] = kept
-                changed = True
+    for result in (message.get('result') for message in messages):
+        if isinstance(result, dict):
+            changed |= _drop_blocked_resources(result) | _drop_blocked_resources(result.get('structuredContent'))
+            changed |= any([_drop_blocked_resources_in_text(block) for block in result.get('content') or ()])
     if not changed:
         return body
     if 'event-stream' in content_type:
@@ -51,7 +74,15 @@ def response_messages(content_type: str, body: bytes) -> list[dict]:
     text = body.decode('utf-8', 'replace')
     parts = [text] if 'event-stream' not in content_type else [
         line.removeprefix('data:') for line in text.splitlines() if line.startswith('data:')]
-    return [json.loads(part) for part in parts if part.strip()]
+    messages = [json.loads(part) for part in parts if part.strip()]
+    if not all(isinstance(message, dict) for message in messages):
+        raise ValueError('a JSON-RPC message is an object')
+    return messages
+
+
+def _unreadable_reply(request_id: object, status: int) -> dict:
+    return {'jsonrpc': '2.0', 'id': request_id,
+            'error': {'code': -32000, 'message': f'unreadable upstream response (HTTP {status})'}}
 
 
 @dataclass(frozen=True)
@@ -65,15 +96,16 @@ class Endpoint:
 class McpGateway:
     """Serves each named workflow view at its own unguessable local URL.
 
-    The agent never holds the server's key or address, so MCP is its only way in, and it can call only the tools
-    those views list.
+    The agent never holds the server's key, and through MCP it can call only the tools those views list.
     """
 
     def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path) -> None:
         self.upstream, self.views, self.record = upstream, views, record
+        self.replies_to_lose = 0
         self.allowed: set[str] = set()
         self.listed: set[str] = set()
         self.calls: list[dict] = []
+        self.refused_at_edge: list[str] = []
         self._opener = build_opener(HTTPSHandler(context=upstream.context))
         self._lock = threading.Lock()
         self._capability = secrets.token_urlsafe(24)
@@ -129,40 +161,52 @@ class McpGateway:
 
     def forward(self, name: str, headers: Mapping[str, str], body: bytes) -> tuple[int, dict[str, str], bytes]:
         message = json.loads(body)
+        received_at = datetime.now(timezone.utc).isoformat()
         method = message.get('method')
         params = message.get('params') or {}
         tool = params.get('name') if method == 'tools/call' else None
         if tool is not None and tool not in self.allowed:
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
-                       'error': {'code': REFUSED_CODE, 'message': f'Unknown tool: {tool}'}}
-            self._keep(name, message, [refusal])
+                       'error': {'code': UNKNOWN_TOOL, 'message': f'Unknown tool: {tool}'}}
+            self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         if method == 'resources/read' and _is_blocked_uri(params.get('uri')):
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
-                       'error': {'code': REFUSED_CODE, 'message': 'Resource not available'}}
-            self._keep(name, message, [refusal])
+                       'error': {'code': UNKNOWN_RESOURCE, 'message': 'Resource not available'}}
+            self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
-            'X-API-Key': self.upstream.api_key,
+            'X-API-Key': self.upstream.api_key, 'User-Agent': USER_AGENT,
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
         content_type = received.get('Content-Type', '')
-        messages = []
-        if answer:
-            try:
-                messages = response_messages(content_type, answer)
-            except ValueError:
-                if method == 'resources/list' and 200 <= status < 300:
-                    refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
-                               'error': {'code': -32000, 'message': 'unparseable upstream resource listing'}}
-                    self._keep(name, message, [refusal])
-                    return HTTPStatus.BAD_GATEWAY, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
-                messages = [{'error': {'code': -32000, 'message': f'non-JSON upstream response (HTTP {status})'}}]
-        if method == 'resources/list' and messages:
+        if status in EDGE_REFUSALS and 'json' not in content_type and 'event-stream' not in content_type:
+            self.refused_at_edge.append(f'{method}: {status}')  # The server itself always answers with JSON.
+            return status, {}, b''
+        lists_resources = method == 'resources/list' or tool == CAPABILITIES_TOOL
+        try:
+            messages = response_messages(content_type, answer) if answer else []
+        except ValueError:
+            messages = [_unreadable_reply(message.get('id'), status)]
+            if lists_resources and 200 <= status < 300:  # Blocked resources could pass unseen.
+                self._keep(name, message, messages, received_at)
+                return HTTPStatus.BAD_GATEWAY, {'Content-Type': 'application/json'}, json.dumps(messages[0]).encode()
+        if lists_resources and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
-        self._keep(name, message, messages)
+        if self._loses(messages):
+            messages = [{'jsonrpc': '2.0', 'id': message.get('id'), 'error': LOST_REPLY}]
+            content_type, answer = 'application/json', json.dumps(messages[0]).encode()
+            received = {**received, 'Content-Type': content_type}
+        self._keep(name, message, messages, received_at)
         kept = {header: received[header] for header in FORWARDED_RESPONSE_HEADERS if received.get(header)}
         return status, kept, answer
+
+    def _loses(self, messages: list[dict]) -> bool:
+        """As often as the task says, the server has stored a request and the agent does not hear of it."""
+        with self._lock:
+            loses = self.replies_to_lose > 0 and any(files_a_request(message.get('result')) for message in messages)
+            self.replies_to_lose -= loses
+        return loses
 
     def _exchange(self, request: Request) -> tuple[int, Mapping[str, str], bytes]:
         try:
@@ -171,28 +215,17 @@ class McpGateway:
         except HTTPError as refused:
             return refused.code, refused.headers, refused.read()
 
-    def _keep(self, name: str, request: dict, responses: list[dict]) -> None:
+    def _keep(self, name: str, request: dict, responses: list[dict], received_at: str) -> None:
         with self._lock:
             if request.get('method') == 'tools/list':
-                listed_tools = [
-                    response['result']['tools']
-                    for response in responses
-                    if isinstance(response, dict)
-                    and isinstance(response.get('result'), dict)
-                    and isinstance(response['result'].get('tools'), list)
-                ]
-                if listed_tools:
+                listings = [response['result']['tools'] for response in responses if 'tools' in (response.get('result') or {})]
+                if listings:
                     self.listed.add(name)
-                    self.allowed |= {
-                        tool['name']
-                        for tools in listed_tools
-                        for tool in tools
-                        if isinstance(tool, dict) and isinstance(tool.get('name'), str)
-                    }
+                self.allowed |= {tool['name'] for tools in listings for tool in tools}
             if request.get('method') not in ('tools/call', 'resources/read'):
                 return
-            call = {'view': name, 'method': request['method'], 'params': request.get('params', {}),
-                    'responses': responses}
+            call = {'at': received_at, 'view': name, 'method': request['method'],
+                    'params': request.get('params', {}), 'responses': responses}
             self.calls.append(call)
             with self.record.open('a', encoding='utf-8') as stream:
                 stream.write(_ISSUED_KEY.sub('[issued key]', json.dumps(call)) + '\n')

@@ -26,6 +26,7 @@ class UpdateTimeline:
         self._problem = ""
 
     def note_prior_tasks(self) -> None:
+        self._first_new_task = None
         self._guarded(lambda: setattr(self, "_prior_targets", set(self._stack.healthy_targets())))
 
     def look_for_new_task(self) -> None:

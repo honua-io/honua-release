@@ -6,9 +6,11 @@ from dataclasses import dataclass, field
 import datetime as dt
 from itertools import takewhile
 import json
+import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
+from tools.live_failure_suite.fault_agent import VARIANT_TAG
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
 
@@ -30,7 +32,8 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections",
+                       "DatabaseStorage")}
 COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
@@ -52,6 +55,14 @@ TASK_REPLACEMENT_SECONDS = 60
 SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
+SCALE_OUT_DELAY_SECONDS = 15
+SCALE_IN_DELAY_SECONDS = 20
+SCALE_WINDOW_SECONDS = 60.0
+SCALE_OUT_REQUESTS_PER_TASK = 600
+SCALE_OUT_PERIODS = 3
+SCALE_IN_REQUESTS_PER_TASK = 540
+SCALE_IN_PERIODS = 15
+TIMELINE_STEP_SECONDS = 1.0
 WATCHDOG_RULE = "watchdog-incident"
 MISSING_SECRET_REASON = (
     "ResourceInitializationError: unable to pull secrets or registry auth: unable to retrieve secret from asm: "
@@ -90,23 +101,72 @@ class Timeline:
     def __init__(self) -> None:
         self.now = 0.0
         self._events: list[tuple[float, Callable[[], None]]] = []
+        self._lock = threading.RLock()
+        self._listeners: list[Callable[[], None]] = []
+        self._notifying = False
+
+    @property
+    def has_listeners(self) -> bool:
+        with self._lock:
+            return bool(self._listeners)
+
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        with self._lock:
+            self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
 
     def after(self, seconds: float, event: Callable[[], None]) -> None:
-        self._events.append((self.now + seconds, event))
+        with self._lock:
+            self._events.append((self.now + seconds, event))
 
     def advance(self, seconds: float) -> None:
-        target = self.now + seconds
-        while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
-            self._events.remove(due[0])
-            self.now = max(self.now, due[0][0])
-            due[0][1]()
-        self.now = target
+        if seconds >= TIMELINE_STEP_SECONDS and self._should_step():
+            remaining = seconds
+            while remaining > 0:
+                step = min(remaining, TIMELINE_STEP_SECONDS)
+                self._advance_once(step)
+                self._notify_listeners()
+                remaining -= step
+            return
+        self._advance_once(seconds)
+
+    def _should_step(self) -> bool:
+        with self._lock:
+            return bool(self._listeners) and not self._notifying
+
+    def _advance_once(self, seconds: float) -> None:
+        with self._lock:
+            target = self.now + seconds
+            while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
+                self._events.remove(due[0])
+                self.now = max(self.now, due[0][0])
+                due[0][1]()
+            self.now = target
+
+    def _notify_listeners(self) -> None:
+        with self._lock:
+            if self._notifying or not self._listeners:
+                return
+            self._notifying = True
+            listeners = tuple(self._listeners)
+        try:
+            for listener in listeners:
+                listener()
+        finally:
+            with self._lock:
+                self._notifying = False
 
     def utc(self) -> dt.datetime:
         return START + dt.timedelta(seconds=self.now)
 
     def clock(self) -> Clock:
-        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc)
+        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc, subscribe=self.subscribe)
 
 
 @dataclass
@@ -130,27 +190,89 @@ class World:
     stopped_tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     created: dict[str, str] = field(default_factory=dict)
     log: list[dict[str, Any]] = field(default_factory=list)
+    extra_stack_tags: dict[str, str] = field(default_factory=dict)
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    failover_event_lag_seconds: float = 0.0
+    alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
+    scaling_enabled: bool = True
+    scale_in_enabled: bool = True
+    requests_by_minute: dict[int, int] = field(default_factory=dict)
+    _scale_out_pending: bool = False
+    _scale_in_pending: bool = False
+    _last_scaled_minute: int = -1
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
+        self.min_tasks = count
+        self.max_tasks = 2
         self.desired = count
         self.tasks = [task_arn(number) for number in range(1, count + 1)]
         self.created = dict.fromkeys(self.tasks, (START - dt.timedelta(hours=1)).isoformat())
         self._next_task = count + 1
         self.alarms = {name: "OK" for name in (*ALARMS.values(), STOP_ALARM)}
         self.parameters = {
-            "StackVariant": self.variant.value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
+            "StackVariant": self.variant.template_value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
             "QualificationFault": "", "FeatureChangeWebhookSecretArn": "", "ApplicationDatabasePasswordGeneration": "",
             **self.parameters}
+
+    def note_request(self) -> None:
+        minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        self.requests_by_minute[minute] = self.requests_by_minute.get(minute, 0) + 1
+        self.evaluate_scaling()
+
+    def evaluate_scaling(self) -> None:
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if self._should_scale_out(current_minute):
+            self._scale_out_pending = True
+            self.time.after(SCALE_OUT_DELAY_SECONDS, self.scale_out)
+        if self._should_scale_in(current_minute):
+            self._scale_in_pending = True
+            self.time.after(SCALE_IN_DELAY_SECONDS, self.scale_in)
+
+    def _should_scale_out(self, current_minute: int) -> bool:
+        if not self.scaling_enabled or self._scale_out_pending or self.desired >= self.max_tasks:
+            return False
+        window = range(current_minute - SCALE_OUT_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_OUT_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) >= threshold for minute in window)
+
+    def _should_scale_in(self, current_minute: int) -> bool:
+        if not self.scale_in_enabled or self._scale_in_pending or self.desired <= self.min_tasks:
+            return False
+        window = range(current_minute - SCALE_IN_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_IN_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) < threshold for minute in window)
+
+    def scale_out(self) -> None:
+        self._scale_out_pending = False
+        if self.desired < self.max_tasks:
+            self.desired += 1
+            self._last_scaled_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+            self.start_task()
+
+    def scale_in(self) -> None:
+        self._scale_in_pending = False
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if not self._should_scale_in(current_minute):
+            return
+        if self.desired > self.min_tasks and len(self.tasks) > self.min_tasks:
+            self.desired -= 1
+            self._last_scaled_minute = current_minute
+            removed = self.tasks.pop()
+            self.retire(removed, ("ServiceSchedulerInitiated", "Scaling activity initiated by autoscaling"),
+                        {"exitCode": 0})
 
     @property
     def task_definition(self) -> str:
@@ -159,7 +281,7 @@ class World:
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
         self.work_ends[stopped.rsplit("/", 1)[-1]] = self.time.now + SHUTDOWN_SECONDS
-        self.reachable = bool(self.tasks)
+        self.reachable = self.reachable and bool(self.tasks)
         if self.recovers:
             self.time.after(60, self.start_task)
         return stopped
@@ -199,9 +321,10 @@ class World:
     def finish_failover(self) -> None:
         """RDS reports the completed failover at once and the new zones minutes later."""
         self.reachable = True
-        self.database_events.append({
+        event = {
             "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
-            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()}
+        self.time.after(self.failover_event_lag_seconds, lambda: self.database_events.append(event))
         self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
     def find(self, rule: str, **facts: Any) -> None:
@@ -222,7 +345,7 @@ class World:
         name = ALARMS[logical_id]
         self.alarms[name] = "ALARM"
         self.alarm_history.setdefault(name, []).append(self.time.utc().isoformat())
-        self.find("cloudwatch-alarm")
+        self.find("cloudwatch-alarm", title=self.alarm_title.format(name=name))
 
     def clear_alarms(self) -> None:
         self.alarms = dict.fromkeys(self.alarms, "OK")
@@ -288,7 +411,8 @@ class FakeUpdates:
         world.parameters.update(change["overrides"])
         if world.parameters["QualificationFault"] == "ServeErrors":
             world.time.after(120, lambda: self._serve_errors(release, prior))
-        elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
+        elif (BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]
+              or world.parameters["QualificationFault"] == "CrashAtStart"):
             world.time.after(30, lambda: world.deploy(release, "STOPPED"))
             world.time.after(40, lambda: self._fail_to_start(change["overrides"]))
             if BAD_IMAGE in change["overrides"].values():
@@ -301,8 +425,10 @@ class FakeUpdates:
     def _fail_to_start(self, overrides: dict[str, str]) -> None:
         if BAD_IMAGE in overrides.values():
             self.world.fail_to_start("Task failed to start", {"image": BAD_IMAGE, "reason": IMAGE_PULL_REASON})
-        else:
+        elif "FeatureChangeWebhookSecretArn" in overrides:
             self.world.fail_to_start(MISSING_SECRET_REASON, {})
+        else:
+            self.world.fail_to_start("Essential container in task exited", {"exitCode": 1})
 
     def _start_release(self, release: int) -> None:
         world = self.world
@@ -371,6 +497,13 @@ class FakeAws:
         self.updates = FakeUpdates(world)
         self.experiment_tokens: dict[str, str] = {}
         self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
+        self.registered: set[str] = set()
+        self.agents_register = True
+        self.activation: dict[str, Any] = {}
+        self.activated: set[str] = set()
+        self.agent_cleans_up = [self.registered, self.activated]
+        self.kill_stop_code = "EssentialContainerExited"
+        self.killed_server: dict[str, Any] = {"exitCode": 137}
 
     def __call__(self, *command: str) -> dict[str, Any]:
         self.world.calls.append(command)
@@ -392,8 +525,9 @@ class FakeAws:
         tags = {
             "HonuaGate": "true", "honua:qualification": "true", "honua:chaos-target": "true",
             "honua:stack-name": STACK_NAME, "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
-            "honua:stack-variant": world.variant.value, "HonuaStack": STACK_NAME,
-            "aws:cloudformation:stack-name": STACK_NAME}
+            "honua:stack-variant": world.variant.template_value, "HonuaStack": STACK_NAME,
+            "aws:cloudformation:stack-name": STACK_NAME,
+            **(VARIANT_TAG if world.variant is StackVariant.HARD_KILL else {}), **world.extra_stack_tags}
         nested = options["--stack-name"] == INSTALL_ID
         return {"Stacks": [{
             "StackId": INSTALL_ID if nested else STACK_ID, "StackName": INSTALL_NAME if nested else STACK_NAME,
@@ -430,6 +564,7 @@ class FakeAws:
 
     def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
+        world.evaluate_scaling()
         return {"services": [{
             "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
             "runningCount": len(world.tasks), "events": [
@@ -533,6 +668,9 @@ class FakeAws:
             self.world.experiment.update(status="running", resolved=DATABASE_ARN if failover else self.world.tasks[0])
 
         def act() -> None:
+            if template_id == "EXTharsh":
+                self._kill_server()
+                return
             stopped = self.world.fail_over() if failover else self.world.stop_task()
             self.world.experiment.update(status="completed", target=stopped, ended=self.world.time.utc().isoformat())
             if not failover:
@@ -542,6 +680,34 @@ class FakeAws:
         self.world.time.after(EXPERIMENT_START_SECONDS, run)
         self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)
         return {"experiment": {"id": experiment_id, "state": {"status": "initiating"}}}
+
+    def _kill_server(self) -> None:
+        """The server is gone at once, and the agent then takes its registration back before the task has stopped."""
+        killed = self.world.stop_task()
+        self.world.work_ends[killed.rsplit("/", 1)[-1]] = self.world.time.now
+        self.world.experiment.update(status="completed", target=killed, ended=self.world.time.utc().isoformat())
+        self.world.retire(killed, (self.kill_stop_code, "Essential container in task exited"), self.killed_server)
+        for held in self.agent_cleans_up:
+            self.world.time.after(20, lambda held=held: held.discard(killed))
+
+    def ssm_describe_instance_information(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        [asked] = json.loads(options["--filters"])
+        assert asked["Key"] == "tag:ECS_TASK_ARN"
+        self._register_running_tasks()
+        return {"InstanceInformationList": [{"InstanceId": f"mi-{task[-4:]}", "PingStatus": "Online"}
+                                            for task in asked["Values"] if task in self.registered]}
+
+    def ssm_describe_activations(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"ActivationList": [
+            {"ActivationId": f"act-{task[-4:]}", "Tags": [{"Key": "ECS_TASK_ARN", "Value": task}],
+             "RegistrationLimit": 1, "CreatedDate": START.isoformat(),
+             "ExpirationDate": (START + dt.timedelta(minutes=10)).isoformat(), **self.activation}
+            for task in sorted(self.activated)]}
+
+    def _register_running_tasks(self) -> None:
+        if self.agents_register and self.world.variant is StackVariant.HARD_KILL:
+            self.registered |= set(self.world.tasks)
+            self.activated |= set(self.world.tasks)
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment
@@ -566,6 +732,7 @@ class FakeAws:
             "EXTkill": fis_template("ecs_task_kill", self.world.variant),
             "EXTjob": fis_template("worker_killed_mid_job", self.world.variant),
             "EXTdb": fis_template("database_failover", self.world.variant),
+            "EXTharsh": fis_template("worker_killed_without_warning", self.world.variant),
         }
 
 
@@ -582,8 +749,11 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
         target = {"resourceTags": {**scope, "honua:stack-variant": "high-availability"}, "selectionMode": "ALL", "resourceType": "aws:rds:db",
                   "filters": [{"path": "DBInstanceIdentifier", "values": [DATABASE]}]}
     else:
-        action = {"actionId": "aws:ecs:stop-task"}
-        target = {"resourceTags": scope, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
+        killed = case_id == "worker_killed_without_warning"
+        action = {"actionId": "aws:ecs:task-kill-process", "parameters": {
+            "processName": "Honua.Server", "signal": "SIGKILL", "installDependencies": "false"}} if killed else {
+                "actionId": "aws:ecs:stop-task"}
+        target = {"resourceTags": {**scope, **({"honua:stack-variant": "standard"} if killed else {})}, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
             {"path": "LastStatus", "values": ["RUNNING"]},
             {"path": "ClusterArn", "values": [f"arn:aws:ecs:us-east-1:{ACCOUNT}:cluster/{CLUSTER}"]},
             {"path": "Group", "values": ["service:server"]}]}
@@ -593,6 +763,6 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
         "targets": {"target": target}, "actions": {"action": action},
         "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": alarm_arn(name)} for name in alarms],
         "experimentOptions": {"accountTargeting": "single-account", "emptyTargetResolutionMode": "fail"},
-        "tags": {"honua:stack-variant": variant.value, "honua:chaos-case": case_id,
+        "tags": {"honua:stack-variant": variant.template_value, "honua:chaos-case": case_id,
                  "Name": f"{STACK_NAME}-{case_id.replace('_', '-')}", **scope, **EXPERIMENTS_STACK_TAGS},
     }

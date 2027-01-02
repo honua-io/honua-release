@@ -541,16 +541,95 @@ def test_slo_counter_and_window_reject_nonfinite_and_bool():
     assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=-1)[0] == "blocked"
 
 
-def test_slo_cli_parsers_and_continuity_reject_nonfinite():
+def _run_slo_main(argv: list[str]) -> tuple[int, str, str]:
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = slo.main(argv)
+    lines = dict(line.split("=", 1) for line in buf.getvalue().splitlines() if "=" in line)
+    return rc, lines.get("status", ""), lines.get("why", "")
+
+
+def _valid_slo_cli_args(**overrides: str) -> list[str]:
+    flags = {
+        "--error-before": "0",
+        "--error-after": "0",
+        "--request-before": "0",
+        "--request-after": "200",
+        "--probe-requests": "200",
+        "--unrated-errors": "0",
+        "--continuity": "ok: 6 counters non-decreasing",
+        "--max-error-rate": "0.01",
+        "--pinned-sha": _PINNED,
+        "--instance-revision": _PINNED,
+        "--revision-source": "commit-sha",
+    }
+    flags.update(overrides)
+    argv: list[str] = []
+    for flag, value in flags.items():
+        argv.extend((flag, value))
+    return argv
+
+
+def test_slo_cli_main_accepts_valid_and_empty_optional_counters():
+    rc, status, why = _run_slo_main(_valid_slo_cli_args())
+    assert (rc, status) == (0, "pass"), why
+
+    rc, status, why = _run_slo_main(_valid_slo_cli_args(**{"--error-before": "", "--error-after": ""}))
+    assert (rc, status) == (0, "pass"), why
+
+    rc, status, why = _run_slo_main(_valid_slo_cli_args(**{"--unrated-errors": ""}))
+    assert (rc, status) == (0, "pass"), why
+
+    rc, status, why = _run_slo_main(_valid_slo_cli_args(**{"--error-after": "20"}))
+    assert (rc, status) == (1, "fail"), why
+
+
+def test_slo_cli_main_rejects_nonfinite_and_unparseable_inputs():
+    numeric_flags = (
+        "--error-before",
+        "--error-after",
+        "--request-before",
+        "--request-after",
+        "--unrated-errors",
+        "--probe-requests",
+        "--max-error-rate",
+    )
+    for flag in numeric_flags:
+        for bad in ("nan", "inf", "-inf", "garbage", "   "):
+            argv = _valid_slo_cli_args(**{flag: bad})
+            rc, status, why = _run_slo_main(argv)
+            assert (rc, status) == (0, "blocked"), (flag, bad, rc, status, why)
+            assert flag in why, (flag, bad, why)
+
+            rc_strict, status_strict, why_strict = _run_slo_main([*argv, "--require-real"])
+            assert (rc_strict, status_strict) == (1, "blocked"), (flag, bad, rc_strict, status_strict, why_strict)
+            assert flag in why_strict, (flag, bad, why_strict)
+
+    for extra_overrides in (
+        {"--error-before": "nan", "--error-after": "nan"},
+        {"--error-before": "nan", "--error-after": "0"},
+        {"--probe-requests": "200.5"},
+        {"--max-error-rate": ""},
+        {"--error-before": "-1"},
+        {"--unrated-errors": "-1"},
+        {"--probe-requests": "-1"},
+    ):
+        argv = _valid_slo_cli_args(**extra_overrides)
+        assert _run_slo_main(argv)[:2] == (0, "blocked"), extra_overrides
+        assert _run_slo_main([*argv, "--require-real"])[:2] == (1, "blocked"), extra_overrides
+
+    eq_argv = _valid_slo_cli_args()
+    idx = eq_argv.index("--error-before")
+    eq_argv[idx:idx + 2] = ["--error-before=-inf"]
+    assert _run_slo_main([*eq_argv, "--require-real"])[:2] == (1, "blocked")
+
+
+def test_slo_continuity_rejects_nonfinite():
     import math
 
-    # CLI numeric parsers must not return NaN/Inf or crash.
-    assert slo._opt_float("nan") is None
-    assert slo._opt_float("inf") is None
-    assert slo._opt_int("nan") == 0
-    assert slo._opt_int("inf") == 0
-
-    # Continuity witness must reject non-finite values instead of silently skipping `nan < b`.
     witness_names = slo.CONTINUITY_WITNESS_SERIES[:3]
     before = {name: 10.0 for name in witness_names}
     after = {name: 12.0 for name in witness_names}

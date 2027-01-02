@@ -33,7 +33,7 @@ PUBLISHED_HANDLE = {"data": {**{key: PUBLISH_OUTPUT[key] for key in ("operationI
 
 
 def awaiting_publication_engine(*reads):
-    engine = upload_engine(operator="private-operator")
+    engine = upload_engine(operator="private-operator", agent="private-agent")
     engine.resources.update(importTable="imported_journey_source", importSchema="public")
     engine.transport.tool.return_value = {"structuredContent": copy.deepcopy(AWAITING_PUBLICATION)}
     engine.transport.get_json.side_effect = [copy.deepcopy(read) for read in reads]
@@ -44,7 +44,7 @@ def publish(engine):
     return engine.execute(3, {"kind": "tool_call", "tool": "honua_publish_service", "arguments": publish_arguments(engine)})
 
 
-def test_publication_proposal_is_approved_by_a_person_after_the_operator_is_refused(human_approver):
+def test_publication_proposal_is_approved_by_a_person_after_the_agent_is_refused(human_approver):
     features = {"type": "FeatureCollection", "features": copy.deepcopy(LOCAL_TARGET["execution"]["features"])}
     engine = awaiting_publication_engine(PENDING_PUBLICATION, PENDING_PUBLICATION, APPROVED_PUBLICATION,
                                          PUBLISHED_HANDLE, features)
@@ -53,7 +53,7 @@ def test_publication_proposal_is_approved_by_a_person_after_the_operator_is_refu
         for name in ("datasource", "import-complete")}
     result = publish(engine)
     engine.transport.http.assert_called_once_with("POST", "/api/v1/admin/proposals/proposal-publish-1/approve",
-                                                  principal="operator", expected=(403,))
+                                                  principal="agent", expected=(403,))
     assert human_approver.call_args.args == ("https://localhost:8139", "proposal-publish-1",
                                              "private-admin-password", "/run/tls.crt")
     reads = [call.args[0] for call in engine.transport.get_json.call_args_list]
@@ -139,7 +139,7 @@ STYLE_HANDLE = {"data": {"operationInstanceId": "opinst-style-1", "operationId":
 
 
 def style_engine(*reads, handle=STYLE_HANDLE):
-    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator"})
+    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator", "agent": "private-agent"})
     observation = stages.Observation(setup_view_present=True, setup_discovery={
         "tools": [{"name": "honua_apply_style_preset", "inputSchema": {"type": "object"}}], "metadata": {"view": "setup"}})
     engine = executor.JourneyExecutor({"workspaceId": "workspace"}, {"execution": {"serviceId": "journey",
@@ -160,7 +160,7 @@ def test_gated_style_application_is_approved_by_a_person_and_joined_on_its_repla
     engine = style_engine(STYLE_PROPOSAL, STYLE_PROPOSAL, {**STYLE_PROPOSAL, "status": "Succeeded", "resolvedBy": HUMAN_ACTOR})
     apply_style(engine)
     engine.transport.http.assert_called_once_with("POST", "/api/v1/admin/proposals/proposal-style-1/approve",
-                                                  principal="operator", expected=(403,))
+                                                  principal="agent", expected=(403,))
     assert engine.transport.resource_read.call_args.args[0] == "honua://proposals/proposal-style-1"
     assert human_approver.call_args.args[1] == "proposal-style-1"
     assert engine.transport.get_json.call_args.args[0] == "/api/v1/operations/handles/opinst-style-1"
@@ -318,7 +318,7 @@ REOPEN_HANDLE = {
 
 
 def test_gated_version_reopen_is_approved_by_a_person_and_binds_new_draft(human_approver):
-    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator"})
+    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator", "agent": "private-agent"})
     observation = stages.Observation(setup_view_present=True, setup_discovery={
         "tools": [{"name": "honua_studio_reopen_version", "inputSchema": {"type": "object"}}],
         "metadata": {"view": "setup"}})
@@ -348,7 +348,7 @@ def test_gated_version_reopen_is_approved_by_a_person_and_binds_new_draft(human_
 
 
 def test_local_docker_reopen_and_features_scope_author_tenant(human_approver):
-    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator"})
+    transport = mock.Mock(credentials={"proposer": "private-proposer", "operator": "private-operator", "agent": "private-agent"})
     observation = stages.Observation(setup_view_present=True, setup_discovery={
         "tools": [{"name": "honua_studio_reopen_version", "inputSchema": {"type": "object"}}],
         "metadata": {"view": "setup"}})

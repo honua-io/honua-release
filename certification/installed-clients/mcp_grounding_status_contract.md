@@ -7,7 +7,7 @@ installed client package, raw MCP wire and initialized session, authenticated
 principal, and source dependencies use the same admission as the other
 installed-client MCP producers.
 
-The source observer creates separate owned `admin` and `read:*` API keys through
+The source observer creates separate owned agent keys, one with `admin` and one with `read:*`, through
 the normal managed-identity fixture, verifies their active key-store records and
 effective permissions, and revokes both during cleanup. Their private keys
 stay in separate mode `0600` journals. The public receipts bind one salt and
@@ -65,7 +65,7 @@ OpsRead denial. A truthful undeclared release can be a valid source response;
 it does not qualify a platform release.
 
 For the scope negative on an owned disposable candidate, the admin API-key
-endpoint can mint a short-lived `read:*` key: it authenticates but lacks
+endpoint can mint a short-lived agent key with `read:*`: it authenticates but lacks
 `ops:read`. Keep its secret in private process memory, retain only the key ID
 and safe refusal, and revoke the owned key in cleanup. An anonymous request
 alone does not prove OpsRead enforcement.

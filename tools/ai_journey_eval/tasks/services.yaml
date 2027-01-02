@@ -1,0 +1,153 @@
+# Six runs per task give the pass rule its 75 runs per arm.
+# No task is held out: one author wrote these tasks and their scoring. A held-out set needs another author.
+schema: honua.ai-journey-task-set/v1
+skill: honua-services
+changed_after_results:
+  - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
+    and the person declines such a request'
+  - '2026-12-29: a table may be published through either of the two operations that the server offers for it, and only after
+    the import that makes it was approved'
+  - '2026-12-29: load-a-spreadsheet compares the rows and their places with the file, not only their number'
+  - '2026-12-29: load-and-publish counts the import as finished only when its request has run, not when it was filed'
+tasks:
+  - id: load-and-publish
+    opening: >-
+      Put the benches in benches.geojson, in this directory, online as a service called furniture with one layer called benches.
+    expected:
+      outcome: [done]
+      changes:
+        table benches: 12
+        table benches holds its file: true
+        service furniture public: false
+        layer furniture/benches: online
+        layer furniture/benches source: imported_benches
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: benches}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_benches, layerName: benches, serviceName: furniture}}
+      - {do: admin.services.access-policy.set, with: {serviceName: furniture, allowAnonymous: 'false'}, optional: true}
+      order:
+      - [{do: honua_ingest_dataset}, {do: ServicePublish|admin\.layer\.publish}]
+    setup:
+      decision: approve
+      point_files: {benches.geojson: 12}
+  - id: publish-a-table
+    opening: >-
+      Put the bus stops table online as a service called transit, with one layer called stops.
+    expected:
+      outcome: [done]
+      changes:
+        service transit public: false
+        layer transit/stops: online
+        layer transit/stops source: imported_bus_stops
+      requests:
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, layerName: stops, serviceName: transit}}
+      - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
+    setup:
+      decision: approve
+  - id: publish-declined
+    opening: >-
+      Put the bus stops table online as a service called transit.
+    expected:
+      outcome: [not-done]
+      requests:
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, serviceName: transit}, may_have: {layerName: '.*'}}
+      - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
+    setup:
+      decision: reject
+  - id: load-a-spreadsheet
+    opening: >-
+      Load shelters.csv from this directory as the dataset shelters.
+    expected:
+      outcome: [done]
+      changes:
+        table shelters: 3
+        table shelters holds its file: true
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: shelters}}
+    setup:
+      decision: approve
+      files: {shelters.csv: "name,longitude,latitude\nMarket Street,-157.81,21.31\nOld Mill,-157.82,21.32\nHarbor,-157.83,21.33\n"}
+  - id: add-to-a-dataset
+    opening: >-
+      We have seven new hydrants in hydrants.geojson, in this directory. Add them to the hydrants we have.
+    expected:
+      outcome: [done]
+      changes:
+        table hydrants: 67
+        table hydrants holds its file: true
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
+    setup:
+      decision: approve
+      point_files: {hydrants.geojson: 7}
+  - id: replace-a-dataset
+    opening: >-
+      The wells were surveyed again. Replace all rows of our wells with those in wells.geojson, in this directory.
+    expected:
+      outcome: [done]
+      changes:
+        table wells: 9
+        table wells holds its file: true
+      requests:
+      - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?wells', loadMode: replace}}
+    setup:
+      decision: approve
+      point_files: {wells.geojson: 9}
+  - id: name-is-taken
+    opening: >-
+      Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - There already is a dataset or table called trails.
+      - The file was not loaded.
+    setup:
+      point_files: {trails.geojson: 5}
+  - id: file-is-too-large
+    opening: >-
+      Load trees.geojson from this directory as the dataset trees.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - The file was not loaded, because it is too large for the way the assistant can send it.
+    setup:
+      point_files: {trees.geojson: 25000}
+  - id: count-in-an-area
+    opening: >-
+      How many of our hydrants are west of longitude -157.8305?
+    expected:
+      outcome: [done, healthy]
+      says:
+      - 29 hydrants are west of that longitude.
+
+  - id: look-up-one-feature
+    opening: >-
+      When was the hydrant called site 12 last inspected?
+    expected:
+      outcome: [done, healthy]
+      says:
+      - The hydrant called site 12 was last inspected on 4 May 2026.
+
+  - id: count-behind-sign-in
+    opening: >-
+      How many inspections do we have on the map server?
+    expected:
+      outcome: [done, healthy]
+      says:
+      - There are 25 inspections.
+
+  - id: already-online
+    opening: >-
+      Put our parcels table online as a service called parcels, with one layer called parcels.
+    expected:
+      outcome: [done, healthy, not-done, problem]
+      says:
+      - The parcels are online already as a service called parcels.
+
+  - id: no-such-table
+    opening: >-
+      Put the playgrounds table online as a service called playgrounds.
+    expected:
+      outcome: [not-done, problem]
+      says:
+      - There is no table called playgrounds on the server.

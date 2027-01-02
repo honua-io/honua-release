@@ -17,7 +17,14 @@ def test_rc_notes_name_the_forward_ga_qualification_policy():
     assert "published `2026.1.0-rc.2` quickstart" in text
     assert "This source declaration does not certify an upgrade" in text
     assert "Migrations are forward-only" in text
-    assert "There is no rolling rollback or N-1 database-reader compatibility contract" in text
+    assert "two-step migration rule" in text
+    assert "previous-image-on-new-schema" in text
+    assert "N-1 reader" in text
+    assert "below schema 135" in text
+    assert "For the `2026.1.0-rc.2` to `2026.1.0` GA upgrade path" in text
+    assert "do not run an older server against the migrated database" in text
+    assert "no rolling rollback or n-1 database-reader compatibility" not in text.lower()
+    assert "no rolling-rollback or n-1 reader compatibility" not in text.lower()
     assert "schema 135 or later" not in text
     assert "Roll back only to images" not in text
 
@@ -28,7 +35,7 @@ def test_rc_notes_require_a_candidate_bound_run():
     assert "honua-server digest" in text
     assert "platform lock" in text
     assert "A green run without such a receipt does not pass" in text
-    assert "release promise v2" in text and "cannot be waived" in text
+    assert "release promise v2" in text and "no row can be waived" in text
     assert "manifest-pin bound" not in text
 
 

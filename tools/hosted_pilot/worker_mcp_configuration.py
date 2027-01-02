@@ -41,9 +41,9 @@ def retained_context(durable, reference, endpoint):
             key_record.get('producer') == 'private-native-bootstrap' and key_record.get('candidateKey') == durable.store.candidate and
             key_record.get('value') == value['issuedAgentKey'], 'MCP credential is not the original actually issued agent identity')
     permissions = value['issuedAgentKey']['permissions']
-    require('agent:workspace' in permissions and 'admin:read' in permissions and
+    require({'agent', 'agent:workspace', 'admin:read'} <= set(permissions) and
             all(permission != '*' and (not permission.startswith('admin:') or permission == 'admin:read') for permission in permissions),
-            'MCP configuration cannot carry privileged setup or approval credentials')
+            'MCP configuration needs a key with the agent grant and no privileged setup or approval credentials')
     principal = value.get('agentPrincipal', {})
     human = value.get('humanCreatorPrincipal', {})
     require(value.get('studioOwnerPrincipalId') == value['issuedAgentKey']['apiKeyId'] == principal.get('studioOwnerId') and

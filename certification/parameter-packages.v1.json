@@ -61,9 +61,9 @@
     },
     {
       "name": "existing-vpc-oidc-waf",
-      "region": "us-west-2",
+      "region": "us-east-1",
       "signIn": "External",
-      "oidcEnvPrefix": "HONUA_GATE_PP_WEST_",
+      "oidcEnvPrefix": "HONUA_GATE_PP_EXTERNAL_",
       "oidcRoleClaimType": "groups",
       "parameters": {
         "Protection": "Contain",
@@ -73,15 +73,15 @@
         "ConnectionDestination": "10.20.0.0/16"
       },
       "envBindings": {
-        "OpsNotificationEmail": "HONUA_GATE_PP_WEST_OPS_EMAIL",
-        "ExistingVpcId": "HONUA_GATE_PP_WEST_EXISTING_VPC_ID",
-        "ExistingPrivateSubnetIds": "HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS",
-        "WebAclArn": "HONUA_GATE_PP_WEST_WEB_ACL_ARN",
-        "DomainNames": "HONUA_GATE_PP_WEST_DOMAIN_NAMES",
-        "AcmCertificateArn": "HONUA_GATE_PP_WEST_ACM_CERT_ARN",
-        "ConsoleBundleVersion": "HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION",
-        "ServerImageUri": "HONUA_GATE_PP_WEST_SERVER_IMAGE_URI",
-        "CopyToVaultArn": "HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN"
+        "OpsNotificationEmail": "HONUA_GATE_PP_EXTERNAL_OPS_EMAIL",
+        "ExistingVpcId": "HONUA_GATE_PP_EXTERNAL_EXISTING_VPC_ID",
+        "ExistingPrivateSubnetIds": "HONUA_GATE_PP_EXTERNAL_EXISTING_SUBNET_IDS",
+        "WebAclArn": "HONUA_GATE_PP_EXTERNAL_WEB_ACL_ARN",
+        "DomainNames": "HONUA_GATE_PP_EXTERNAL_DOMAIN_NAMES",
+        "AcmCertificateArn": "HONUA_GATE_PP_EXTERNAL_ACM_CERT_ARN",
+        "ConsoleBundleVersion": "HONUA_GATE_PP_EXTERNAL_CONSOLE_BUNDLE_VERSION",
+        "ServerImageUri": "HONUA_GATE_PP_EXTERNAL_SERVER_IMAGE_URI",
+        "CopyToVaultArn": "HONUA_GATE_PP_EXTERNAL_COPY_TO_VAULT_ARN"
       }
     },
     {

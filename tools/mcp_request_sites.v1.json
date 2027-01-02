@@ -1,0 +1,376 @@
+{
+  "mcp": [
+    {
+      "file": "certification/executable-docs/run.py",
+      "why": "The address a document may use; a self-test keeps the operator key out of every document that uses it.",
+      "lines": [
+        "\"candidate.mcpUrl\": base_url + \"/mcp\", \"candidate.grpcAddress\": \"localhost:8081\","
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_candidate_wire.mjs",
+      "why": "Records and forwards the request of the client under test; the caller of the suite supplies the key.",
+      "lines": [
+        "const endpoint = `http://127.0.0.1:${proxy.address().port}/mcp`;",
+        "const upstream = new URL(\"http://127.0.0.1:8080/mcp\");",
+        "if (incoming.url !== \"/mcp\" || ![\"GET\", \"POST\", \"DELETE\"].includes(incoming.method)) refusal();"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_fixed_client_launcher.mjs",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "if (url.protocol !== \"http:\" || url.hostname !== \"127.0.0.1\" || !url.port || url.pathname !== \"/mcp\""
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_grounding_status_controlled_candidate.mjs",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "assert.equal(incoming.url, \"/mcp\");"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_map_package_validation.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "or not listener.port or listener.path != \"/mcp\" or listener.query or listener.fragment):",
+        "or wire.get(\"schema\") != \"honua.mcp-candidate-wire/v1\" or wire.get(\"upstream\") != \"http://127.0.0.1:8080/mcp\"",
+        "or wire.get(\"upstream\") != \"http://127.0.0.1:8080/mcp\" or wire.get(\"method\") != method"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_map_package_validation_controls.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "elif field == \"endpoint\": launch[\"request\"][\"endpoint\"] = \"http://127.0.0.1:12345/mcp\"",
+        "elif name == \"candidate\": wire[\"upstream\"] = \"http://127.0.0.1:8081/mcp\"",
+        "wire = {\"schema\": \"honua.mcp-candidate-wire/v1\", \"upstream\": \"http://127.0.0.1:8080/mcp\", \"listener\": \"http://127.0.0.1:43123/mcp\","
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_ops_events_candidate_server.mjs",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "assert.equal(incoming.url, \"/mcp\");"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_planning_candidate_controls.mjs",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "assert.equal(path, \"/mcp\");"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/run.py",
+      "why": "Handed to McpProxySession, which refuses a credential that is not an agent's.",
+      "lines": [
+        "ok, detail = probe_setup_view(proxy, f\"{server}/mcp\", cell[\"expect\"])",
+        "remote, env = f\"{server}/mcp\", key"
+      ]
+    },
+    {
+      "file": "certification/sdk-local-setup/fixture.mjs",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "assert.equal(config.HONUA_MCP_REMOTE_URL, `${baseUrl}/mcp`);"
+      ]
+    },
+    {
+      "file": "certification/sdk-local-setup/run.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "if config['HONUA_MCP_REMOTE_URL'] != f'http://127.0.0.1:{state[\"port\"]}/mcp':"
+      ]
+    },
+    {
+      "file": "e2e/drivers/mcp/run.sh",
+      "why": "Sends the agent key this driver creates with tools/agent_key.py, or no credential.",
+      "lines": [
+        "HTTP_CODE=\"$(curl -sS -o \"$tmp\" -w '%{http_code}' -X POST \"${E2E_BASE}/mcp\" \\",
+        "api_post \"/mcp\" \"$(jq -nc --arg m \"$1\" --argjson p \"$params\" \\"
+      ]
+    },
+    {
+      "file": "e2e/live-round/test_auth.py",
+      "why": "Sends a key that does not exist, to see it refused.",
+      "lines": [
+        "\"-X\", \"POST\", \"-T\", \"-\", stack.url(\"/mcp\")],"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_console_conversation.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "public['agentContext'] == self.native['agentContext'] and public['endpoint'] == endpoint+'/mcp' and"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_installed_container.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "require(endpoint.path == '/mcp' and not endpoint.query and not endpoint.fragment, 'installed MCP endpoint must be exact native route')"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_local_mcp_proxy.py",
+      "why": "The address of the recording proxy itself; its upstream address comes from mcp_url.",
+      "lines": [
+        "return McpEndpoint(url=f'http://127.0.0.1:{self.server.server_address[1]}/mcp',"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_local_recorder.py",
+      "why": "The name under which a request is recorded; the request address comes from mcp_url.",
+      "lines": [
+        "self._pending[step] = (principal, 'POST', '/mcp')"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_p10_backend.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "require(observer['endpoint'].rstrip('/') == http['endpoint'].rstrip('/')+'/mcp',"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_studio_custody_observer.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "binding.get('endpoint') == original['endpoint']+'/mcp', 'original private MCP binding was changed')"
+      ]
+    },
+    {
+      "file": "tools/agent_only_stand_in.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "if self.path != '/mcp':"
+      ]
+    },
+    {
+      "file": "tools/agent_safety_gate.py",
+      "why": "An error text.",
+      "lines": [
+        "raise GateUnavailable('POST /mcp answered with a malformed JSON-RPC message') from None"
+      ]
+    },
+    {
+      "file": "tools/agent_safety_seed.py",
+      "why": "An error text.",
+      "lines": [
+        "raise SeedFailed(f'POST /mcp initialize returned HTTP {status} without a session')"
+      ]
+    },
+    {
+      "file": "tools/ai_journey_eval/mcp_gateway.py",
+      "why": "Forwards the evaluated agent's request with the agent key operate_seed creates; another change owns this folder.",
+      "lines": [
+        "request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={"
+      ]
+    },
+    {
+      "file": "tools/ai_journey_eval/operate.py",
+      "why": "A comment.",
+      "lines": [
+        "ONE_ADDRESS = {'honua': 'default'}  # What a person gets who connects /mcp as it is and selects no view."
+      ]
+    },
+    {
+      "file": "tools/ai_journey_eval/operate_server.py",
+      "why": "Sends the agent key operate_seed creates; another change owns this folder.",
+      "lines": [
+        "return self.exchange('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}, headers)"
+      ]
+    },
+    {
+      "file": "tools/gp_native_cancellation.py",
+      "why": "An error text.",
+      "lines": [
+        "raise NotAnAgentCredential(\"HONUA_GP_MCP_API_KEY is not an active agent key, the only kind /mcp accepts\")"
+      ]
+    },
+    {
+      "file": "tools/gp_native_mcp.mjs",
+      "why": "Started only by InstalledMcp, which refuses a credential that is not an agent's.",
+      "lines": [
+        "const transport = new StreamableHTTPClientTransport(new URL('/mcp', origin), {"
+      ]
+    },
+    {
+      "file": "tools/hosted_pilot/installed_mcp_configuration.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "original['operation'] == value['operation'] and original['endpoint']+'/mcp' == c['endpoint'] and",
+        "re.fullmatch(r'https://[a-z0-9-]+\\.pilot\\.demo\\.honua\\.io/mcp', str(c['endpoint'])) and"
+      ]
+    },
+    {
+      "file": "tools/hosted_pilot/worker_mcp_configuration.py",
+      "why": "Compares an address; sends nothing.",
+      "lines": [
+        "re.fullmatch(r'https://[a-z0-9-]+\\.pilot\\.demo\\.honua\\.io/mcp', configuration['endpoint']) and"
+      ]
+    },
+    {
+      "file": "tools/security_gate/checks_boundary.py",
+      "why": "Sends no credential, to see the request refused.",
+      "lines": [
+        "_NamedProbe(\"auth-boundary\", \"unauth-mcp\", RequestSpec(\"POST\", \"/mcp\", headers=json_hdr, body=mcp_body), allow_jsonrpc_auth_error=True, allowed_statuses=AUTH_DENY_STATUSES),"
+      ]
+    },
+    {
+      "file": "tools/security_gate/stand_in.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "if path == \"/mcp\":"
+      ]
+    },
+    {
+      "file": "tools/smoke_agent_e2e_container.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "assert self.path == '/mcp'",
+        "os.environ['HONUA_AGENT_MCP_CONFIG'] = json.dumps({'endpoint':f'http://127.0.0.1:{httpd.server_port}/mcp',"
+      ]
+    }
+  ],
+  "apiKeyCreation": [
+    {
+      "file": "certification/console-read-approve/run.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "created = expect(\"/api/v1/admin/api-keys\", 201, method=\"POST\","
+      ]
+    },
+    {
+      "file": "certification/installed-clients/mcp_managed_identity_fixture.py",
+      "why": "Creates an agent key itself: another repository loads this one file without tools/. It refuses the key unless the server reports kind agent.",
+      "lines": [
+        "result = self.http(\"POST\", \"/api/v1/admin/api-keys/\", {\"name\": self.name, \"kind\": \"agent\", \"permissions\": self.permissions,"
+      ]
+    },
+    {
+      "file": "certification/installed-clients/regression.py",
+      "why": "Hands the request to agent_key.issue_key.",
+      "lines": [
+        "issued = keys.issue_key(lambda body: api.request(\"POST\", keys.API_KEYS + \"/\", body),"
+      ]
+    },
+    {
+      "file": "certification/portal-group-sharing/produce.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "created = self.admin(\"scoped-key: mint\", \"POST\", \"/api/v1/admin/api-keys/\","
+      ]
+    },
+    {
+      "file": "certification/terminal-journey/local_fixture.py",
+      "why": "Hands the request to agent_key.issue_key.",
+      "lines": [
+        "raw, _ = transport.http(\"POST\", API_KEYS + \"/\", principal=\"bootstrap\", expected=(201,), body=body)"
+      ]
+    },
+    {
+      "file": "e2e/drivers/mcp/run.sh",
+      "why": "Sends the body tools/agent_key.py prints.",
+      "lines": [
+        "api_post \"/api/v1/admin/api-keys/\" \"$(python3 \"$HERE/../../../tools/agent_key.py\" e2e-mcp-agent)\""
+      ]
+    },
+    {
+      "file": "e2e/live-round/live_stack.py",
+      "why": "Hands the request to agent_key.issue_key.",
+      "lines": [
+        "created = self.stack.json(\"POST\", API_KEYS, json=body)[\"data\"]"
+      ]
+    },
+    {
+      "file": "e2e/runner/update_rollback_aws.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "status, response = api.request(\"POST\", \"/api/v1/admin/api-keys\", {"
+      ]
+    },
+    {
+      "file": "tools/agent_e2e_local_runner.py",
+      "why": "Hands the request to agent_key.issue_key.",
+      "lines": [
+        "observation = recorder.json(step, 'POST', API_KEYS + '/', body, principal=principal)['observation']"
+      ]
+    },
+    {
+      "file": "tools/agent_safety_gate.py",
+      "why": "Hands the request to agent_key.issue_key.",
+      "lines": [
+        "issued = issue_key(lambda body: unwrap(admin.json('POST', API_KEYS, body)),"
+      ]
+    },
+    {
+      "file": "tools/ai_journey_eval/operate_seed.py",
+      "why": "Creates the evaluated agent's key with its own kind argument; another change owns this folder.",
+      "lines": [
+        "return self.admin.send('POST', f'{ADMIN}/api-keys', {'name': name, 'kind': kind, 'permissions': permissions,"
+      ]
+    },
+    {
+      "file": "tools/compose_upgrade_credentials.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "keys = api.request(\"/api-keys/\")",
+        "minted = api.request(\"/api-keys/\", {"
+      ]
+    },
+    {
+      "file": "tools/ecs_honua_recovery.py",
+      "why": "Reads the listing.",
+      "lines": [
+        "record = admit_listed_key(control.request(API_KEYS), proposer_key)"
+      ]
+    },
+    {
+      "file": "tools/gate_stack_session.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "response = stack.post('/api/v1/admin/api-keys', 'mint API key', json=body, headers={CSRF_HEADER: csrf},"
+      ]
+    },
+    {
+      "file": "tools/hosted_pilot/native_bootstrap.py",
+      "why": "Runs in the pilot container, which carries no agent_key; the key for /mcp has the agent grant, and the worker configuration refuses one without it.",
+      "lines": [
+        "result = http(config, root_key, 'POST', '/api/v1/admin/api-keys', {'name': 'pilot-'+operation_key[7:23]+'-'+kind,"
+      ]
+    },
+    {
+      "file": "tools/live_failure_fake_service.py",
+      "why": "A stand-in server or its fixture; no installed stack receives the request.",
+      "lines": [
+        "(\"POST\", r\"/api/v1/admin/api-keys\", lambda _: self._mint_key()),"
+      ]
+    },
+    {
+      "file": "tools/live_failure_suite/credential_rotation.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "created = self.harness.api.request(\"POST\", API_KEYS_PATH, json={"
+      ]
+    },
+    {
+      "file": "tools/replay_gate_tools.py",
+      "why": "Creates a key without the agent grant, for routes other than /mcp.",
+      "lines": [
+        "minted = api.request(\"POST\", API_KEYS_PATH, json={\"name\": \"replay-old\", \"permissions\": [\"admin\"]})"
+      ]
+    }
+  ],
+  "callersWord": [
+    {
+      "file": "certification/installed-clients/interop/orchestrator.py",
+      "why": "Passes the permissions the server reported in the reply to the command-line client that created the key.",
+      "lines": [
+        "agent_key.admit_granted_key(resource.get(\"permissions\") or [], secret.read_text().strip())"
+      ]
+    }
+  ]
+}
