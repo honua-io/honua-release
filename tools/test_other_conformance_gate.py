@@ -3,7 +3,7 @@ from candidate_lock_file import sha256
 import other_conformance_suites as ocs
 import release_gates as gates
 from test_other_conformance_suites import all_jobs_success, make_candidate_lock, populate_passing_suites
-from test_release_gates import DRIVER, PLAN, RUN_URL, gate, run  # noqa: F401
+from test_release_gates import DRIVER, PLAN, RUN_URL, SERVER, gate, run  # noqa: F401
 import workflow_artifacts as artifacts
 
 
@@ -30,13 +30,13 @@ def test_other_conformance_suites_workflow_wiring_and_planned_status():
     download = next(step for step in prepare['steps'] if str(step.get('uses', '')).startswith('actions/download-artifact@'))
     assert download['if'] == "inputs.candidate_lock == ''" and download['with']['name'] == 'candidate-lock'
     verify = next(step for step in prepare['steps'] if 'candidate_lock_file.py verify' in step.get('run', ''))
-    assert verify['if'] == "inputs.candidate_lock != ''"
+    assert 'if' not in verify and 'mv candidate-lock/candidate-lock.json "$SUPPLIED"' in verify['run']
     upload = next(step for step in prepare['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@'))
     assert upload['if'] == "inputs.candidate_lock != ''" and upload['with']['name'] == 'candidate-lock'
 
     for suite_id in ocs.SUITE_IDS:
-        uses = [step.get('uses', '') for step in jobs[suite_id]['steps']]
-        assert './.github/actions/pull-locked-server-image' in uses
+        [pull] = [step for step in jobs[suite_id]['steps'] if step.get('uses') == './.github/actions/pull-locked-server-image']
+        assert pull['with']['provenance_suite'] == suite_id
 
     normalize = jobs['normalize']
     assert normalize['if'] == 'always()' and set(normalize['needs']) == {'prepare', *ocs.SUITE_IDS}
@@ -46,7 +46,7 @@ def test_other_conformance_suites_workflow_wiring_and_planned_status():
 
 
 def test_other_conformance_fails_when_any_suite_fails_or_is_missing(run, tmp_path):
-    lock_bytes = make_candidate_lock()
+    lock_bytes = make_candidate_lock(digest=SERVER['serverDigest'])
     suites_dir = tmp_path / 'suites'
     populate_passing_suites(suites_dir, lock_bytes)
     passing = ocs.normalize_suite_results(lock_bytes, RUN_URL, ocs.NormalizeInputs(suites_dir, all_jobs_success()))

@@ -1,5 +1,5 @@
 name: Pull locked server image
-description: Log in to GHCR, pull the locked honua-server digest, verify its OCI revision and digest, and optionally write suite provenance.
+description: Log in to GHCR, pull the locked honua-server digest, verify its OCI revision and digest, and record which server the suite tests.
 inputs:
   server_image:
     description: Digest-pinned candidate server image reference
@@ -14,15 +14,14 @@ inputs:
     description: Token for GHCR package read access
     required: true
   provenance_suite:
-    description: Optional conformance suite ID to record in suite-provenance.json
-    required: false
-    default: ""
+    description: Conformance suite ID to record in suite-provenance.json
+    required: true
   lock_path:
-    description: Path to verified candidate-lock.json when writing provenance
+    description: Path to verified candidate-lock.json
     required: false
     default: candidate-lock/candidate-lock.json
   provenance_out:
-    description: Output path for suite-provenance.json when writing provenance
+    description: Output path for suite-provenance.json
     required: false
     default: suite-results/suite-provenance.json
 runs:
@@ -49,10 +48,8 @@ runs:
         test "$observed_revision" = "$SOURCE_SHA"
         observed_digest="$(docker image inspect "$SERVER_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | awk -F'@' -v img="$SERVER_IMAGE" '$0 == img { print $2; exit }')"
         test "$observed_digest" = "$IMAGE_DIGEST"
-        if [ -n "$PROVENANCE_SUITE" ]; then
-          python3 -m pip install --quiet -r tools/requirements-validation.txt
-          python3 tools/other_conformance_suites.py write-provenance \
-            --lock "$LOCK_PATH" --suite "$PROVENANCE_SUITE" \
-            --image-ref "$SERVER_IMAGE" --observed-digest "$observed_digest" --observed-revision "$observed_revision" \
-            --out "$PROVENANCE_OUT"
-        fi
+        python3 -m pip install --quiet -r tools/requirements-validation.txt
+        python3 tools/other_conformance_suites.py write-provenance \
+          --lock "$LOCK_PATH" --suite "$PROVENANCE_SUITE" \
+          --image-ref "$SERVER_IMAGE" --observed-digest "$observed_digest" --observed-revision "$observed_revision" \
+          --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out "$PROVENANCE_OUT"

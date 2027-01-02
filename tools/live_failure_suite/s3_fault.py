@@ -129,12 +129,11 @@ class S3AccessDenied(Procedure):
     def inject(self) -> None:
         if self.target is None:
             raise RuntimeError("S3 storage target was not prepared")
-        self.session.mark_fault()
         deny_policy = build_s3_deny_policy(self.target, self.prior_policy, self.partition)
         self.deny_started_utc = self.harness.clock.moment().utc
         try:
             self.policy_applied = True
-            self._put_policy(deny_policy)
+            self.session.start_fault(lambda: self._put_policy(deny_policy))
             self._exercise_denied_upload()
             self._abort_during_fault()
             self._wait_for_storage_alert()

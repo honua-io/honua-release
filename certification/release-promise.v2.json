@@ -74,6 +74,7 @@
     {"repo": "honua-io/honua-release", "workflow": "aws-update-rollback.yml", "case": "upgrade_bad_image"},
     {"repo": "honua-io/honua-release", "workflow": "rollback-certification.yml", "case": "upgrade_bad_image"},
     {"repo": "honua-io/honua-release", "workflow": "certification.yml", "case": "other-conformance"},
+    {"repo": "honua-io/honua-release", "workflow": "other-conformance-suites.yml", "case": "other-conformance"},
     {"repo": "honua-io/honua-release", "workflow": "gate-upgrade.yml", "case": "upgrade-good-schema"},
     {"repo": "honua-io/honua-release", "workflow": "gate-upgrade-chaos.yml", "case": "upgrade-bad-schema"},
     {"repo": "honua-io/honua-release", "workflow": "live-failure-suite.yml", "case": "ecs_task_kill"},

@@ -19,6 +19,7 @@ from tools.live_failure_suite import (
     get_case,
 )
 from tools.live_failure_suite.assertions import load_observations_file, observation_from_dict
+from tools.live_failure_suite.aws_calls import AwsCommandError
 from tools.live_failure_suite.injectors import (
     DEFAULT_STORAGE_KEY_PREFIX,
     S3_DENY_STATEMENT_SID,
@@ -308,3 +309,16 @@ def test_s3_ci_fixtures_pass_baseline_and_fail_closed_on_regressions():
         by_name = {item.name: item for item in result.assertions}
         assert by_name[failed_assertion].executed is True
         assert by_name[failed_assertion].passed is False
+
+
+def test_a_refused_policy_starts_no_fault():
+    subject = lab()
+
+    def refuse(*_arguments):
+        raise AwsCommandError("refused (AccessDenied)", "AccessDenied")
+
+    subject.aws.overrides["s3api", "put-bucket-policy"] = refuse
+    summary = subject.run("s3_access_denied")
+    red(summary, "refused (AccessDenied)")
+    assert "no recovery was measured" not in str(summary.results[0])
+    assert subject.world.bucket_policy is None

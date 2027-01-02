@@ -113,6 +113,7 @@
         {"id": "expired_credential", "producer": "live-failure-suite",
          "suite": {"maxRecoverySeconds": 600.0, "provisional": true, "availability": null, "notice": null, "tolerated": [], "expectation": "pass", "dataProbe": true, "noOperatorAction": true, "assertions": ["rotation_interruption_bounded", "stored_password_replaced", "revoked_key_rejected"], "expectedFailures": [], "requiredFailures": []}},
         {"id": "s3_access_denied", "producer": "live-failure-suite",
+          "missing": "the fault role cannot change a bucket policy yet (honua-iac#703)",
           "suite": {"maxRecoverySeconds": 300.0, "provisional": true, "availability": null, "notice": "object-storage-unreachable", "tolerated": ["cloudwatch-alarm"], "expectation": "pass", "dataProbe": true, "noOperatorAction": true, "assertions": ["storage_error_retryable", "retry_upload_succeeded", "no_storage_orphans"], "expectedFailures": [], "requiredFailures": []}},
         {"id": "storage_outage", "producer": "live-failure-suite",
          "missing": "no case cuts object storage",

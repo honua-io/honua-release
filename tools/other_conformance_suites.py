@@ -27,12 +27,14 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from candidate_lock_file import MANIFEST, ReleaseRepository, sha256
+from evidence_age import SERVER_DIGEST
 from launch_stack_observations import one
+from other_conformance_provenance import (
+    SUITE_IDS, CandidatePin, ObservedImage, SuiteProvenance, read_suite_provenance, write_suite_provenance,
+)
 from parameter_package_results import CASE_RESULTS_SCHEMA, FAILED, PASSED, read_optional_json, write_json
 
 PRODUCER, CASE_ID = 'other-conformance-suites', 'other-conformance'
-SUITE_PROVENANCE_SCHEMA = 'honua.other-conformance-provenance/v1'
-SUITE_IDS = ('edr', 'coveragejson', 'geotiff', 'cng', 'ogc-api-building-block', 'ogc-api-maps')
 ARTIFACT_PREFIX = 'other-conformance-'
 BUILDING_BLOCK_VALIDATORS, MAPS_VALIDATORS = ('cql2', 'mvt', 'maps', 'schemathesis'), ('maps',)
 COMMIT_RE, DIGEST_RE = re.compile(r'^[0-9a-f]{40}$'), re.compile(r'^sha256:[0-9a-f]{64}$')
@@ -42,27 +44,9 @@ GEOTIFF_SCHEMA, CNG_SCHEMA = 'honua.geotiff11-cite-evidence/v1', 'honua.protocol
 
 
 @dataclass(frozen=True)
-class CandidatePin:
-    lock_sha256: str
-    source_sha: str
-    image_digest: str
-    image_ref: str
-
-@dataclass(frozen=True)
-class ObservedImage:
-    image_ref: str
-    digest: str
-    revision: str
-
-@dataclass(frozen=True)
 class NormalizeInputs:
     results_dir: Path
     jobs: Mapping[str, str] | None = None
-
-@dataclass(frozen=True)
-class OgcSuiteSpec:
-    suite_id: str
-    required_validators: tuple[str, ...]
 
 def _is_int(value: object) -> bool:
     return type(value) is int
@@ -106,19 +90,6 @@ def extract_candidate_cut_at(lock_bytes: bytes, repository: ReleaseRepository | 
     if not isinstance(cut_at, str) or not cut_at.strip() or datetime.fromisoformat(cut_at.replace('Z', '+00:00')).tzinfo is None:
         raise ValueError(f'Invalid or missing protocolCertification.candidateCutAt: {cut_at!r}')
     return cut_at
-
-
-def write_suite_provenance(pin: CandidatePin, suite: str, observed: ObservedImage) -> dict:
-    if suite not in SUITE_IDS:
-        raise ValueError(f'Unknown conformance suite: {suite}')
-    if observed.digest != pin.image_digest or observed.revision != pin.source_sha:
-        raise ValueError(f'{suite}: observed {observed.digest}@{observed.revision} differs from locked {pin.image_digest}@{pin.source_sha}')
-    if not observed.image_ref.endswith(f'@{pin.image_digest}'):
-        raise ValueError(f'{suite}: image ref {observed.image_ref!r} does not pin {pin.image_digest}')
-    return {
-        'schema': SUITE_PROVENANCE_SCHEMA, 'suite': suite, 'candidateLockSha256': pin.lock_sha256,
-        'serverImage': observed.image_ref, 'imageDigest': observed.digest, 'sourceSha': observed.revision,
-    }
 
 
 def _edr_problem(suite_dir: Path, pin: CandidatePin) -> str | None:
@@ -266,22 +237,15 @@ def _parse_validator_tsv(path: Path) -> dict[str, str] | str:
     return statuses
 
 
-def _ogc_validator_problem(suite_dir: Path, pin: CandidatePin, spec: OgcSuiteSpec) -> str | None:
+def _ogc_validator_problem(suite_dir: Path, pin: CandidatePin, required_validators: tuple[str, ...]) -> str | None:
     candidate = read_optional_json(suite_dir / 'candidate.json')
     if candidate is None or candidate.get('sourceSha') != pin.source_sha \
             or candidate.get('imageRevision') != pin.source_sha:
         return 'missing or mismatched candidate.json'
-    provenance = read_optional_json(suite_dir / 'suite-provenance.json')
-    if provenance is None or provenance.get('schema') != SUITE_PROVENANCE_SCHEMA \
-            or provenance.get('suite') != spec.suite_id \
-            or provenance.get('candidateLockSha256') != pin.lock_sha256 \
-            or provenance.get('imageDigest') != pin.image_digest \
-            or provenance.get('sourceSha') != pin.source_sha:
-        return 'missing or mismatched suite-provenance.json'
     parsed = _parse_validator_tsv(suite_dir / 'validator-status.tsv')
     if isinstance(parsed, str):
         return parsed
-    missing = [name for name in spec.required_validators if name not in parsed]
+    missing = [name for name in required_validators if name not in parsed]
     if missing:
         return f'missing validator results: {", ".join(missing)}'
     failing = [f'{name}={code}' for name, code in parsed.items() if code != '0']
@@ -295,8 +259,8 @@ SUITE_CHECKERS: dict[str, Callable[[Path, CandidatePin], str | None]] = {
     'coveragejson': _coveragejson_problem,
     'geotiff': _geotiff_problem,
     'cng': _cng_problem,
-    'ogc-api-building-block': lambda d, p: _ogc_validator_problem(d, p, OgcSuiteSpec('ogc-api-building-block', BUILDING_BLOCK_VALIDATORS)),
-    'ogc-api-maps': lambda d, p: _ogc_validator_problem(d, p, OgcSuiteSpec('ogc-api-maps', MAPS_VALIDATORS)),
+    'ogc-api-building-block': lambda d, p: _ogc_validator_problem(d, p, BUILDING_BLOCK_VALIDATORS),
+    'ogc-api-maps': lambda d, p: _ogc_validator_problem(d, p, MAPS_VALIDATORS),
 }
 
 
@@ -307,14 +271,20 @@ def _resolve_suite_dir(results_dir: Path, suite_id: str) -> Path | None:
     return None
 
 
-def _evaluate_suite(suite_id: str, pin: CandidatePin, inputs: NormalizeInputs) -> str | None:
-    job_problem = None
+def _evaluate_suite(suite_id: str, pin: CandidatePin, inputs: NormalizeInputs) -> tuple[str | None, SuiteProvenance | None]:
+    """What is wrong with the suite, and which server it tested and when."""
+    parts, provenance = [], None
     if inputs.jobs is not None and inputs.jobs.get(suite_id) != 'success':
-        job_problem = f'job finished {inputs.jobs.get(suite_id) or "missing"}'
+        parts.append(f'job finished {inputs.jobs.get(suite_id) or "missing"}')
     suite_dir = _resolve_suite_dir(inputs.results_dir, suite_id)
-    artifact_problem = 'missing suite results directory' if suite_dir is None else SUITE_CHECKERS[suite_id](suite_dir, pin)
-    parts = [part for part in (job_problem, artifact_problem) if part]
-    return f'{suite_id}: {"; ".join(parts)}' if parts else None
+    if suite_dir is None:
+        parts.append('missing suite results directory')
+    else:
+        parts.append(SUITE_CHECKERS[suite_id](suite_dir, pin))
+        provenance = read_suite_provenance(suite_dir, suite_id, pin)
+        parts.append(None if provenance else 'missing or mismatched suite-provenance.json')
+    problems = [part for part in parts if part]
+    return f'{suite_id}: {"; ".join(problems)}' if problems else None, provenance
 
 
 def normalize_suite_results(lock_bytes: bytes, run_url: str, inputs: NormalizeInputs) -> dict:
@@ -322,15 +292,17 @@ def normalize_suite_results(lock_bytes: bytes, run_url: str, inputs: NormalizeIn
     problems: list[str] = []
     if inputs.jobs is not None and 'prepare' in inputs.jobs and inputs.jobs['prepare'] != 'success':
         problems.append(f'prepare: job finished {inputs.jobs["prepare"] or "missing"}')
-    for suite_id in SUITE_IDS:
-        if problem := _evaluate_suite(suite_id, pin, inputs):
-            problems.append(problem)
-    status = FAILED if problems else PASSED
-    detail = '; '.join(problems) if problems else f'all {len(SUITE_IDS)} conformance suites passed ({", ".join(SUITE_IDS)})'
-    return {
-        'schema': CASE_RESULTS_SCHEMA, 'producer': PRODUCER, 'candidateLockSha256': pin.lock_sha256,
-        'cases': [{'id': CASE_ID, 'status': status, 'detail': detail, 'evidence': run_url}],
-    }
+    evaluated = [_evaluate_suite(suite_id, pin, inputs) for suite_id in SUITE_IDS]
+    problems += [problem for problem, _ in evaluated if problem]
+    case = {'id': CASE_ID, 'evidence': run_url}
+    if problems:
+        case |= {'status': FAILED, 'detail': '; '.join(problems)}
+    else:
+        provenances = [provenance for _, provenance in evaluated]
+        tested = one(sorted({provenance.image_digest for provenance in provenances}), 'The suites tested different servers')
+        case |= {'status': PASSED, 'detail': f'all {len(SUITE_IDS)} conformance suites passed ({", ".join(SUITE_IDS)})',
+                 'observedAt': min(provenance.observed_at for provenance in provenances), 'tested': {SERVER_DIGEST: tested}}
+    return {'schema': CASE_RESULTS_SCHEMA, 'producer': PRODUCER, 'candidateLockSha256': pin.lock_sha256, 'cases': [case]}
 
 
 def _parse_jobs_map(raw: str) -> dict[str, str]:
@@ -346,7 +318,8 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, flags in (
         ('extract-lock', (('--lock', Path, True), ('--github-output', Path, False), ('--repo-root', Path, False))),
         ('write-provenance', (('--lock', Path, True), ('--suite', SUITE_IDS, True), ('--image-ref', str, True),
-                              ('--observed-digest', str, True), ('--observed-revision', str, True), ('--out', Path, True))),
+                              ('--observed-digest', str, True), ('--observed-revision', str, True),
+                              ('--observed-at', str, True), ('--out', Path, True))),
         ('normalize', (('--lock', Path, True), ('--results-dir', Path, True), ('--run-url', str, True),
                        ('--jobs-json', str, False), ('--out', Path, True))),
     ):
@@ -380,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_extract_lock(args)
         if args.command == 'write-provenance':
             pin = extract_candidate_pin(args.lock.read_bytes())
-            observed = ObservedImage(args.image_ref, args.observed_digest, args.observed_revision)
+            observed = ObservedImage(args.image_ref, args.observed_digest, args.observed_revision, args.observed_at)
             write_json(args.out, write_suite_provenance(pin, args.suite, observed))
             return 0
         jobs = _parse_jobs_map(args.jobs_json) if args.jobs_json is not None else None

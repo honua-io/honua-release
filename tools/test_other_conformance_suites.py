@@ -16,6 +16,7 @@ IMAGE_DIGEST = 'sha256:' + 'b' * 64
 OTHER_DIGEST = 'sha256:' + 'c' * 64
 OTHER_SHA = 'd' * 40
 IMAGE_REF = f'ghcr.io/honua-io/honua-server@{IMAGE_DIGEST}'
+OBSERVED_AT = '2026-12-10T10:30:00Z'
 RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/9001'
 
 
@@ -108,15 +109,11 @@ def _write_cng(suite_dir: Path, pin: ocs.CandidatePin) -> None:
     })
 
 
-def _write_ogc(suite_dir: Path, pin: ocs.CandidatePin, spec: ocs.OgcSuiteSpec) -> None:
+def _write_ogc(suite_dir: Path, pin: ocs.CandidatePin, validators: tuple[str, ...]) -> None:
     _write_json(suite_dir / 'candidate.json', {
         'sourceSha': pin.source_sha, 'image': 'honua-server:latest', 'imageRevision': pin.source_sha,
     })
-    _write_json(
-        suite_dir / 'suite-provenance.json',
-        ocs.write_suite_provenance(pin, spec.suite_id, ocs.ObservedImage(pin.image_ref, pin.image_digest, pin.source_sha)),
-    )
-    rows = ''.join(f'{name}\t0\n' for name in spec.required_validators)
+    rows = ''.join(f'{name}\t0\n' for name in validators)
     (suite_dir / 'validator-status.tsv').write_text(rows, encoding='utf-8')
 
 
@@ -126,10 +123,11 @@ def populate_passing_suites(results_dir: Path, lock_bytes: bytes, prefix: str = 
     _write_coveragejson(results_dir / f'{prefix}coveragejson', pin)
     _write_geotiff(results_dir / f'{prefix}geotiff', pin)
     _write_cng(results_dir / f'{prefix}cng', pin)
-    _write_ogc(results_dir / f'{prefix}ogc-api-building-block', pin,
-               ocs.OgcSuiteSpec('ogc-api-building-block', ocs.BUILDING_BLOCK_VALIDATORS))
-    _write_ogc(results_dir / f'{prefix}ogc-api-maps', pin,
-               ocs.OgcSuiteSpec('ogc-api-maps', ocs.MAPS_VALIDATORS))
+    _write_ogc(results_dir / f'{prefix}ogc-api-building-block', pin, ocs.BUILDING_BLOCK_VALIDATORS)
+    _write_ogc(results_dir / f'{prefix}ogc-api-maps', pin, ocs.MAPS_VALIDATORS)
+    for suite in ocs.SUITE_IDS:
+        observed = ocs.ObservedImage(pin.image_ref, pin.image_digest, pin.source_sha, OBSERVED_AT)
+        _write_json(results_dir / f'{prefix}{suite}/suite-provenance.json', ocs.write_suite_provenance(pin, suite, observed))
     return pin
 
 
@@ -147,7 +145,7 @@ def test_all_six_passing_suites_emit_candidate_bound_pass(tmp_path):
     assert result['cases'] == [{
         'id': ocs.CASE_ID, 'status': ocs.PASSED,
         'detail': 'all 6 conformance suites passed (edr, coveragejson, geotiff, cng, ogc-api-building-block, ogc-api-maps)',
-        'evidence': RUN_URL,
+        'evidence': RUN_URL, 'observedAt': OBSERVED_AT, 'tested': {'serverDigest': IMAGE_DIGEST},
     }]
 
 
@@ -364,12 +362,12 @@ def test_cli_extract_and_write_provenance(tmp_path):
     prov_path = tmp_path / 'prov.json'
     assert ocs.main([
         'write-provenance', '--lock', str(lock_path), '--suite', 'ogc-api-maps',
-        '--image-ref', IMAGE_REF, '--observed-digest', IMAGE_DIGEST, '--observed-revision', SOURCE_SHA,
+        '--image-ref', IMAGE_REF, '--observed-digest', IMAGE_DIGEST, '--observed-revision', SOURCE_SHA, '--observed-at', OBSERVED_AT,
         '--out', str(prov_path),
     ]) == 0
     assert ocs.main([
         'write-provenance', '--lock', str(lock_path), '--suite', 'ogc-api-maps',
-        '--image-ref', IMAGE_REF, '--observed-digest', OTHER_DIGEST, '--observed-revision', SOURCE_SHA,
+        '--image-ref', IMAGE_REF, '--observed-digest', OTHER_DIGEST, '--observed-revision', SOURCE_SHA, '--observed-at', OBSERVED_AT,
         '--out', str(tmp_path / 'bad.json'),
     ]) == 1
 
