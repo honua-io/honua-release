@@ -259,7 +259,7 @@ jobs:
         working-directory: console/e2e/playwright
         run: |
           set -euo pipefail
-          python -m pip install --quiet "requests>=2.31"
+          python -m pip install --quiet "requests>=2.31" "pyyaml>=6.0"
           npm ci
           npx --no-install playwright install --with-deps chromium
       - uses: ./.github/actions/gate-roles

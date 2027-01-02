@@ -74,6 +74,16 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
                       ({"rule": r"^background-job-failed$", "evidenceRefs": r'execution-job:{failed_job}"'},),
                       for_each="failed_job"),
     ),
+    "worker_killed_without_warning": (
+        CauseEvidence("the killed task with its stop code and the exit code of the server", ECS, (
+            {"kind": r"^stopped-task$", "task": r"^{stopped_task}$", "stopCode": r"^EssentialContainerExited$",
+             "reason": r"\bhonua ended with exit code 137\b"},)),
+        CauseEvidence("the lost attempt of an import another worker took over, with the first worker", JOB,
+                      ({"job": r"^{resumed_job}$", "message": r"^Attempt \d+ of \d+ lost", "worker": ANYTHING},),
+                      provided_by=(JOB_AND_UPDATE_REASONS,), for_each="resumed_job"),
+        CauseEvidence("no entry that blames memory", INBOX,
+                      ({"headline": r"(?i)memory|\boom\b"},), Demand.NEVER),
+    ),
     "bad_config_push": BAD_CONFIG,
     "upgrade_bad_config": BAD_CONFIG,
     "bad_image_deploy": BAD_IMAGE,
@@ -97,6 +107,7 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
     ),
     "upgrade_good_image": QUIET_UPGRADE,
     "upgrade_good_config": QUIET_UPGRADE,
+    "mixed_load_rolling_update": QUIET_UPGRADE,
 }
 
 

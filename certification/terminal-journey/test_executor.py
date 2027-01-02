@@ -17,10 +17,12 @@ from unittest import mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+import discovery
 import executor
 import oracles
 import stages
 import transport as transport_module
+from agent_key import is_admitted
 from transport import ExecutionError, Transport, safe_url
 import mcp_frame_fixtures as frames  # importable once transport has added tools/ to the path
 
@@ -352,12 +354,13 @@ def test_studio_schema_version_is_read_from_the_candidate_family_descriptor():
         engine.family_schema_version("map")
 
 
-def test_stage_principals_keep_the_studio_author_non_admin_and_fall_back_without_an_operator():
-    transport = mock.Mock(credentials={"proposer": "author", "operator": "admin", "approver": "approver"})
+def test_stage_principals_keep_the_studio_author_non_admin_and_fall_back_to_it():
+    transport = mock.Mock(credentials={"proposer": "author", "operator": "admin", "agent": "agent", "approver": "approver"})
     engine = engine_for(transport)
     assert [engine.principal(n) for n in range(3, 9)] == [
-        "operator", "operator", "operator", "proposer", "proposer", "operator"]
+        "agent", "agent", "agent", "proposer", "proposer", "operator"]
     transport.credentials.pop("operator")
+    transport.credentials.pop("agent")
     assert {engine.principal(n) for n in range(3, 9)} == {"proposer"}
 
 
@@ -661,7 +664,7 @@ def test_terminal_bridge_describes_grammar_and_argument_sources_without_resolvin
 
 @pytest.mark.parametrize("layout", ["columns", "import-jsonb-properties", "columns+import-jsonb-properties"])
 def test_completed_service_publish_supplies_stage_3_operation_ids_and_feature_proof(layout):
-    engine = upload_engine(operator="private-operator")
+    engine = upload_engine(operator="private-operator", agent="private-agent")
     engine.resources.update(importTable="imported_journey_source", importSchema="public")
     engine.evidence["checks"]["3"] = {
         name: {"id": f"3.{name}", "kind": "artifact", "invocation": name, "status": "pass", "detail": "ok"}
@@ -676,7 +679,7 @@ def test_completed_service_publish_supplies_stage_3_operation_ids_and_feature_pr
             feature["properties"] = {**feature["properties"], "properties": dict(feature["properties"])}
     engine.transport.get_json.return_value = {"type": "FeatureCollection", "features": features}
     engine.execute(3, {"kind": "tool_call", "tool": "honua_publish_service", "arguments": publish_arguments(engine)})
-    assert engine.transport.tool.call_args.args[3] == "operator"
+    assert engine.transport.tool.call_args.args[3] == "agent"
     assert engine.resources["layerId"] == 7
     assert engine.transport.get_json.call_args.args[0] == "/ogc/features/collections/7/items"
     assert engine.evidence["proofs"]["imported-content"]["attributeLayout"] == layout
@@ -1299,13 +1302,13 @@ def test_local_fixture_mints_expiring_keys_and_fresh_signed_proposer_and_other_t
         assert kwargs["body"]["permissions"] == expected
         assert "expiresAt" in kwargs["body"]
         transport.get_json.return_value = {"data": {"permissions": expected, "status": "active", "canAuthenticate": True}}
-        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name}}}).encode(), 201
+        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name, "kind": kwargs["body"]["kind"]}}}).encode(), 201
     transport.http.side_effect = mint
     with mock.patch.object(local_fixture, "Transport", return_value=transport), \
             mock.patch.object(local_fixture, "_grant_author_role") as author_role:
         keys = local_fixture.credentials(target, tmp_path, "http://127.0.0.1:8137", mint=True)
     author_role.assert_called_once_with(transport, local_fixture.AUTHOR_ROLE)
-    assert set(keys) == {"operator", "proposer", "approver", "viewer", "other-tenant"}
+    assert set(keys) == {"operator", "agent", "proposer", "approver", "viewer", "other-tenant"}
     assert next(grants, None) is None
     minted = [call.kwargs["body"]["name"] for call in transport.http.call_args_list]
     assert not any(name.endswith("-proposer") for name in minted)
@@ -1334,6 +1337,52 @@ def test_local_fixture_mints_expiring_keys_and_fresh_signed_proposer_and_other_t
     assert not private_path.exists()
 
 
+def test_every_principal_that_calls_a_tool_holds_an_agent_credential():
+    import local_fixture
+    engine = engine_for(mock.Mock(credentials=dict.fromkeys(local_fixture.GRANTS, "key")))
+    callers = {engine.tool_principal(number) for number in executor.STAGE_TOOLS}
+    assert callers == {"agent", "proposer"}
+    assert all("agent" in local_fixture.GRANTS[name] for name in callers)
+    assert "agent" not in local_fixture.GRANTS["operator"]
+    signing_key = "k" * 32
+    for agent in (local_fixture._studio_author_token(signing_key, "public"), local_fixture._other_tenant_token(signing_key)):
+        assert token_claims(agent)["client_type"] == "agent" and is_admitted(agent)
+
+
+def test_a_persons_token_carries_no_agent_mark():
+    import local_fixture
+    person = local_fixture._tenant_token("k" * 32, {"sub": "customer", "tenant_id": "public", "role": "admin"})
+    assert not {"client_type", "actor_type"} & set(token_claims(person)) and not is_admitted(person)
+
+
+def token_claims(token):
+    return json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+
+
+def test_setup_discovery_presents_a_short_lived_agent_key_never_the_admin_password():
+    import local_fixture
+    import run
+    target = {"adminPassword": {"env": "UNIT_ADMIN", "default": "admin-password"}, "endpoints": {"mcp": "/mcp"}}
+    transport = mock.Mock()
+    transport.http.return_value = (json.dumps({"data": {"key": "agent-key", "apiKey": {"id": "key-1", "kind": "agent"}}}).encode(), 201)
+    with mock.patch.object(local_fixture, "Transport", return_value=transport), \
+            mock.patch.object(discovery, "capture_setup_view", return_value={"status": "pass"}) as capture:
+        run.discover_setup_view(target, "https://cell.invalid", None)
+    capture.assert_called_once_with(None, "https://cell.invalid/mcp", "agent-key")
+    mint, revoke = transport.http.call_args_list
+    assert mint.kwargs["body"]["permissions"] == local_fixture.GRANTS["agent"]
+    assert revoke.args == ("POST", "/api/v1/admin/api-keys/key-1/revoke")
+
+
+def test_setup_discovery_without_an_agent_key_fails_and_never_calls_mcp():
+    import run
+    target = {"adminPassword": {"env": "UNIT_ADMIN", "default": ""}, "endpoints": {"mcp": "/mcp"}}
+    with mock.patch.object(discovery, "capture_setup_view") as capture:
+        receipt = run.discover_setup_view(target, "https://cell.invalid", None)
+    capture.assert_not_called()
+    assert receipt["status"] == "fail" and "needs an agent key" in receipt["error"]
+
+
 def test_studio_author_principal_never_holds_an_admin_grant():
     import local_fixture
     # An admin caller publishes immediately and never yields an AwaitingApproval proposal.
@@ -1359,7 +1408,7 @@ def test_cloud_cell_without_a_tenant_fixture_keeps_granting_its_proposer_keys_st
         name = kwargs["body"]["name"].rsplit("-", 1)[1]
         transport.get_json.return_value = {"data": {"permissions": local_fixture.GRANTS[name], "status": "active",
                                                     "canAuthenticate": True}}
-        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name}}}).encode(), 201
+        return json.dumps({"data": {"key": "private-" + name, "apiKey": {"id": name, "kind": kwargs["body"]["kind"]}}}).encode(), 201
     transport.http.side_effect = mint
     with mock.patch.object(local_fixture, "Transport", return_value=transport), \
             mock.patch.object(local_fixture, "_grant_author_role") as author_role:
@@ -1811,10 +1860,10 @@ def test_only_pre_execution_refusals_of_the_selected_action_are_action_rejection
     assert not isinstance(failed.value, ActionRejected)
 
 
-def test_install_and_preflight_stages_act_as_the_operator_when_one_exists():
+def test_install_and_preflight_stages_act_as_the_agent_when_one_exists():
     # honua_list_capabilities needs Catalog Discover; the proposer's write:journey key lacks it.
-    with_operator = engine_for(mock.Mock(credentials={"operator": "o", "proposer": "p"}))
-    assert [with_operator.principal(n) for n in (1, 2, 6, 7)] == ["operator", "operator", "proposer", "proposer"]
+    with_agent = engine_for(mock.Mock(credentials={"agent": "a", "operator": "o", "proposer": "p"}))
+    assert [with_agent.principal(n) for n in (1, 2, 6, 7)] == ["agent", "agent", "proposer", "proposer"]
     without = engine_for(mock.Mock(credentials={"proposer": "p"}))
     assert without.principal(1) == "proposer"
 
@@ -1905,12 +1954,12 @@ def test_only_authored_fixture_arguments_mark_a_validation_error_proven():
 def test_catalog_resource_read_is_bounded_and_cannot_complete_gp(tmp_path):
     uri = "honua://catalog/processes"
     payload = {"contents": [{"uri": uri, "text": '{"processes":[{"name":"server-authored"}]}'}]}
-    transport = mock.Mock(credentials={"proposer": "test", "operator": "test"})
+    transport = mock.Mock(credentials={"proposer": "test", "agent": "test"})
     transport.resource_read.return_value = payload
     engine = engine_for(transport)
     response = engine.execute(5, {"kind": "resource_read", "uri": uri})
     assert response["resource"] == payload
-    transport.resource_read.assert_called_once_with(uri, engine.view(), "operator")
+    transport.resource_read.assert_called_once_with(uri, engine.view(), "agent")
     assert engine.result(5).status != "pass"
     assert not engine.evidence["checks"].get("5")
     for stage, requested in [(5, "honua://catalog/other"), (4, uri), (5, "https://example.com")]:

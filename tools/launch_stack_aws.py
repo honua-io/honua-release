@@ -11,6 +11,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from aws_refusals import REFUSAL_CODES, Refusal, named_refusal, refusal_kind
+from gate_stack_protection import require_disposable_gate_stack, turn_off_termination_protection
 from launch_stack_observations import ObservationError, one, require
 from launch_stack_profile import (
     COMPLETE_STATUSES, ELASTICACHE_PREFIX, PROTECTED_STAGES, REDIS_TOKEN, REQUIRED_PROTECTION,
@@ -248,6 +249,7 @@ class AwsCliAdapter:
 
     def prepare_delete(self, stack_id: str) -> None:
         disable_deletion_protection(self, stack_id)
+        turn_off_termination_protection(self, _describe_stack(self, stack_id), self._config.cfn_role_arn)
 
     def scope(self) -> tuple[str, str]:
         if self._account is None:
@@ -384,6 +386,7 @@ def disable_deletion_protection(
         status in UPDATABLE_STACK_STATUSES,
         f'Cannot disable deletion protection via CloudFormation update while stack is in {status or "unknown"}',
     )
+    require_disposable_gate_stack(stack)
     try:
         aws(
             'cloudformation', 'update-stack',

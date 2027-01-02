@@ -13,6 +13,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_capabilities as cc  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("harness_rebind", ROOT / "tools/convergence_rebind.py")
 REBIND = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(REBIND)
@@ -70,7 +72,10 @@ def validate(candidate):
 
 def implemented_keys(candidate):
     matrix = read(candidate / "sources/server/capability-matrix.v1.json")
-    return {row["key"] for row in matrix["capabilities"] if row.get("maturity", {}).get("implemented")}
+    return {
+        row["key"] for row in matrix["capabilities"]
+        if row.get("maturity", {}).get("implemented") and cc.non_ga_status(row) is None
+    }
 
 
 def test_declared_printing_preview_posture_matches_the_governed_catalog(candidate):
@@ -427,7 +432,7 @@ def test_wps_cite_disposition_must_be_exactly_once(candidate, mutation, count):
     assert f"client lane 'cite-wps-2-0' (local-docker) has {count} production dispositions" in refused.stderr
 
 
-def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
+def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True, status=None):
     """Reviewed adapter source data; never an executed or image-qualified receipt."""
     fixture = read(ROOT / "tools/fixtures/h3-contract-input.json")
     drop_matrix_capability(candidate, "analytics.h3")
@@ -436,6 +441,8 @@ def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
     capability = copy.deepcopy(fixture["capability"])
     if not implemented:
         capability["maturity"] = {"preview": 1}
+    if status is not None:
+        capability["status"] = status
     matrix["capabilities"].append(capability)
     write(matrix_path, matrix)
     if assignments:
@@ -444,15 +451,24 @@ def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
         write(candidate / HARNESS, harness)
 
 
-@pytest.mark.parametrize("state", ["absent", "preview", "implemented"])
+@pytest.mark.parametrize(
+    "state", ["absent", "preview", "experimental-implemented", "roadmap-implemented", "implemented"]
+)
 def test_h3_applicability_is_explicit_conditional_and_idempotent(candidate, state):
     # Reconstruct the pre-decision input. The pinned candidate already carries the decision.
     drop_matrix_capability(candidate, "analytics.h3")
     drop_h3_applicability(candidate)
     policy_path = candidate / "sources/canonical-client-applicability.v1.json"
     original = policy_path.read_bytes()
-    if state != "absent":
-        add_reviewed_h3_contract(candidate, implemented=state == "implemented")
+    h3_inputs = {
+        "preview": (False, None),
+        "experimental-implemented": (True, "experimental"),
+        "roadmap-implemented": (True, "roadmap"),
+        "implemented": (True, None),
+    }
+    if state in h3_inputs:
+        implemented, status = h3_inputs[state]
+        add_reviewed_h3_contract(candidate, implemented=implemented, status=status)
     path, data = REBIND.project_canonical_client_applicability(candidate.parent)
     assert candidate.parent / path == policy_path
     assert policy_path.read_bytes() == original
@@ -696,3 +712,99 @@ def test_h3_projection_can_roll_back_to_pre_h3_source(candidate):
     generate(candidate)
     result = validate(candidate)
     assert result.returncode == 0, result.stderr
+
+
+SDK_ROW_CONFLICTS = {
+    "scenario_facets": ("scenario_facets", ["positive"]),
+    "auth_policy_revision": ("authPolicyRevision", "api-key-protected-v1"),
+    "required_tier": ("requiredTier", "release"),
+    "capability_key": ("capability_key", "serve.geoservices-featureserver"),
+}
+
+
+def _format_conflict_row(candidate, format_source, field):
+    if field == "client_package_digest":
+        generate(candidate)
+        grpc_row = next(
+            row for row in read(candidate / CATALOG)["requirements"]
+            if row["surface"] == "grpc" and "client_package_digest" in row
+        )
+        return {**copy.deepcopy(grpc_row), "client_package_digest": "sha256:" + "0" * 64}
+    conflicting = copy.deepcopy(format_source["requirements"][0])
+    if field == "budget_expectations":
+        conflicting["budget_expectations"]["max_requests"] = 1
+        return conflicting
+    conflicting[field] = "roadmap" if field == "maturity" else {"filename": "conflicting.whl"}
+    return conflicting
+
+
+def _inject_row_conflict(candidate, field):
+    if field in SDK_ROW_CONFLICTS:
+        contract_path = candidate / "sources/sdk-python/protocol-certification.v1.json"
+        contract = read(contract_path)
+        key, value = SDK_ROW_CONFLICTS[field]
+        contract["operations"].append({**copy.deepcopy(contract["operations"][0]), key: value})
+        write(contract_path, contract)
+        return
+    format_path = candidate / "sources/cloud-native-format-requirements.v1.json"
+    format_source = read(format_path)
+    format_source["requirements"].append(_format_conflict_row(candidate, format_source, field))
+    write(format_path, format_source)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "scenario_facets", "auth_policy_revision", "required_tier", "capability_key",
+        "client_package_digest", "maturity", "budget_expectations", "client_package",
+    ],
+)
+def test_colliding_requirement_tuples_fail_generation_on_governed_field_conflicts(candidate, field):
+    _inject_row_conflict(candidate, field)
+    refused = run(candidate, "generate-protocol-requirements.py")
+    assert refused.returncode != 0
+    assert field in refused.stderr
+
+
+def test_canonical_client_assignments_preserve_facets_and_auth_over_server_interop(candidate):
+    generate(candidate)
+    assert validate(candidate).returncode == 0
+    assignments = read(candidate / "sources/canonical-client-assignments.v1.json")
+    expected_by_key = {(a["capability_key"], a["surface"]): a["scenario_facets"] for a in assignments["assignments"]}
+    expected_rows = [
+        ("serve.wfs", "wfs", "QGIS", "3.44.x", "desktop-qgis"),
+        ("serve.wms", "wms", "QGIS", "3.44.x", "desktop-qgis"),
+        ("serve.odata", "odata", "Microsoft.OData.Client", "8.3", "ci-bi"),
+    ]
+    for catalog_path in (candidate / CATALOG, ROOT / "certification" / CATALOG):
+        requirements = read(catalog_path)["requirements"]
+        for capability, surface, client, version, lane in expected_rows:
+            matches = [
+                r for r in requirements
+                if (r["capability_key"], r["surface"], r["operation"], r["canonical_client"], r["client_version"])
+                == (capability, surface, capability, client, version)
+            ]
+            assert len(matches) == 1
+            assert matches[0]["client_lane"] == lane
+            assert matches[0]["auth_policy_revision"] == "anonymous-and-protected-v1"
+            assert matches[0]["scenario_facets"] == expected_by_key[(capability, surface)]
+
+
+@pytest.mark.parametrize("target", [("serve.wfs", "wfs", "QGIS"), ("serve.wms", "wms", "QGIS"), ("serve.odata", "odata", "Microsoft.OData.Client")])
+@pytest.mark.parametrize("mutation", ["weak-facets", "weak-auth"])
+def test_validator_rejects_weakened_canonical_client_assignment_facets_or_auth(candidate, target, mutation):
+    capability, surface, client = target
+    generate(candidate)
+    catalog = read(candidate / CATALOG)
+    row = next(
+        r for r in catalog["requirements"]
+        if (r["capability_key"], r["surface"], r["operation"], r["canonical_client"]) == (capability, surface, capability, client)
+    )
+    if mutation == "weak-facets":
+        row["scenario_facets"] = ["positive", "metadata", "media-schema"]
+    else:
+        row["auth_policy_revision"] = "anonymous-public-v1"
+    write(candidate / CATALOG, catalog)
+    refused = validate(candidate)
+    assert refused.returncode != 0
+    assert "canonical-client assignment" in refused.stderr.lower()

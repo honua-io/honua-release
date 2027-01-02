@@ -7,6 +7,7 @@ from typing import Any, Callable, ClassVar
 
 from launch_stack_aws import AwsCommandError
 
+from .aws_calls import INSTALLER_UPDATE_SCRIPT
 from .case_session import CaseSession, Harness, Recovery
 from .cause_evidence import EvidenceSource, Fact
 from .change_sets import ChangeSetRunner
@@ -14,7 +15,7 @@ from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
 from .injectors import MISSING_WEBHOOK_SECRET, TargetContext, build_update_request
 from .models import CaseSpec
-from .recovery_clock import task_stop_clock
+from .recovery_clock import ACTION_END, TaskStop, task_stop_clock
 from .service_api import LIVENESS_PATH
 from .update_timeline import UpdateTimeline
 from .waiting import StepTimeout
@@ -77,6 +78,10 @@ class Procedure:
     def checks(self) -> dict[str, dict[str, Any]]:
         return {}
 
+    def check_groups(self) -> list[Callable[[], dict[str, dict[str, Any]]]]:
+        """Checks that are made on their own, so that one that cannot be made takes no other with it."""
+        return [self.checks]
+
     def inconclusive(self) -> str:
         """Why the fault proved nothing, although it happened; empty when it did what the case needs."""
         return ""
@@ -117,8 +122,8 @@ class ExperimentProcedure(Procedure):
             raise ExperimentFailed("the experiment was not prepared")
         self.experiments.require_quiet_alarms(self.prepared)
         self.note_state_before_fault()
-        self.session.mark_fault()
-        self.experiments.start(self.prepared, self.spec, self.context)
+        prepared = self.prepared
+        self.session.start_fault(lambda: self.experiments.start(prepared, self.spec, self.context))
 
     def note_state_before_fault(self) -> None:
         """Read whatever the case later compares with, as late as possible."""
@@ -154,13 +159,15 @@ class TaskKill(ExperimentProcedure):
 
     def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
         """The time AWS takes to start the experiment is not the product's; both times are kept."""
-        ended = self.experiments.action_ended_at()
-        clock = task_stop_clock(recovery, self.session.outage_tally.first_failure, ended)
+        clock = task_stop_clock(recovery, self.session.outage_tally.first_failure, self.task_stop())
         stopping, stopped = self._stop_times()
         return clock.judged_seconds, {
             "judgedFrom": clock.judged_from, "secondsSinceTaskStopped": clock.since_task_stopped,
             "secondsSinceExperimentRequested": clock.since_requested,
-            "actionEndedAt": ended, "taskStoppingAt": stopping, "taskStoppedAt": stopped}
+            "actionEndedAt": self.experiments.action_ended_at(), "taskStoppingAt": stopping, "taskStoppedAt": stopped}
+
+    def task_stop(self) -> TaskStop:
+        return TaskStop(self.experiments.action_ended_at(), ACTION_END)
 
     def _stop_times(self) -> tuple[Any, Any]:
         try:
@@ -237,6 +244,7 @@ class DatabaseFailover(ExperimentProcedure):
 class ChangeSetProcedure(Procedure):
     update: str = ""
     prior_task: str = ""
+    overrides: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.changes = ChangeSetRunner(self.harness.aws, self.harness.stack, self.harness.deadline)
@@ -245,8 +253,13 @@ class ChangeSetProcedure(Procedure):
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
         request = build_update_request(self.spec, self.context, self.harness.stack.description())
+        self.overrides = {
+            item["ParameterKey"]: str(item["ParameterValue"])
+            for item in request.parameters
+            if "ParameterValue" in item
+        }
         self.update = self.harness.aws.noting_refusal(
-            "the installer's update script", lambda: self.harness.installer_update(request))
+            INSTALLER_UPDATE_SCRIPT, lambda: self.harness.installer_update(request))
         self.changes.review(self.update)
         self.timeline.note_prior_tasks()
         self.session.observers.append(self.timeline.look_for_new_task)
@@ -266,8 +279,7 @@ class ChangeSetProcedure(Procedure):
         return notes
 
     def inject(self) -> None:
-        self.session.mark_fault()
-        self.changes.execute(self.update)
+        self.session.start_fault(lambda: self.changes.execute(self.update))
 
     def released_task(self) -> str:
         """The task definition this update released, or an empty string when none reached ECS."""

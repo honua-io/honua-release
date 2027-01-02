@@ -268,6 +268,54 @@ def validate_harness_postures(catalog: dict, contract: dict) -> None:
             raise ValueError(f"Server protocol harness posture differs from the governed catalog: {key}.")
 
 
+def _weakened_assignment_rows(item: dict, rows: list[dict]) -> list[tuple]:
+    weakened = []
+    for row in rows:
+        missing_facets = [
+            facet for facet in item["scenario_facets"] if facet not in row["scenario_facets"]
+        ]
+        if missing_facets or row["auth_policy_revision"] != item["auth_policy_revision"]:
+            weakened.append((
+                item["capability_key"], item["surface"], item["client_name"],
+                item["client_version"], missing_facets, row["auth_policy_revision"],
+            ))
+    return weakened
+
+
+def _validate_canonical_assignments(catalog: dict, expectations: list[dict]) -> None:
+    by_key: dict[tuple[str, str, str, str, str], list[dict]] = {}
+    for row in catalog["requirements"]:
+        key = (
+            row["capability_key"], row["surface"], row["operation"],
+            row["canonical_client"], row["client_version"],
+        )
+        by_key.setdefault(key, []).append(row)
+    missing = []
+    weakened = []
+    for item in expectations:
+        key = (
+            item["capability_key"], item["surface"], item["capability_key"],
+            item["client_name"], item["client_version"],
+        )
+        rows = by_key.get(key)
+        if not rows:
+            missing.append((
+                item["capability_key"], item["surface"], item["client_name"], item["client_version"],
+            ))
+            continue
+        weakened.extend(_weakened_assignment_rows(item, rows))
+    if missing:
+        raise ValueError(
+            "Protocol certification denominator is missing governed canonical-client assignments: "
+            f"{sorted(missing)}"
+        )
+    if weakened:
+        raise ValueError(
+            "Protocol certification denominator weakens governed canonical-client assignments "
+            f"(facets or auth policy): {sorted(weakened)}"
+        )
+
+
 def main() -> None:
     catalog = json.loads((ROOT / "protocol-certification-requirements.v1.json").read_text(encoding="utf-8"))
     schema = json.loads((ROOT / "protocol-certification-requirements.v1.schema.json").read_text(encoding="utf-8"))
@@ -386,45 +434,28 @@ def main() -> None:
             "Protocol certification denominator is missing SDK operation lanes: "
             f"{sorted(missing_sdk_lanes)}"
         )
-    present_assignments = {
-        (
-            row["capability_key"],
-            row["surface"],
-            row["canonical_client"],
-            row["client_version"],
-        )
-        for row in catalog["requirements"]
-    }
-    expected_assignments = set()
     implemented_keys = {
         capability["key"]
         for capability in server["capabilities"]
-        if capability.get("maturity", {}).get("implemented")
+        if generator.capability_is_implemented(capability)
     }
     roster_preview_cells = {
         (cell["canonical_client"], cell["surface"], cell["operation"])
         for cell in bounded_roster["preview_cells"]
     }
-    canonical_keys = advertised_keys
-    for assignment in assignments["assignments"]:
-        if assignment["capability_key"] not in canonical_keys:
-            continue
-        for client_id in assignment["clients"]:
-            client = assignments["clients"][client_id]
-            if (client["name"], assignment["surface"], assignment["capability_key"]) in roster_preview_cells:
-                continue
-            expected_assignments.add((
-                assignment["capability_key"],
-                assignment["surface"],
-                client["name"],
-                client["version"].replace("{server_sha}", revisions["server"]["commit"]),
-            ))
-    missing_assignments = expected_assignments - present_assignments
-    if missing_assignments:
-        raise ValueError(
-            "Protocol certification denominator is missing governed canonical-client assignments: "
-            f"{sorted(missing_assignments)}"
+    preview_capabilities = set(next(
+        ruling["preview_capability_keys"]
+        for ruling in bounded_roster["rulings"]
+        if ruling["id"] == "preview-surfaces"
+    ))
+    canonical_expectations = [
+        item for item in generator.resolve_canonical_assignments(
+            assignments, advertised_keys, revisions["server"]["commit"],
         )
+        if item["capability_key"] not in preview_capabilities
+        and (item["client_name"], item["surface"], item["capability_key"]) not in roster_preview_cells
+    ]
+    _validate_canonical_assignments(catalog, canonical_expectations)
     harness_source_sha = revisions["server-certification"]["commit"]
     harness_contract = (
         f"server-protocol-harness@{protocol_harness['revision']}+{harness_source_sha}"
@@ -582,7 +613,7 @@ def main() -> None:
         capability["key"]
         for capability in server["capabilities"]
         if capability["key"].startswith(protocol_prefixes)
-        and capability.get("maturity", {}).get("implemented")
+        and generator.capability_is_implemented(capability)
     }
     declared_protocols = set(sdk_protocols["capabilities"])
     if implemented_protocols != declared_protocols:
@@ -594,7 +625,7 @@ def main() -> None:
     implemented_capabilities = {
         capability["key"]
         for capability in server["capabilities"]
-        if capability.get("maturity", {}).get("implemented")
+        if generator.capability_is_implemented(capability)
     }
     decisions = applicability["decisions"]
     decision_capabilities = {decision["capability_key"] for decision in decisions}
@@ -970,11 +1001,11 @@ def _load_desktop_source(roster: dict) -> SimpleNamespace:
     ))
     matrix = json.loads((ROOT / "sources" / "server" / "capability-matrix.v1.json").read_text(encoding="utf-8"))
     matrix_keys = {capability["key"] for capability in matrix["capabilities"]}
+    generator = _generator_module()
     implemented = {
         capability["key"] for capability in matrix["capabilities"]
-        if capability.get("maturity", {}).get("implemented")
+        if generator.capability_is_implemented(capability)
     }
-    generator = _generator_module()
     catalog_keys = {
         capability["key"] for capability in matrix["capabilities"]
         if generator.catalog_capability_available(capability)
@@ -1011,6 +1042,11 @@ def _rows_by_driver(rows, desktop) -> dict[str, list[dict]]:
                 "and release_bucket together."
             )
         if not has_driver:
+            if row["capability_key"] in desktop.preview and row["addressable_by_client"]:
+                raise ValueError(
+                    f"{row['canonical_client']} row {row['surface']}/{row['operation']} carries a supported "
+                    f"requirement on Preview capability {row['capability_key']!r} (preview-surfaces ruling)."
+                )
             continue
         driver, bucket = row["client_driver"], row["release_bucket"]
         if driver not in by_driver or bucket not in (desktop.must_fix, desktop.prove):

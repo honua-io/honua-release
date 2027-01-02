@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -10,14 +11,17 @@ import pytest
 from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_bytes, sha256
 from live_failure_suite import CASES
 from commit_evidence import NOT_RUN
+import driver_history
+from fault_lab import RUN_STARTED_AT, built, passing_proof
 import release_gates as gates
 import release_promise_v2 as promise
-from test_release_promise_v2 import LOCK_BYTES, receipt
+from test_release_promise_v2 import CANDIDATE, LOCK_BYTES, NOW, receipt
 import workflow_artifacts as artifacts
 
 PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
 LOCKED = {'platformRelease': '2026.1-rc.4', 'platformLockSha256': sha256(LOCK_BYTES),
           'previousRelease': {'tag': '2026.1-rc.3'}}
+SERVER = {'serverDigest': CANDIDATE.identities['serverDigest'], 'sourceCommit': CANDIDATE.server_sha}
 LOCK = canonical_bytes(LOCKED)
 FIRST_RELEASE_LOCK = canonical_bytes(LOCKED | {'platformRelease': '2026.1-rc.3', 'previousRelease': None})
 PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
@@ -32,11 +36,17 @@ PLANNED_CASES = {
                'clients-through-waf': 'candidate-round', 'live-regression': 'candidate-round'},
     'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
                     'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
+                    'worker_killed_without_warning': 'live-failure-suite',
                     'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
-                    'expired_credential': 'live-failure-suite'},
+                    'expired_credential': 'live-failure-suite', 'storage_outage': 'live-failure-suite',
+                    'storage_throttled': 'live-failure-suite', 'database_connections_exhausted': 'live-failure-suite',
+                    'zone_loss': 'live-failure-suite', 'origin_unreachable': 'live-failure-suite',
+                    'restore_boots_product': 'live-failure-suite'},
     'safe-to-change': {'bake_time_synthetic_probe': 'live-failure-suite', 'upgrade_good_image': 'live-failure-suite',
                        'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
-                       'upgrade_bad_config': 'live-failure-suite', 'upgrade-good-template': 'stack-changes',
+                       'upgrade_bad_config': 'live-failure-suite', 'mixed_load_rolling_update': 'live-failure-suite',
+                       'failed_rollback_repaired': 'live-failure-suite',
+                       'upgrade-good-template': 'stack-changes',
                        'upgrade-bad-template': 'stack-changes', 'upgrade-good-schema': 'stack-changes',
                        'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'commit-evidence'},
     'agent-operates': {'agent-default-deny': 'image-evidence', 'install-parameters-eval': 'agent-evals',
@@ -46,6 +56,8 @@ PLANNED_CASES = {
 DRIVER = artifacts.WORKFLOWS / 'release-gates.yml'
 RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/1'
 SUITE = 'live-failure-suite'
+LIVE_ONLY_ONCE = 'inputs.live_aws && github.run_attempt == 1'
+OBSERVED_AT = '2026-12-10T10:30:00Z'
 
 
 def every_producer_built() -> dict:
@@ -53,7 +65,12 @@ def every_producer_built() -> dict:
     for producer in plan['producers'].values():
         producer.pop('missing', None)
         producer['state'] = gates.BUILT
+    for case in (case for gate in plan['gates'] for case in gate['cases'] if case.pop('missing', None)):
+        case.update({'fault': built(case['fault'])} if 'fault' in case else {})
     return plan
+
+
+FAULT_RULES = {case['id']: case['fault'] for gate in PLAN['gates'] for case in gate['cases'] if 'fault' in case}
 
 
 def every_row_counted() -> dict:
@@ -77,6 +94,9 @@ class DriverRun:
         self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
         self.live_aws = True
         self.lock = LOCK
+        self.history = {'runs': [], 'not_counted': [], 'gaps': []}
+        self.source_committed_at = '2026-12-01T00:00:00Z'
+        self.run_started_at = RUN_STARTED_AT
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -88,12 +108,22 @@ class DriverRun:
     def _pass_promise_report(self, producer: str) -> None:
         self.write(producer, 'release-promise-report.json', {
             'schema': promise.REPORT_SCHEMA, 'candidateId': sha256(LOCK_BYTES),
-            'rows': [{'id': case, 'status': 'PASS', 'runs': [RUN_URL]} for case in planned_cases(producer)]})
+            'blockingLimits': [],
+            'rows': [{'id': case, 'status': 'PASS', 'runs': [RUN_URL], 'observedAt': OBSERVED_AT} for case in planned_cases(producer)]})
 
     def _pass_case_results(self, producer: str) -> None:
         self.write(producer, 'case-results.json', {
             'schema': gates.CASE_RESULTS_SCHEMA, 'producer': producer, 'candidateLockSha256': sha256(LOCK),
-            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL} for case in planned_cases(producer)]})
+            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT} | self.tested(producer)
+                      | self.observed(case) for case in planned_cases(producer)]})
+
+    def tested(self, producer: str) -> dict:
+        bound = self.plan['producers'][producer].get('boundTo')
+        return {'tested': {bound: SERVER[bound]}} if bound else {}
+
+    @staticmethod
+    def observed(case: str) -> dict:
+        return {'proof': passing_proof(FAULT_RULES[case]), 'tested': {'serverDigest': SERVER['serverDigest']}} if case in FAULT_RULES else {}
 
     def write(self, producer: str, name: str, document: object) -> None:
         (self.directory / producer / name).write_text(json.dumps(document), encoding='utf-8')
@@ -105,8 +135,9 @@ class DriverRun:
 
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
-            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL))
-
+            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL,
+            gates.History(**{name: tuple(found) for name, found in self.history.items()},
+                          source_committed_at=self.source_committed_at, run_started_at=self.run_started_at), NOW))
 
     def judge_first_release(self) -> None:
         self.lock = FIRST_RELEASE_LOCK
@@ -308,7 +339,148 @@ def test_red_outranks_not_proven(run):
     assert run.verdict()['verdict'] == gates.RED
 
 
+FAILED_RUN = 'https://github.com/honua-io/honua-release/actions/runs/0'
+REFUSED = 'AWS refused the alarms'
+CALL = {'called': 'DescribeAlarms', 'code': 'AccessDenied', 'at': '2026-12-29T10:00:00Z', 'refusal': REFUSED}
+
+
+def fail_first_case(run: DriverRun, **record) -> None:
+    run.edit(SUITE, 'case-results.json',
+             lambda document: document['cases'][0].update({'status': 'failed', 'detail': REFUSED, 'evidence': None} | record))
+
+
+def remember(run: DriverRun, verdict: dict | None, started: tuple = (f'{SUITE} / run',)) -> None:
+    run.history['runs'].append({'run': FAILED_RUN, 'actor': 'someone', 'verdict': verdict, 'started': list(started)})
+
+
+def become_earlier(run: DriverRun, **record) -> None:
+    """Judge a run in which the suite's first case failed, and keep its verdict beside the all-passing run."""
+    passing = json.loads((run.directory / SUITE / 'case-results.json').read_text(encoding='utf-8'))
+    fail_first_case(run, **record)
+    remember(run, json.loads(json.dumps(run.verdict())))
+    run.write(SUITE, 'case-results.json', passing)
+
+
+def reasons_of_red_cases(verdict: dict) -> dict:
+    return {case['id']: case['reason'] for item in verdict['gates'] for case in item['cases'] if case['status'] == gates.RED}
+
+
+@pytest.mark.parametrize('record', [
+    {}, {'problems': [REFUSED]}, {'refusedCalls': [CALL]}, {'problems': [REFUSED, 'a write was lost'], 'refusedCalls': [CALL]},
+    {'problems': [REFUSED], 'refusedCalls': [CALL], 'detail': '3 acknowledged writes were lost'},
+    {'problems': [REFUSED], 'refusedCalls': [CALL], 'lostWrites': 3}, {'excuse': 'the role lacked a grant'}],
+    ids=['no record', 'no refused call', 'no problems', 'another problem', 'another detail', 'a field nobody reads', 'an excuse'])
+def test_a_live_case_that_failed_before_stays_red_without_a_proven_fault(run, record):
+    become_earlier(run, **record)
+    [reason] = reasons_of_red_cases(run.verdict()).values()
+    assert FAILED_RUN in reason
+
+
+def test_a_live_case_lost_to_aws_is_retried_once_and_both_runs_are_shown(run):
+    become_earlier(run, problems=[REFUSED], refusedCalls=[CALL])
+    verdict = run.verdict()
+    [retried] = [case for item in verdict['gates'] for case in item['cases'] if case['retries']]
+    assert verdict['verdict'] == gates.PROVEN and retried['sources'] == [RUN_URL, FAILED_RUN]
+    assert retried['retries'][0]['failedRun'] == FAILED_RUN and 'AccessDenied' in retried['retries'][0]['fault']
+    assert f'{FAILED_RUN}: failed: {REFUSED}' in gates.render_markdown(verdict)
+    become_earlier(run, problems=[REFUSED], refusedCalls=[CALL])
+    assert run.verdict()['verdict'] == gates.RED
+
+
+def test_an_earlier_run_that_did_not_ask_for_live_cases_says_nothing(run):
+    run.live_aws = False
+    earlier = run.verdict()
+    run.live_aws = True
+    remember(run, earlier)
+    assert run.verdict()['verdict'] == gates.PROVEN
+
+
+@pytest.mark.parametrize('verdict', [None, gates.refused('no history'), {'problems': ['a gap'], 'gates': []}],
+                         ids=['no verdict', 'a refused verdict', 'a verdict with a problem'])
+def test_a_run_without_a_complete_verdict_is_red_for_every_live_case_it_started(run, verdict):
+    remember(run, verdict)
+    reasons = reasons_of_red_cases(run.verdict())
+    assert set(reasons) == set(planned_cases(SUITE)) and all(FAILED_RUN in reason for reason in reasons.values())
+    run.history['runs'] = []
+    remember(run, verdict, started=('lock',))
+    after = run.verdict()
+    assert after['verdict'] == gates.PROVEN
+    assert after['notCounted'] == [{'run': FAILED_RUN, 'actor': 'someone', 'reason': 'it ended before any live case started'}]
+
+
+def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, run):
+    """The next run reads what the refused one really wrote."""
+    command.earlier.unlink()
+    refused = command()[1]
+    remember(run, refused)
+    assert refused['verdict'] == gates.RED and run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda report: report.update(blockingLimits=[promise.UNCHECKED_TESTERS]), lambda report: report.pop('blockingLimits')])
+def test_no_verdict_is_green_until_the_list_of_testers_is_checked(run, spoil):
+    run.edit('image-evidence', 'release-promise-report.json', spoil)
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == [promise.UNCHECKED_TESTERS]
+    assert {item['status'] for item in verdict['gates']} == {gates.NOT_PROVEN}
+    assert promise.UNCHECKED_TESTERS in gates.render_markdown(verdict)
+    fail_first_case(run)
+    assert run.verdict()['verdict'] == gates.RED
+
+
+def test_a_second_driver_dispatch_does_not_wait():
+    driver = artifacts.load(DRIVER)
+    names = [step.get('name') for step in driver['jobs']['lock']['steps']]
+    assert 'concurrency' not in driver and names[3] == 'Refuse a dispatch while another run is active'
+    assert 'driver_history.py alone' in driver['jobs']['lock']['steps'][3]['run']
+
+
+def test_a_gap_in_the_drivers_history_is_red(run):
+    run.history['gaps'].append('runs are missing on GitHub')
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.RED and 'runs are missing on GitHub' in gates.render_markdown(verdict)
+    assert all(limit in gates.render_markdown(verdict) for limit in gates.HISTORY_LIMITS)
+
+
+def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
+    retry = {'workflow': 'x.yml', 'failedRun': FAILED_RUN, 'problem': 'run conclusion failure', 'fault': 'no step', 'retryRun': RUN_URL}
+    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(retries=[retry]))
+    verdict = run.verdict()
+    [retried] = [case for case in gate(verdict, 'serves')['cases'] if case['retries']]
+    assert retried['sources'] == [RUN_URL, FAILED_RUN] and FAILED_RUN in gates.render_markdown(verdict)
+
+
+def test_every_run_that_does_not_count_is_listed_and_costs_nothing(run):
+    waited = {'run': f'{RUN_URL}1', 'actor': 'someone', 'reason': 'cancelled before any step ran'}
+    refused = {'run': f'{RUN_URL}2', 'actor': None, 'reason': 'its inputs were refused'}
+    run.history['not_counted'].append(waited)
+    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(notCounted=[refused]))
+    verdict = run.verdict()
+    listed = gates.render_markdown(verdict)
+    assert verdict['verdict'] == gates.PROVEN and verdict['notCounted'] == [waited]
+    assert f'| {waited["run"]} | someone | cancelled before any step ran |' in listed and refused['run'] in listed
+
+
+def test_every_verdict_says_which_model_the_evaluations_were_not_run_on(run):
+    assert all(model in gates.render_markdown(run.verdict()) for model in gates.WAIVED_MODELS)
+    assert any('count on opus only' in limit and 'sol was waived' in limit for limit in run.verdict()['limits'])
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda document: document.update(waivers=[]), lambda document: document['cases'][0].update(acceptedRisk='known'),
+    lambda document: document['cases'][0].update(problems=['a write was lost']),
+    lambda document: document['cases'][0].update(refusedCalls=[CALL])],
+    ids=['a waiver', 'an accepted risk', 'a pass with a problem', 'a pass with a refused call'])
+def test_a_pass_that_says_more_than_a_pass_is_red(run, spoil):
+    run.edit(SUITE, 'case-results.json', spoil)
+    assert run.verdict()['verdict'] == gates.RED
+
+
 PLAN_SPOILERS = {
+    'the plan carries waivers': lambda plan: plan.update(waivers=[]),
+    'a gate is optional': lambda plan: plan['gates'][0].update(optional=True),
+    'a case is waived': lambda plan: plan['gates'][0]['cases'][0].update(waived='accepted'),
+    'a producer is excused': lambda plan: plan['producers']['sdk-eval'].update(excused=True),
     'a gate is gone': lambda plan: plan['gates'].pop(),
     'a gate plans nothing': lambda plan: plan['gates'][0].update(cases=[]),
     'a case is planned twice': lambda plan: plan['gates'][0]['cases'].append(plan['gates'][1]['cases'][0]),
@@ -329,6 +501,7 @@ def test_a_plan_that_could_hide_a_gate_is_refused(spoil):
 @pytest.fixture
 def command(run, tmp_path, monkeypatch):
     """Judge the all-passing run through the command line, against a plan whose producers are all built."""
+    monkeypatch.setattr(gates.live_suite_rules, 'NEEDS_FAULT_RULE', frozenset())
     plan, contract = tmp_path / 'plan.json', tmp_path / 'promise.json'
     locks, out = tmp_path / 'locks', tmp_path / 'verdict.json'
     plan.write_text(json.dumps(run.plan), encoding='utf-8')
@@ -341,16 +514,22 @@ def command(run, tmp_path, monkeypatch):
     for name, producer in run.plan['producers'].items():
         if producer['evidence'] == 'case-results':
             run.edit(name, 'case-results.json', lambda document: document.update(candidateLockSha256=sha256(lock)))
+    today = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for path in run.directory.rglob('*.json'):
+        path.write_text(path.read_text(encoding='utf-8').replace(OBSERVED_AT, today), encoding='utf-8')
     monkeypatch.setenv('JOBS', json.dumps(run.jobs))
     monkeypatch.setenv('LIVE_AWS', 'true')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
+    earlier = tmp_path / 'earlier-verdicts.json'
+    earlier.write_text('{"runs": [], "notCounted": [], "gaps": [], "sourceCommittedAt": "2026-12-01T00:00:00Z", "runStartedAt": "2026-12-01T00:00:00Z"}', encoding='utf-8')
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
-                           '--plan', str(plan), '--promise', str(contract), '--out', str(out)])
+                           '--plan', str(plan), '--promise', str(contract), '--earlier', str(earlier), '--out', str(out)])
         return code, json.loads(out.read_text(encoding='utf-8'))
 
+    judge.earlier = earlier
     judge.locks, judge.rules = locks, {'plan': plan, 'promise': contract}
     return judge
 
@@ -388,6 +567,18 @@ def test_rules_swapped_after_the_lock_are_red(command, rules, swapped):
     assert command()[1]['verdict'] == gates.RED
 
 
+@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[]', '{"runs": []}'])
+def test_an_unknown_history_of_the_candidate_is_red(command, content):
+    command.earlier.unlink() if content is None else command.earlier.write_text(content, encoding='utf-8')
+    assert command()[1]['verdict'] == gates.RED
+
+
+def test_the_command_reads_the_runs_that_do_not_count(command):
+    idle = {'run': FAILED_RUN, 'actor': 'someone', 'reason': 'its inputs were refused'}
+    command.earlier.write_text(json.dumps({'runs': [], 'notCounted': [idle], 'gaps': []}), encoding='utf-8')
+    assert command()[1]['notCounted'] == [idle]
+
+
 def test_unreadable_job_results_are_red(command, monkeypatch):
     monkeypatch.setenv('JOBS', '')
     assert command()[1]['verdict'] == gates.RED
@@ -398,7 +589,8 @@ def test_the_planned_cases_change_only_together_with_this_test():
 
 
 def test_every_live_failure_case_is_planned():
-    assert set(planned_cases(SUITE)) == set(CASES)
+    missing = {case['id'] for gate in PLAN['gates'] for case in gate['cases'] if 'missing' in case}
+    assert set(CASES) <= set(planned_cases(SUITE)) <= set(CASES) | missing
 
 
 def test_every_promise_case_is_a_release_promise_row():
@@ -414,7 +606,7 @@ def test_the_driver_runs_every_built_producer_and_judges_them_all():
     assert set(jobs['verdict']['needs']) == jobs.keys() - {'verdict'}
     assert jobs['verdict']['if'] == 'always()'
     for name in built:
-        assert (jobs[name].get('if') == 'inputs.live_aws') is PLAN['producers'][name]['liveAws']
+        assert (jobs[name].get('if') == LIVE_ONLY_ONCE) is PLAN['producers'][name]['liveAws']
 
 
 @pytest.mark.parametrize('name', ['image-evidence', 'commit-evidence'])
@@ -427,6 +619,19 @@ def test_the_verdict_cannot_be_masked():
     judging = next(step for step in artifacts.load(DRIVER)['jobs']['verdict']['steps']
                    if 'release_gates.py' in step.get('run', ''))
     assert 'continue-on-error' not in judging and 'if' not in judging and '||' not in judging['run']
+
+
+def test_the_driver_names_the_candidate_and_reads_its_earlier_runs_before_it_judges():
+    driver = artifacts.load(DRIVER)
+    assert '${{ fromJSON(inputs.candidate_lock).platformLockSha256 }}' in driver['run-name']
+    assert "fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest" in driver['run-name']
+    assert "source ${{ fromJSON(inputs.candidate_lock).components['honua-server'].sourceRevision }}" in driver['run-name']
+    assert driver['run-name'].startswith("Release gates ${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }} ")
+    assert 'driver_history.py named' in driver['jobs']['lock']['steps'][-2]['run']
+    commands = [step.get('run', '') for step in driver['jobs']['verdict']['steps']]
+    [reads], [judges] = ([index for index, command in enumerate(commands) if tool in command]
+                         for tool in ('driver_history.py', 'release_gates.py'))
+    assert reads < judges and '--earlier earlier-verdicts.json' in commands[judges]
 
 
 def test_only_a_dispatch_starts_the_driver_and_live_aws_is_off_by_default():
@@ -445,7 +650,7 @@ def test_no_pull_request_reaches_a_cloud_credential_through_the_driver():
     assert driver['permissions'] == {'contents': 'read'}
     with_token = {name for name, job in driver['jobs'].items() if 'id-token' in (job.get('permissions') or {})}
     assert with_token == {'candidate-round', 'parameter-packages'}
-    assert driver['jobs']['parameter-packages'].get('if') == 'inputs.live_aws'
+    assert driver['jobs']['parameter-packages'].get('if') == LIVE_ONLY_ONCE
     assert workflows_calling('candidate-round.yml') == {'release-gates.yml'}
     assert workflows_calling('parameter-packages.yml') == {'release-gates.yml'}
 
@@ -467,7 +672,7 @@ def test_parameter_packages_producer_is_built_and_wired_into_verdict():
     import parameter_packages as pp
 
     producer = PLAN['producers']['parameter-packages']
-    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True}
+    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True, 'expiresAfterDays': 7}
     verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
     downloads = [step['with'] for step in verdict_steps
                  if str(step.get('uses', '')).startswith('actions/download-artifact@')]
@@ -509,6 +714,8 @@ def test_missing_condition_coverage_in_parameter_packages_fails_closed(run, tmp_
     for name, producer in run.plan['producers'].items():
         if producer['evidence'] == 'case-results':
             run.edit(name, 'case-results.json', lambda doc: doc.update(candidateLockSha256=sha256(lock_bytes)))
+    assert promise.instant(passing['cases'][0].pop('observedAt'))
+    passing['cases'][0]['observedAt'] = OBSERVED_AT
     run.write('parameter-packages', 'case-results.json', passing)
     assert gate(run.verdict(), 'installs')['status'] == gates.PROVEN
 

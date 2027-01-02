@@ -5,9 +5,13 @@ inline policy. It makes three reviewed changes:
 
 1. It exempts `lambda:ListVersionsByFunction` from the standing-resource deny.
 2. It replaces the genuine-model canary's Bedrock allowlist (`BedrockInvokeOnlyCanaryModel`) with
-   Claude Sonnet 5.5, Claude Sonnet 4.6 and OpenAI GPT-6.1 Terra. Each model is allowed through its
-   US cross-region inference profile and the three member-region foundation models. Claude Sonnet 4.5
-   is retired (founder, 2026-10-28). The account itself must still be granted Sonnet 5.5 by AWS.
+   five models (20 ARNs total): Claude Sonnet 5.5 (`anthropic.claude-sonnet-5-5`), Claude Sonnet
+   4.6 (`anthropic.claude-sonnet-4-6`), OpenAI GPT-6.1 Terra (`openai.gpt-6.1-terra`), Claude Opus
+   5.5 (`anthropic.claude-opus-5-5`), and OpenAI GPT-6.1 Sol (`openai.gpt-6.1-sol`). Each model is
+   allowed through its US cross-region inference profile and the three member-region foundation
+   models (`us-east-1`, `us-east-2`, `us-west-2`). Sonnet 4.6 stays as the shipped default. Claude
+   Sonnet 4.5 is retired (founder, 2026-10-28). The account itself must still be granted access to
+   each model by AWS.
 
 3. It lets the terminal model canary use its key-custody keys. `kms:Encrypt` and `kms:Decrypt` are
    allowed on the key-ring and saved-connection wrapping keys only when the `HonuaPurpose`
@@ -44,8 +48,10 @@ policy revision, creation, replacement, deletion or second resource.
 The policy is already a standing resource with an immutable import identity;
 each ephemeral runner imports that same identity. Terraform state and full
 plans remain private to that job, and only identity, hashes and status leave it.
-After an interrupted apply, a new run accepts either the exact original policy
-or the exact desired policy; any third state requires source reconciliation.
+After an interrupted apply, a new run accepts any of the three reviewed policy revisions: the
+exact original policy (`guardrails.before.json`), the exact intermediate three-model revision
+(`applied_policy`, allowing only the first three canary models), or the exact desired policy (all
+five canary models plus the KMS custody grants). Any other state requires source reconciliation.
 There is no policy deletion or rollback-to-broad-access command.
 
 A successful policy deployment is permission preparation only. The original

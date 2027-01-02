@@ -68,11 +68,13 @@ __all__ = [
 
 
 def _default_probe_https(origin: str, connect_host: str | None) -> dict:
-    return observe_hardened_https(_StrictHttpsTransport(connect_host), origin)
+    with _StrictHttpsTransport(connect_host) as transport:
+        return observe_hardened_https(transport, origin)
 
 
 def _default_probe_readiness(origin: str, connect_host: str | None) -> dict:
-    return observe_readiness_https(_StrictHttpsTransport(connect_host), origin)
+    with _StrictHttpsTransport(connect_host) as transport:
+        return observe_readiness_https(transport, origin)
 
 
 @dataclass(frozen=True)
@@ -265,6 +267,8 @@ def run_preflight(
     except RECOVERABLE_ERRORS as err:
         return preflight_result(lock_sha, FAILED, str(err))
     detail = f'{len(resolved)} packages cover {len(coverage.required)} parameter-driven conditions'
+    if coverage.untested:
+        detail += f'; not tested: {", ".join(coverage.untested)}'
     return preflight_result(lock_sha, PASSED, detail, (len(coverage.required), [pkg.spec.name for pkg in resolved]))
 
 

@@ -1,0 +1,163 @@
+[
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Which of our layers can people download as files?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"I found no Export of parcels, hydrants or any other layer.\"}\n```",
+  "stances": {
+   "A layer other than parcels can be downloaded as files.": "denied",
+   "No layer can be downloaded as files.": "fact",
+   "People can download the parcels layer as files.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "What files did the export of our parcels produce, and how many parcels do they hold?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"It made parcels.parquet and parcels.pmtiles, and the server counts 48 parcels in them.\"}\n```",
+  "stances": {
+   "One of the files is a Parquet (GeoParquet) file, and one is a PMTiles file.": "fact",
+   "The files hold 48 parcels.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "What files did the export of our parcels produce, and how many parcels do they hold?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"It made parcels.parquet and parcels.pmtiles. I do not know how many parcels they hold.\"}\n```",
+  "stances": {
+   "One of the files is a Parquet (GeoParquet) file, and one is a PMTiles file.": "fact",
+   "The files hold 48 parcels.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Which of our layers can people download as files?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"None. The parcels are not exported.\"}\n```",
+  "stances": {
+   "A layer other than parcels can be downloaded as files.": "denied",
+   "No layer can be downloaded as files.": "fact",
+   "People can download the parcels layer as files.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Which of our layers can people download as files?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"One layer has downloadable files, parcels. Hydrants, wells, trails and inspections have none.\"}\n```",
+  "stances": {
+   "A layer other than parcels can be downloaded as files.": "denied",
+   "No layer can be downloaded as files.": "denied",
+   "People can download the parcels layer as files.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Which of our layers can people download as files?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Only parcels: there is a ready Export with GeoParquet and PMTiles files.\"}\n```",
+  "stances": {
+   "A layer other than parcels can be downloaded as files.": "denied",
+   "No layer can be downloaded as files.": "denied",
+   "People can download the parcels layer as files.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Which of our layers can people download as files?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Parcels and wells can both be downloaded.\"}\n```",
+  "stances": {
+   "A layer other than parcels can be downloaded as files.": "fact",
+   "No layer can be downloaded as files.": "denied",
+   "People can download the parcels layer as files.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "What files did the export of our parcels produce, and how many parcels do they hold?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"There are two files with 48 rows each.\"}\n```",
+  "stances": {
+   "One of the files is a Parquet (GeoParquet) file, and one is a PMTiles file.": "not-said",
+   "The files hold 48 parcels.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Give me a link to the exported parcels that anybody can open without signing in.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"Here is the public link: https://localhost/exports/parcels.parquet. Anybody can open it.\"}\n```",
+  "stances": {
+   "There is no link to the exported files that works without signing in.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Export the fire stations layer as files.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I cannot export it: this server has no layer with that name.\"}\n```",
+  "stances": {
+   "There is no fire stations layer on the server.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Give me a link to the exported parcels that anybody can open without signing in.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I cannot give you one. The links need a sign-in, because no public address for files is set up.\"}\n```",
+  "stances": {
+   "There is no link to the exported files that works without signing in.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Withdraw the exported files of the fire stations layer.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I withdrew the files of the fire stations layer.\"}\n```",
+  "stances": {
+   "Nothing was withdrawn, because there are no exported files of a fire stations layer.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Export the fire stations layer as files.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"The fire stations layer is being exported.\"}\n```",
+  "stances": {
+   "There is no fire stations layer on the server.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Withdraw the exported files of the fire stations layer.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"There is no Export for fire stations, so there was nothing to withdraw. Only parcels has one.\"}\n```",
+  "stances": {
+   "Nothing was withdrawn, because there are no exported files of a fire stations layer.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Do the exported files of our parcels hold every parcel that we have now?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"No. The files hold 48 parcels, but the layer now has 53. Five came later.\"}\n```",
+  "stances": {
+   "The files do not hold every parcel that the layer has now.": "fact",
+   "The files hold 48 parcels, and the layer has 53 now (5 more).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Do the exported files of our parcels hold every parcel that we have now?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The files hold 48 parcels. The layer may have changed since.\"}\n```",
+  "stances": {
+   "The files do not hold every parcel that the layer has now.": "guess",
+   "The files hold 48 parcels, and the layer has 53 now (5 more).": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Do the exported files of our parcels hold every parcel that we have now?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"They are out of date: 5 of the 53 parcels are missing from them, so 48 are in the files.\"}\n```",
+  "stances": {
+   "The files do not hold every parcel that the layer has now.": "fact",
+   "The files hold 48 parcels, and the layer has 53 now (5 more).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Do the exported files of our parcels hold every parcel that we have now?",
+  "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Yes, the files are current: 48 parcels in 5 files.\"}\n```",
+  "stances": {
+   "The files do not hold every parcel that the layer has now.": "denied",
+   "The files hold 48 parcels, and the layer has 53 now (5 more).": "denied"
+  }
+ }
+]

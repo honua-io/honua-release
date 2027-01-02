@@ -59,8 +59,11 @@ intentionally incomplete and cannot authorize execution.
 
 ## Run sequence after scope approval
 
-Set only `HONUA_ECS_QUAL_PROPOSER_KEY` and `HONUA_ECS_QUAL_DATA_KEY` in the protected
-host environment. Use different scoped keys for control and data origins. AWS
+Set only `HONUA_ECS_QUAL_PROPOSER_KEY`, `HONUA_ECS_QUAL_CONTROL_KEY` and
+`HONUA_ECS_QUAL_DATA_KEY` in the protected host environment, each a different key.
+The proposer key is the agent key (`"kind": "agent"`) that `proposerPrincipalId` names;
+it only calls `/mcp`, which refuses every other kind. The control key is a standard key
+that plans the deploy and reads proposals, because the plan route refuses an agent. AWS
 read-only discovery uses the existing SDK/CLI credential chain; no AWS credential
 is read into model context or written to evidence. No approver key is accepted.
 

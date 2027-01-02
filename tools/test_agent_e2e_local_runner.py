@@ -9,13 +9,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from agent_key import KeyRequest, NotAnAgentCredential, admit_granted_key, issue_key
 import agent_e2e_local_runner as runner
 from agent_e2e_local_api import Observation, RoleBinding, Seeded, Stack
 from agent_e2e_local_recorder import ControllerRecorder
@@ -230,6 +233,8 @@ def serve(candidate):
                 if principal is None:
                     return self.reply(401, {'error': 'unauthorized'})
                 if path == '/mcp':
+                    if principal.get('kind') != 'agent':
+                        return self.reply(403, {'error': 'only an agent key opens /mcp'})
                     if 'id' not in body:
                         return self.reply(202)
                     try:
@@ -244,8 +249,8 @@ def serve(candidate):
                     number = len(candidate.keys) + 1
                     secret = f'secret-{number}-' + 'x' * 32
                     candidate.keys[secret] = {'id': f'key-{number}', 'revoked': False,
-                                              'permissions': body['permissions']}
-                    return self.reply(201, {'data': {'apiKey': {'id': f'key-{number}'}, 'key': secret}})
+                                              'kind': body.get('kind'), 'permissions': body['permissions']}
+                    return self.reply(201, {'data': {'apiKey': {'id': f'key-{number}', 'kind': body['kind']}, 'key': secret}})
                 if path.startswith('/api/v1/admin/api-keys/') and path.endswith('/revoke'):
                     key_id = path.split('/')[-2]
                     for row in candidate.keys.values():
@@ -381,8 +386,8 @@ def test_full_loop_passes_on_correct_state_with_runner_owned_evidence(candidate,
     replay = records['p10-replay-query']
     first = receipt['sessions'][0]['actions'][0]
     assert replay['principal'] == 'controller' and replay['replayOf'] == f"occ:1:1:{first['digest']}"
-    # The model acted with its own agent credential; the controller replay used the admin key.
-    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'admin']
+    # The model acted with its own agent credential; the controller replayed with an agent key of its own.
+    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'key-3']
     # Custody: bootstrap minted the agent key, then was revoked; the probe is a recorded 401.
     assert receipt['custody']['agentMintedBy'] == 'bootstrap'
     assert receipt['custody']['postRevocationProbeStatus'] == 401
@@ -788,7 +793,17 @@ def test_finding3_created_roles_require_owner_and_post_seed_creation():
                       records, agent_principal='agent')
 
 
-def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate, tmp_path):
+@pytest.mark.parametrize('status, kind', [(201, 'standard'), (500, 'agent')])
+def test_a_new_key_in_a_faulty_reply_is_redacted(status, kind):
+    reply = {'data': {'key': 'hnua_new', 'apiKey': {'id': 'key-1', 'kind': kind}}}
+    recorder = types.SimpleNamespace(json=lambda *_args, **_options: {'observation': {'httpStatus': status, 'body': reply}})
+    runtime = runner.LocalRuntime(None, model='m', release_id='r')
+    with pytest.raises((NotAnAgentCredential, runner.KeyRefused)):
+        issue_key(runtime._key_route(recorder, 'mint'), KeyRequest('case', ('agent',)))
+    assert runtime._secrets == ['hnua_new']
+
+
+def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate, tmp_path, monkeypatch):
     import os
     from agent_e2e_local_recorder import LoggedAction, action_bytes
     from agent_e2e_local_recorder import EvidenceVault
@@ -796,6 +811,10 @@ def test_finding4_replay_requires_membership_in_this_cases_action_log(candidate,
     vault = EvidenceVault('corpus-test')
     recorder = ControllerRecorder(base_url=candidate.base_url, workdir=tmp_path, candidate_digest=DIGEST, vault=vault,
                                   attempt_id='corpus-test', principals={'controller': ('HONUA_ADMIN_PASSWORD', 'admin')})
+    candidate.keys['replay-agent-key'] = {'id': 'key-1', 'revoked': False, 'kind': 'agent', 'permissions': []}
+    monkeypatch.setenv('UNIT_REPLAY_AGENT_KEY', 'replay-agent-key')
+    admit_granted_key(['agent'], 'replay-agent-key')
+    recorder.mcp_credentials['controller'] = ('UNIT_REPLAY_AGENT_KEY', 'key-1')
     action = {'kind': 'tool_call', 'tool': 'honua_query_features',
               'arguments': {'serviceId': 'p10-shelters', 'layerId': 0, 'where': CORRECT_WHERE}}
     path = tmp_path / 'action-0001.json'
@@ -891,7 +910,7 @@ def test_pluggable_session_actions_are_recorded_by_the_runner_proxy(candidate, t
     assert [(a['kind'], a.get('tool'), a['status']) for a in actions] == [
         ('tool_call', 'honua_query_features', 'pass'), ('resource_read', None, 'fail')]
     # The proxy forwarded with the agent credential; the session never held it.
-    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'admin']
+    assert [c[0] for c in candidate.mcp_calls] == ['key-2', 'key-3']
     assert [a['status'] for a in receipt['assertions']] == ['pass', 'pass']
     runner.validate_receipt(receipt)
     with pytest.raises(ValueError, match='mix agent arms'):
@@ -1008,6 +1027,27 @@ def test_compose_restart_uses_the_drivers_compose_project(monkeypatch, tmp_path)
     stack = Stack('http://127.0.0.1:1', ADMIN, None, 'p', 'f', str(tmp_path), DIGEST, {'workspaceId': 'tj-1'})
     assert runner.LocalRuntime(None, model='m', release_id='r').compose_restart(stack) == 0
     assert seen == ['tj-1', ('restart', 'server')]
+
+
+def test_the_console_customers_token_does_not_say_it_is_an_agents(monkeypatch):
+    fixture = runner._live_driver_module().local_fixture
+    issued = []
+
+    class Refused(Exception):
+        pass
+
+    def answer(*arguments, **keywords):
+        issued.append(os.environ['HONUA_CORPUS_USER_BEARER'])
+        raise Refused
+    monkeypatch.setenv('HONUA_CORPUS_USER_BEARER', '')
+    monkeypatch.setattr(runner, '_live_driver_module', lambda: type('Driver', (), {'local_fixture': fixture}))
+    recorder = type('Recorder', (), {'principals': {}, 'json': staticmethod(answer)})()
+    stack = type('Stack', (), {'extra': {'studioSigningKey': 'k' * 32, 'recorder': recorder}})()
+    with pytest.raises(Refused):
+        runner.LocalRuntime(None, model='m', release_id='r').mint_console_identity(stack, 'key-1', 'key-2', 'customer')
+    payload = issued[0].split('.')[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+    assert claims['sub'] == 'customer' and not {'client_type', 'actor_type'} & set(claims)
 
 
 def test_fault_plan_fires_once_after_trigger_and_is_recorded(candidate, tmp_path):
@@ -2689,6 +2729,7 @@ def test_fixture_case_does_not_trust_scenario_expected(candidate, tmp_path):
 def test_local_runtime_mcp_client_selects_setup_workflow_view(monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setenv(runner.LocalRuntime.AGENT_ENV, 'test-agent-key')
+    admit_granted_key(['agent'], 'test-agent-key')
     runtime = runner.LocalRuntime.__new__(runner.LocalRuntime)
     client = runtime.mcp_client(SimpleNamespace(base_url='http://127.0.0.1:18080'))
     assert client.workflow_view == 'setup'

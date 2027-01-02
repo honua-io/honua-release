@@ -269,7 +269,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install gate dependencies
-        run: pip install --quiet pyyaml stac-api-validator
+        run: pip install --quiet pyyaml stac-api-validator "jsonschema>=4.23"
 
       # OGC half: federate honua-server's authoritative CITE snapshot. docs/cite-status.md is the
       # single canonical record of per-suite TEAM Engine pass rates (and is what honua-evidence

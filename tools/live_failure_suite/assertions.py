@@ -87,6 +87,12 @@ def parse_utc(value: str) -> dt.datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+def observed_at(ended_at: str) -> str | None:
+    """The time in the form a release gate reads; None when it is not known."""
+    ended = parse_utc(ended_at)
+    return ended.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ended else None
+
+
 def titled_kind(rule: str, title: str) -> str:
     return f"{rule}: {title}"
 
@@ -181,6 +187,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         started_at=str(data.get("startedAt", "")),
         ended_at=str(data.get("endedAt", "")),
         inconclusive=str(redact_value(data.get("inconclusive", ""))),
+        fault_agent=data.get("faultAgent"),
         rig_faults=tuple(str(redact_value(item)) for item in data.get("rigFaults") or ()),
     )
 

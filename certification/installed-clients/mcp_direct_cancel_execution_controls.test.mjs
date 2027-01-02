@@ -98,7 +98,7 @@ function setup(mode) {
       "    call=v['raw']['calls'][5]",
       "    job=call['result']['structuredContent']['jobId']",
       "    plan=call['params']['arguments']['plan']",
-      "    full=next((k for k in v['keys'].values() if k['record']['Permissions']==['admin']),None)",
+      "    full=next((k for k in v['keys'].values() if k['record']['Permissions']==['agent','admin']),None)",
       "    if not full: raise ValueError('controlled managed full key missing')",
       "    status=0 if count==6 else 2 if count<13 else 5",
       "    if mode=='wrong-actor': actor='apikey:api-key:33333333-3333-4333-8333-333333333333'",

@@ -15,13 +15,18 @@ import re
 import selectors
 import stat
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from agent_key import mcp_path  # noqa: E402
 
 # Credential transport policy, shared by the credential preflight, setup discovery and the
 # executor transport. HTTPS anywhere and plain HTTP to loopback are always allowed. Plain HTTP to
@@ -231,13 +236,19 @@ class McpProxySession:
     must prove *proxy connectivity* from the exact client artifact, not merely that
     the server answers. The proxy starts from a scrubbed environment (see
     ``proxy_environment``): a session with no ``env`` is anonymous whatever the
-    caller's environment holds.
+    caller's environment holds. A credential in ``env`` must be an agent's.
     """
+
+    # Every variable the installed proxy reads a credential from.
+    CREDENTIALS = ("HONUA_API_KEY", "HONUA_MCP_AUTH_TOKEN", "HONUA_ADMIN_KEY")
 
     def __init__(self, argv: list[str] | str, remote_url: str, env: dict[str, str] | None = None):
         self.argv = [argv] if isinstance(argv, str) else list(argv)
         self.remote_url = remote_url
         self.env = env or {}
+        for name in self.CREDENTIALS:
+            if self.env.get(name):
+                mcp_path(self.env[name])
         self._process: subprocess.Popen[bytes] | None = None
         self._next_id = 0
         self._stdout_buffer = bytearray()

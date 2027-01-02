@@ -210,7 +210,9 @@ than depending on an operator running `check-policy`. `audit` is itself an opera
 no workflow runs, so the same parity check also runs unconditionally in the branch-protected
 `validate` job (`.github/workflows/manifest-validate.yml`): a drifted trust policy cannot land.
 
-The committed policy nominates a signer only for honua-release, the keyless promote identity.
+The committed policy nominates keyless `gitsign` signers for `honua-release`
+(`honua-release-promote`, the promote workflow identity) and `honua-mobile`
+(`honua-mobile-dotnet`, the experimental mobile NuGet tag signer).
 The other four repositories with native publication tags (`geospatial-grpc`, `honua-helm`,
 `honua-sdk-dotnet`, `honua-sdk-python`) still nominate none, so every command for them fails
 closed. The audit's signed-tag control for honua-release still needs the actual-candidate
@@ -244,18 +246,20 @@ Do not wire that command into `validate`; it describes work this repository cann
 - Apply/read back all release-line controls and prove a denied unreviewed change
   plus an independently reviewed allowed change. Those are pre-cut requirements;
   the absence of a candidate does not release them.
-- Nominate an authorized publication signing key and record its fingerprint in
-  `tag-signing-policy.json`. The producer, trust policy and verifier now exist
-  (see above), but the policy names no signer, so no publication tag can be
-  produced or trusted and `audit_repository` still reports every tag-publishing
-  repository as unqualified. It accepts a `tag_signing` receipt bound to the
-  committed policy bytes, never a snapshot boolean.
+- `tag-signing-policy.json` actively nominates keyless `gitsign` workflow identities for
+  `honua-release` (`honua-release-promote`) and `honua-mobile` (`honua-mobile-dotnet`). The
+  remaining four native tag-publishing repositories (`geospatial-grpc`, `honua-helm`,
+  `honua-sdk-dotnet`, `honua-sdk-python`) still need nominated keyless workflow identities, so
+  `audit_repository` continues to report them as unqualified. It accepts a `tag_signing` receipt
+  bound to the committed policy bytes, never a snapshot boolean.
 - Qualify the native tag namespace in repositories without declared tag rules, and
   enforce tag immutability. The renderer's tag rules prevent update/deletion; they
   do **not** require annotated-tag signatures.
-- Wire signing into publication after an authorized signer is nominated. Promotion
-  names the GA tag with the preserved `publication-tag` command and verifies an existing
-  remote signed tag; it cannot create a lightweight substitute and it does not sign.
+- For `honua-release`, `promote.yml` already signs the annotated publication tag keyless with
+  `gitsign` (using `honua-release-promote`), pushes it, and verifies the published remote tag
+  without creating a lightweight substitute. Wire keyless signing into publication for the
+  remaining four native tag-publishing repositories after each nominates a signer in
+  `tag-signing-policy.json`.
 - The signature receipt for the actual candidate/native release tags must wait
   until those tags exist. That receipt alone is candidate-dependent. The signing
   producer, trust policy, and branch controls remain pre-cut implementation work.
@@ -275,14 +279,15 @@ that it directly targets the exact certified source commit. A local checkout tag
 substitute for the published ref. Missing tags, lightweight tags, tampered signatures,
 aliased signed tags, and signatures on other candidate commits all stop promotion.
 
-The protected `release-promotion` environment supplies public SSH trust material through
-`RELEASE_TAG_ALLOWED_SIGNERS` (Git allowed-signers file contents). Every supplied key must
-match a fingerprint authorized by the committed policy. No private key enters this consumer.
-The policy still nominates no signer, so promotion remains unavailable until the nomination,
-protected signing producer, public trust material, and native tag immutability rollout exist.
-Public trust material alone does not authorize a signer. This workflow wiring currently
-supports SSH verification; OpenPGP producer rollout would also need a separately provisioned
-trusted public keyring.
+For `honua-release`, `promote.yml` uses the active keyless `gitsign` signing policy in
+`tag-signing-policy.json`: it signs the annotated publication tag via GitHub Actions OIDC, pushes
+it, and verifies the published tag with `gitsign verify-tag` against the nominated
+`honua-release-promote` identity and issuer. No static private key or SSH trust secret is required
+for `honua-release` promotion. The other four native tag-publishing repositories remain blocked
+until their signing workflows are nominated in `tag-signing-policy.json` and native tag
+immutability is enforced. SSH and OpenPGP remain optional formats supported by
+`tools/tag_signing.py` if a repository later adopts keyed signing with separately provisioned
+public trust material.
 
 The verification receipt is keyless-signed alongside the release blobs and attached to the
 GitHub Release. `gh release create --verify-tag` refuses to manufacture an absent tag. Live

@@ -52,7 +52,7 @@
   },
   "identity": {
     "keyNamePrefix": "sdkreg-interop-identity-",
-    "permissions": ["admin:write"],
+    "permissions": ["agent", "admin:write"],
     "revocation": {
       "windowSeconds": 0,
       "windowSource": "honua-server admin OpenAPI revokeAdminApiKey: \"Revokes a server-managed API key so it can no longer authenticate.\" Validation reads the shared key registry on every request, so the documented window is zero: the first call a client makes after the revoke command returns must be refused.",

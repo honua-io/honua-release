@@ -10,9 +10,8 @@ import shutil
 from typing import Protocol
 
 from ai_journey_eval.sandbox import CLI_MOUNT, SessionInventory
-from outcome_eval import MODELS
 
-SOL_MODEL, OPUS_MODEL = MODELS
+SOL_MODEL, OPUS_MODEL = 'gpt-6.1-sol', 'claude-opus-5-6'
 CLAUDE_TOOLS = ('Bash', 'Read', 'Glob', 'Grep', 'Skill')
 CLAUDE_MCP_TOOLS = ('ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool')
 CODEX_SETTINGS = ('approval_policy="never"', 'forced_login_method="chatgpt"', 'skills.bundled.enabled=false',
@@ -66,14 +65,25 @@ def _events(output: str) -> list[dict]:
         raise TranscriptError('the CLI wrote output that is not JSON lines') from None
 
 
-def failure_reason(output: str) -> str:
-    """What a CLI that gave up says about it, from its last event that carries a reason."""
+def failure_reason(output: str, errors: str = '') -> str:
+    """What a CLI that gave up says about it: its last event that carries a reason, before any warning in `errors`."""
     try:
         reasons = [event.get('result') or event.get('message') or event.get('error') for event in _events(output)
                    if event.get('is_error') or event.get('type') in ('error', 'turn.failed')]
     except TranscriptError:
         reasons = []
-    return str(reasons[-1])[:500] if reasons else output.strip()[-500:]
+    return str(reasons[-1])[:500] if reasons else (errors.strip() or output.strip())[-500:]
+
+
+def _names_skill(skill: str, tool_input: str) -> bool:
+    """By the skill tool or by reading one of its files; an MCP server may have the skill's name. The gateway never serves
+    the server's own copy, and the CLI reports that refusal as a plain result."""
+    return f'"skill": "{skill}"' in tool_input or f'{skill}/' in tool_input.replace(f'skill://{skill}/', '')
+
+
+def _content_blocks(events: list[dict], role: str, kind: str) -> list[dict]:
+    return [block for event in events if event.get('type') == role and isinstance(event['message']['content'], list)
+            for block in event['message']['content'] if block.get('type') == kind]
 
 
 class ClaudeCli:
@@ -112,10 +122,12 @@ class ClaudeCli:
         results = [event for event in events if event.get('type') == 'result']
         if not results or results[-1].get('is_error') or not isinstance(results[-1].get('result'), str):
             raise TranscriptError('Claude Code did not finish the turn')
-        calls = [block for event in events if event.get('type') == 'assistant'
-                 for block in event['message']['content'] if block.get('type') == 'tool_use']
+        calls = _content_blocks(events, 'assistant', 'tool_use')
+        succeeded = {result['tool_use_id'] for result in _content_blocks(events, 'user', 'tool_result')
+                     if not result.get('is_error')}
         return Turn(results[-1]['session_id'], results[-1]['result'],
-                    any(skill in json.dumps(call['input']) for call in calls), len(calls),
+                    any(call['id'] in succeeded and _names_skill(skill, json.dumps(call['input'])) for call in calls),
+                    len(calls),
                     results[-1].get('usage', {}), results[-1].get('total_cost_usd'))
 
 
@@ -169,7 +181,8 @@ class CodexCli:
         if any(_SANDBOX_STARTUP_FAILURE.search(item.get('aggregated_output') or '') for item in commands):
             raise TranscriptError('the Codex command sandbox did not start')
         session = next(event['thread_id'] for event in events if event.get('type') == 'thread.started')
-        return Turn(session, answers[-1], any(skill in item['command'] for item in commands),
+        opened = any(item.get('exit_code') == 0 and _names_skill(skill, item['command']) for item in commands)
+        return Turn(session, answers[-1], opened,
                     len(commands) + sum(item.get('type') == 'mcp_tool_call' for item in items),
                     completed[-1].get('usage', {}))
 

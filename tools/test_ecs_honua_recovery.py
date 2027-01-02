@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent_key import admit_granted_key
 import ecs_honua_recovery as recovery
 
 
@@ -96,6 +97,20 @@ def test_prepare_never_uses_credentials_network_or_cloud_and_reports_unrun(tmp_p
     report = json.loads((tmp_path / "evidence/prepare.json").read_text())
     assert report["status"] == "unrun"
     assert set(report["credentialsPresent"]) == set(recovery.CREDENTIAL_ENVS)
+
+
+def test_a_missing_key_is_named_and_recorded_as_unrun(tmp_path, monkeypatch, capsys):
+    path, folder = tmp_path / "scope.json", tmp_path / "evidence"
+    path.write_text(json.dumps(scope()))
+    monkeypatch.delenv(recovery.CONTROL_ENV, raising=False)
+    monkeypatch.setenv(recovery.PROPOSER_ENV, "proposer")
+    monkeypatch.setenv(recovery.DATA_ENV, "data")
+    assert recovery.main(["prepare", "--scope", str(path), "--evidence", str(folder)]) == 0
+    digest = json.loads(capsys.readouterr().out)["scopeDigest"]
+    assert recovery.main(["baseline", "--scope", str(path), "--evidence", str(folder), "--reviewed-scope-digest", digest]) == 1
+    result = json.loads((folder / "baseline.unrun.json").read_text())
+    assert result["status"] == "unrun" and result["missingCredentials"] == [recovery.CONTROL_ENV]
+    assert recovery.CONTROL_ENV in capsys.readouterr().err
 
 
 def test_target_approval_is_preserved_rather_than_disabled_for_a_green_run():
@@ -318,6 +333,7 @@ QUERY_RESULT = {"structuredContent": QUERY_OUTPUT, "content": [{"type": "text", 
 
 
 def tool_reply(result):
+    admit_granted_key(["agent"], "unit-only")
     http = recovery.Http("https://serving.example.invalid", key="unit-only")
     replies = iter([{"result": {"protocolVersion": "2025-03-26"}}, None, {"result": result}])
     http.request = lambda *_: next(replies)

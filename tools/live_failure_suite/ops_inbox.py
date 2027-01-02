@@ -81,6 +81,10 @@ class InboxLog:
     def has_open_entries(self) -> bool:
         return bool(self._open)
 
+    @property
+    def open_entries(self) -> list[dict[str, Any]]:
+        return list(self._open.values())
+
     def read(self) -> None:
         """Keeps what the answer holds, also when the server says that a part is missing."""
         empty_reads, self._empty_reads = self._empty_reads, 0

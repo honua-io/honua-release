@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from runner.harness import Ctx, run_probe, scrape_metric
+from runner.harness import Ctx, MetricsScrapeError, run_probe, scrape_metric
 from runner.report import Result, Status
 
 META = {
@@ -35,10 +35,42 @@ PROBES = {
 }
 
 
+def _record_scrape_error(evidence: dict, exc: MetricsScrapeError) -> None:
+    evidence["metric_error"] = str(exc)
+    if exc.status_code is not None:
+        evidence["metric_http_status"] = exc.status_code
+
+
+def _poll_metric(metrics_url: str, target_value: float, attempts: int) -> tuple[float | None, MetricsScrapeError | None]:
+    last_error: MetricsScrapeError | None = None
+    value: float | None = None
+    for attempt in range(attempts):
+        try:
+            value = scrape_metric(metrics_url, ERROR_METRIC)
+            last_error = None
+        except MetricsScrapeError as exc:
+            last_error = exc
+            if exc.status_code in (401, 403):
+                return None, exc
+        else:
+            if value is not None and value >= target_value:
+                return value, None
+        if attempt < attempts - 1:
+            time.sleep(1)
+    return value, last_error
+
+
 def run(ctx: Ctx) -> Result:
     evidence: dict = {"probes": {}, "metric": ERROR_METRIC}
 
-    before = scrape_metric(ctx.metrics_url, ERROR_METRIC)
+    try:
+        before = scrape_metric(ctx.metrics_url, ERROR_METRIC)
+    except MetricsScrapeError as exc:
+        _record_scrape_error(evidence, exc)
+        return Result(
+            scenario=META["name"], status=Status.FAIL, seeded_from=META["seeded_from"],
+            why=f"unable to scrape {ERROR_METRIC}: {exc}", evidence=evidence,
+        )
     evidence["metric_before"] = before
     baseline = before if before is not None else 0.0
 
@@ -57,23 +89,26 @@ def run(ctx: Ctx) -> Result:
             failures.append(f"{short}: SDK pin is not a real frozen version")
             continue
 
-        probe_before_raw = scrape_metric(ctx.metrics_url, ERROR_METRIC)
+        probe_before_error: MetricsScrapeError | None = None
+        try:
+            probe_before_raw = scrape_metric(ctx.metrics_url, ERROR_METRIC)
+        except MetricsScrapeError as exc:
+            probe_before_raw = None
+            probe_before_error = exc
         probe_before = probe_before_raw if probe_before_raw is not None else 0.0
         pr = run_probe(short, path, ctx)
-        probe_after = None
-        for attempt in range(3):
-            probe_after = scrape_metric(ctx.metrics_url, ERROR_METRIC)
-            if probe_after is not None and probe_after - probe_before >= 1:
-                break
-            if attempt < 2:
-                time.sleep(1)
-        evidence["probes"][short] = {
+        probe_after, probe_after_error = _poll_metric(ctx.metrics_url, probe_before + 1, 3)
+        probe_error = probe_after_error or probe_before_error
+        probe_evidence: dict = {
             "exit": pr.exit_code,
             "stdout": pr.stdout.strip()[-500:],
             "stderr": pr.stderr.strip()[-500:],
             "metric_before": probe_before_raw,
             "metric_after": probe_after,
         }
+        if probe_error is not None:
+            _record_scrape_error(probe_evidence, probe_error)
+        evidence["probes"][short] = probe_evidence
         if pr.skipped:
             failures.append(f"{short}: frozen SDK was not installed/importable")
             continue
@@ -82,7 +117,9 @@ def run(ctx: Ctx) -> Result:
         if pr.failed:
             # The audit bug: SDK returned success on a 200+{error}.
             failures.append(f"{short}: SDK did not raise its typed error on 200+{{error}}")
-        if probe_after is None or probe_after - probe_before < 1:
+        if probe_error is not None:
+            failures.append(f"{short}: unable to scrape {ERROR_METRIC}: {probe_error}")
+        elif probe_after is None or probe_after - probe_before < 1:
             failures.append(
                 f"{short}: {ERROR_METRIC} did not increment for its 200+{{error}} request "
                 f"(before={probe_before_raw}, after={probe_after})"
@@ -98,16 +135,13 @@ def run(ctx: Ctx) -> Result:
         )
 
     # Metric assertion (ties the observability gate).
-    after = None
-    for attempt in range(10):
-        after = scrape_metric(ctx.metrics_url, ERROR_METRIC)
-        if after is not None and after - baseline >= erroring_calls:
-            break
-        if attempt < 9:
-            time.sleep(1)
+    after, after_error = _poll_metric(ctx.metrics_url, baseline + erroring_calls, 10)
     evidence["metric_after"] = after
     metric_ok = False
-    if after is None:
+    if after_error is not None:
+        _record_scrape_error(evidence, after_error)
+        failures.append(f"unable to scrape {ERROR_METRIC}: {after_error}")
+    elif after is None:
         failures.append(
             f"{ERROR_METRIC} not exposed (before={before}, after={after}) — in-band error metric "
             "is not wired (server#2243)"

@@ -317,3 +317,60 @@ def test_a_tag_other_than_true_is_not_the_gate_tag(runs):
     assert runs.aws.snapshots[snapshot]['TagList'] == pairs({'HonuaGate': 'false'})
 
     assert runs.list().kept[snapshot] == 'not tagged HonuaGate=true'
+
+
+def test_a_leftover_of_a_deleted_nested_stack_with_a_clean_root_is_listed(runs):
+    nested = runs.aws.add_stack(f'{GATE}-nested', serial='a2', RootId=runs.gate['StackId'])
+    bucket = runs.aws.leave_bucket(nested)
+    runs.list()
+    assert runs.code == 0 and bucket in runs.items and runs.kept == {}
+
+
+@pytest.mark.parametrize('field', ['StackId', 'StackName'], ids=['protected-arn', 'protected-name'])
+def test_protected_root_stack_keeps_a_nested_stack_leftover(runs, monkeypatch, field):
+    nested = runs.aws.add_stack(f'{GATE}-nested', serial='a2', RootId=runs.gate['StackId'])
+    key = runs.aws.leave_key(nested)
+    monkeypatch.setenv(tool.PROTECTED_VARIABLE, f"{PROTECTED_STACK} {runs.gate[field]}")
+    assert runs.list().kept[key] == 'its stack is protected' and runs.items == {}
+
+
+@pytest.mark.parametrize(('change', 'reason'), [
+    (lambda aws, root: root.update(Tags=[{'Key': 'keep', 'Value': ''}]), 'its stack is tagged keep'),
+    (lambda aws, root: aws.add_stack(root['StackName'], 'c3', 'CREATE_COMPLETE'), 'a live stack has the name of its stack'),
+    (lambda aws, root: aws.add_stack(root['StackName'], 'c3', 'DELETE_FAILED'), 'a live stack has the name of its stack'),
+    (lambda aws, root: root.update(DeletionTime='2999-01-01T00:00:00+00:00'), 'its stack was deleted less than 7 days ago'),
+], ids=['keep-tag', 'live-create', 'live-delete-failed', 'recent-root'])
+def test_root_stack_rules_keep_a_nested_stack_leftover(runs, change, reason):
+    nested = runs.aws.add_stack(f'{GATE}-nested', serial='a2', RootId=runs.gate['StackId'])
+    key = runs.aws.leave_key(nested)
+    change(runs.aws, runs.gate)
+    assert runs.list().kept[key] == reason and runs.items == {}
+
+
+def test_a_nested_stack_under_a_non_gate_root_stack_is_kept(runs):
+    root = runs.aws.add_stack('honua-r1', serial='r1')
+    nested = runs.aws.add_stack(f'{GATE}-nested', serial='a2', RootId=root['StackId'])
+    bucket = runs.aws.leave_bucket(nested)
+    assert runs.list().kept[bucket] == 'a stack without the gate prefix made it' and runs.items == {}
+
+
+def test_delete_refuses_a_nested_stack_leftover_when_root_becomes_protected_or_kept(runs, monkeypatch):
+    nested = runs.aws.add_stack(f'{GATE}-nested', serial='a2', RootId=runs.gate['StackId'])
+    bucket = runs.aws.leave_bucket(nested)
+    runs.list()
+    assert bucket in runs.items
+
+    monkeypatch.setenv(tool.PROTECTED_VARIABLE, f"{PROTECTED_STACK} {runs.gate['StackId']}")
+    assert runs.delete('s3-bucket') == 1 and runs.results == {bucket: 'refused'} and runs.aws.writes() == []
+
+    monkeypatch.setenv(tool.PROTECTED_VARIABLE, PROTECTED_STACK)
+    runs.gate['Tags'] = [{'Key': 'keep', 'Value': ''}]
+    assert runs.delete('s3-bucket') == 1 and runs.results == {bucket: 'refused'} and runs.aws.writes() == []
+
+
+def test_intermediate_parent_stack_rules_keep_a_deeply_nested_leftover(runs):
+    parent = runs.aws.add_stack(f'{GATE}-mid', serial='a2', RootId=runs.gate['StackId'],
+                                Tags=[{'Key': 'keep', 'Value': ''}])
+    leaf = runs.aws.add_stack(f'{GATE}-leaf', serial='a3', ParentId=parent['StackId'], RootId=runs.gate['StackId'])
+    key = runs.aws.leave_key(leaf)
+    assert runs.list().kept[key] == 'its stack is tagged keep' and runs.items == {}

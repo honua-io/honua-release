@@ -197,6 +197,9 @@ def inspect_ghcr_image(
     )
 
 
+DEFAULT_MAX_RESPONSE_BYTES = 16 << 20
+
+
 class _DirectOriginHttpsConnection(http.client.HTTPSConnection):
     """Connect to a CloudFront distribution host while verifying TLS SNI and cert for the custom domain."""
 
@@ -211,36 +214,69 @@ class _DirectOriginHttpsConnection(http.client.HTTPSConnection):
 
 
 class _StrictHttpsTransport:
-    """TLS-verifying, no-redirect HTTPS transport for launch_stack_https.observe_https."""
+    """TLS-verifying, no-redirect HTTPS transport with bounded reads and connection reuse."""
 
     def __init__(self, connect_host: str | None = None) -> None:
         self._connect_host = connect_host
+        self._context = ssl.create_default_context()
+        self._connections: dict[tuple[str, int], http.client.HTTPSConnection] = {}
+
+    def __enter__(self) -> '_StrictHttpsTransport':
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        for connection in self._connections.values():
+            connection.close()
+        self._connections.clear()
+
+    def _connection_for(self, key: tuple[str, int]) -> http.client.HTTPSConnection:
+        connection = self._connections.get(key)
+        if connection is None:
+            host, port = key
+            if self._connect_host:
+                connection = _DirectOriginHttpsConnection(
+                    (self._connect_host, port, host), self._context,
+                )
+            else:
+                connection = http.client.HTTPSConnection(
+                    host, port, timeout=HTTP_TIMEOUT_SECONDS, context=self._context,
+                )
+            self._connections[key] = connection
+        return connection
+
+    def _drop_connection(self, key: tuple[str, int]) -> None:
+        connection = self._connections.pop(key, None)
+        if connection is not None:
+            connection.close()
 
     def __call__(self, url: str, **options: Any) -> dict:
         require(options.get('follow_redirects') is False, 'HTTPS probes must disable redirects')
+        max_bytes = options.get('max_bytes')
+        if max_bytes is None:
+            max_bytes = DEFAULT_MAX_RESPONSE_BYTES
+        require(type(max_bytes) is int and max_bytes >= 0, 'HTTPS response size limit must be non-negative')
         parsed = urlsplit(url)
-        context = ssl.create_default_context()
-        server_hostname = parsed.hostname or ''
-        port = parsed.port or 443
-        if self._connect_host:
-            connection: http.client.HTTPSConnection = _DirectOriginHttpsConnection(
-                (self._connect_host, port, server_hostname), context,
-            )
-        else:
-            connection = http.client.HTTPSConnection(
-                server_hostname, port, timeout=HTTP_TIMEOUT_SECONDS, context=context,
-            )
+        key = (parsed.hostname or '', parsed.port or 443)
+        connection = self._connection_for(key)
         try:
-            connection.request('GET', parsed.path or '/', headers={'Host': parsed.netloc})
+            req_headers = {'Accept-Encoding': 'identity', **(options.get('headers') or {}), 'Host': parsed.netloc}
+            connection.request('GET', parsed.path or '/', headers=req_headers)
             response = connection.getresponse()
-            response.read()
+            body = response.read(max_bytes + 1)
+            if response.will_close or len(body) > max_bytes:
+                self._drop_connection(key)
             return {
                 'url': url, 'status': response.status,
                 'redirected': 300 <= response.status < 400,
                 'headers': list(response.headers.items()),
+                'body': body,
             }
-        finally:
-            connection.close()
+        except Exception:
+            self._drop_connection(key)
+            raise
 
 
 def probe_console_ready(
@@ -460,6 +496,7 @@ def _config_from_env(args: argparse.Namespace) -> QualificationConfig:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    transport = None
     try:
         config = _config_from_env(args)
         transport = _StrictHttpsTransport()
@@ -478,6 +515,10 @@ def main(argv: list[str] | None = None) -> int:
     except (ObservationError, HttpsObservationError, AwsCommandError, ValueError, OSError) as error:
         print(f'Launch Stack qualification failed: {error}', file=sys.stderr)
         return 1
+    finally:
+        close = getattr(transport, 'close', None)
+        if callable(close):
+            close()
     return 0
 
 

@@ -126,6 +126,10 @@ def test_a_run_replaced_before_it_started_or_still_running_fails(server):
     assert {server.statuses()[case] for case in evidence.CI_CASES} == {evidence.FAILED}
 
 
+def test_every_result_of_a_run_names_the_commit_that_the_run_tested(server):
+    assert {str(case.get('tested')) for case in evidence.collect(canonical_bytes(LOCK), 'token')['cases']} == {str({'sourceCommit': COMMIT})}
+
+
 def test_a_rerun_does_not_hide_that_the_first_attempt_never_ran_the_job(server):
     server.runs[evidence.FULL_CI][0]['run_attempt'] = 2
     server.jobs[1] = [job('.NET Foundation Tests (Server)', 'failure'), job('Server Tests (${{ matrix.shard_name }})', 'skipped'),
@@ -205,3 +209,10 @@ def test_the_previous_image_case_needs_its_own_job_to_have_run_and_passed(server
     assert server.statuses()[evidence.PREVIOUS_IMAGE_CASE] == evidence.FAILED
     server.jobs[2] = [job('PR Gate')]
     assert server.statuses()[evidence.PREVIOUS_IMAGE_CASE] == evidence.NOT_RUN
+
+
+def test_a_pass_is_dated_by_the_first_of_its_jobs(server):
+    server.jobs[1][0]['started_at'] = '2026-12-09T08:00:00Z'
+    cases = {case['id']: case for case in evidence.collect(canonical_bytes(LOCK), 'token')['cases']}
+    assert cases['server-test-shards']['observedAt'] == '2026-12-09T08:00:00Z'
+    assert cases['aot-build']['observedAt'] == cases[evidence.PREVIOUS_IMAGE_CASE]['observedAt'] == '2026-12-10T10:00:00Z'

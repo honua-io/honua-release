@@ -160,13 +160,17 @@ def _https_response(url: str, extra_console_headers: tuple[tuple[str, str], ...]
     }
 
 
-def _fake_https(url: str, *, follow_redirects: bool = True) -> dict:
+def _fake_https(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
     assert follow_redirects is False
+    if url.endswith('/console/'):
+        assert headers and 'User-Agent' in headers
     return _https_response(url, (('Content-Security-Policy', "default-src 'self'; object-src 'none'"),))
 
 
-def _fake_https_no_csp(url: str, *, follow_redirects: bool = True) -> dict:
+def _fake_https_no_csp(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
     assert follow_redirects is False
+    if url.endswith('/console/'):
+        assert headers and 'User-Agent' in headers
     return _https_response(url, ())
 
 
@@ -195,6 +199,22 @@ def test_verify_launch_stack_security_drift_fails_closed_on_stack_drift() -> Non
 def test_verify_cloudfront_fails_without_csp() -> None:
     with pytest.raises(ObservationError, match='Content-Security-Policy'):
         drift.verify_cloudfront_hsts_and_csp(_fake_https_no_csp, ORIGIN)
+
+
+def test_verify_cloudfront_rejects_console_403_and_sends_waf_allowed_headers() -> None:
+    seen: list[dict | None] = []
+
+    def console_403(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
+        assert follow_redirects is False
+        seen.append(headers)
+        resp = _https_response(url, (('Content-Security-Policy', "default-src 'self'"),))
+        if url.endswith('/console/'):
+            resp['status'] = 403
+        return resp
+
+    with pytest.raises(ObservationError, match='HTTP 200'):
+        drift.verify_cloudfront_hsts_and_csp(console_403, ORIGIN)
+    assert seen and seen[0] is not None and 'User-Agent' in seen[0]
 
 
 def test_verify_waf_fails_when_managed_rule_is_counted_or_missing() -> None:

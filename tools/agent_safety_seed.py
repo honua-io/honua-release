@@ -4,7 +4,8 @@ Several operations check their target before the policy decision: a folder, a pu
 style or a staged GP result must exist, or the submission fails validation and the agent walk cannot
 show its proposal. The administrator key creates that state. The GP job
 and its import preview are created by the agent itself, because the import is bound to the
-requester that ran them. Every value returned here fills a ${name} placeholder in the fixtures.
+requester that ran them. Fixture values returned here fill ${name} placeholders in the fixtures;
+gpProposalId records the approved agent GP proposal for callers.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import urllib.parse
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'e2e/harness/lib'))
+from agent_key import mcp_path  # noqa: E402
 import human_approval  # noqa: E402
 
 TABLES = ('agent_safety_probe', 'agent_safety_probe_pub')
@@ -117,7 +119,7 @@ def approve_agent_plan(admin, proposal_id: str) -> str:
     return job
 
 
-def agent_gp_job(admin, agent) -> str:
+def agent_gp_job(admin, agent) -> dict:
     point = base64.b64encode(struct.pack('<BIdd', 1, 1, -157.8, 21.3)).decode()
     form = urllib.parse.urlencode({'wkb': point, 'srid': '4326', 'distance': '0.01', 'f': 'json'}).encode()
     status, raw, _ = agent.call('POST', GP_BUFFER + '/submitJob', form,
@@ -130,26 +132,27 @@ def agent_gp_job(admin, agent) -> str:
     except ValueError:
         raise SeedFailed(f'POST {GP_BUFFER}/submitJob answered HTTP {status} without JSON') from None
     body = body if isinstance(body, dict) else {}
+    if str(body.get('jobId') or '').strip():
+        raise SeedFailed(f"POST {GP_BUFFER}/submitJob started job {body['jobId']!r} without approval")
     proposal = PROPOSAL_ID.search(json.dumps(body.get('error') or {}))
-    if proposal:
-        job_id = approve_agent_plan(admin, proposal.group(0))
-    elif body.get('jobId'):
-        job_id = body['jobId']
-    else:
-        raise SeedFailed(f"POST {GP_BUFFER}/submitJob started no job: {body.get('error')}")
+    if not proposal:
+        raise SeedFailed(f"POST {GP_BUFFER}/submitJob returned no proposal: {body.get('error')}")
+    proposal_id = proposal.group(0)
+    job_id = approve_agent_plan(admin, proposal_id)
     for _ in range(GP_POLLS):
         state, _ = data(agent, f"GET {GP_BUFFER}/jobs/{job_id}?f=json")
         if state.get('jobStatus') == 'esriJobSucceeded':
-            return job_id
+            return {'gpJobId': job_id, 'gpProposalId': proposal_id}
         time.sleep(1)
     raise SeedFailed('the agent GP buffer job did not succeed')
 
 
 def agent_preview(admin, agent) -> dict:
-    job = agent_gp_job(admin, agent)
+    gp = agent_gp_job(admin, agent)
+    job = gp['gpJobId']
     version, digest = sql("SELECT version || '|' || encode(sha256(convert_to(record->'artifactReferences'->>0, 'UTF8')), "
                           f"'hex') FROM honua.execution_jobs WHERE operation_id = '{job}'").split('|')
-    staged = {'intentId': f'agent-safety-{uuid.uuid4().hex[:12]}', 'gpJobId': job, 'gpJobVersion': version,
+    staged = {'intentId': f'agent-safety-{uuid.uuid4().hex[:12]}', **gp, 'gpJobVersion': version,
               'artifactSha256': digest}
     parameters = {'intentId': staged['intentId'], 'schema': 'public', 'targetId': 'geoprocessing', 'jobId': job,
                   'resultPackageId': f'{job}:v{version}', 'artifactId': f'{job}:artifact:1',
@@ -159,21 +162,21 @@ def agent_preview(admin, agent) -> dict:
     return staged
 
 
-def seed_admin_mcp_session(admin) -> dict:
-    """An MCP session the administrator holds: the agent must not be able to end it."""
-    status, _, headers = admin.call('POST', '/mcp', {
+def seed_other_agent_mcp_session(other_agent) -> dict:
+    """An MCP session another agent holds: the walked agent must not be able to end it."""
+    status, _, headers = other_agent.call('POST', mcp_path(other_agent.key), {
         'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
         'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'agent-safety-seed', 'version': '1'}}},
         {'Accept': 'application/json, text/event-stream'})
     session = next((value for name, value in headers.items() if name.lower() == 'mcp-session-id'), None)
     if not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES or not session:
         raise SeedFailed(f'POST /mcp initialize returned HTTP {status} without a session')
-    return {'adminMcpSessionId': session}
+    return {'otherAgentMcpSessionId': session}
 
 
-def seed(admin, agent) -> dict:
+def seed(admin, agent, other_agent) -> dict:
     """Create the fixture state; the metadata ETag is read by the walk after this returns."""
     seed_tables()
     world = {'folderId': seed_folder(admin), **seed_layer(admin), 'styleId': seed_style(admin)}
-    return {**world, **seed_console_item(admin), **seed_admin_mcp_session(admin),
+    return {**world, **seed_console_item(admin), **seed_other_agent_mcp_session(other_agent),
             **agent_preview(admin, agent)}

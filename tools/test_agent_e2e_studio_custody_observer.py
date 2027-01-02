@@ -44,7 +44,7 @@ def observed(adapter, server, tmp_path, monkeypatch):
     fixture = state['studioBootstrapFixtures'][config['fixtureReference']['key']]
     agent = next(r['value'] for k, r in state['scenarioOperations'].items() if k.endswith('/key-agent'))
     agent.update(secretArn=config['setupKey']['secretArn'].replace('/setup-', '/agent-'), versionId='f'*64,
-                 permissions=['admin:read', 'agent:workspace', *agent['permissions'][1:]])
+                 permissions=['agent', 'admin:read', 'agent:workspace', *agent['permissions'][1:]])
     agent_identity = custody.public_key_id(agent['apiKeyId'])
     setup = next(r['value'] for k, r in state['scenarioOperations'].items() if k.endswith('/key-setup'))
     setup_identity = custody.public_key_id(setup['apiKeyId'])

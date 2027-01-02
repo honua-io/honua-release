@@ -30,7 +30,8 @@ CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
 STACK_OPERATIONS = (
     'create-stack', 'update-stack', 'delete-stack', 'continue-update-rollback', 'wait', 'describe-stacks',
-    'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
+    'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template',
+    'update-termination-protection')
 # These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
 NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback', 'create-change-set')
 NEEDS_GATE_TAG = ('create-stack', 'update-stack')
@@ -56,7 +57,8 @@ SCOPED = {
     **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
         'describe-log-streams', 'filter-log-events', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
-    ('s3api', 'put-object'): {'--bucket': GATE_TEMPLATE_BUCKET_RE, '--key': re.compile(r'^templates/')},
+    **{('s3api', operation): {'--bucket': GATE_TEMPLATE_BUCKET_RE, '--key': re.compile(r'^templates/')}
+       for operation in ('get-object', 'put-object')},
     ('secretsmanager', 'describe-secret'): {'--secret-id': ANY_NAME_RE},
     ('kms', 'describe-key'): {'--key-id': ANY_NAME_RE},
     ('lambda', 'invoke'): {'--function-name': CALLBACK_FUNCTION_RE},

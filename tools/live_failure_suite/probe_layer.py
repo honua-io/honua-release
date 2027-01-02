@@ -30,6 +30,8 @@ PROBE_LOCATION = {"type": "Point", "coordinates": [-157.8583, 21.3069]}
 # Plain words, so that the import types both columns as text.
 SEED_PROPERTIES = {"probe_id": "seed", "written_at": "seed"}
 EDIT_CAPABILITIES = ["Query", "Create", "Update", "Delete"]
+FEATURE_HEADERS = {"Content-Type": "application/geo+json"}
+PAGE_FEATURES = 1000
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,22 @@ def published_collection(publication: BackgroundJob) -> str:
     return str(publication.state["storageLayerId"])
 
 
+def collection_features(api: ServiceApi, collection: str) -> list[dict[str, Any]]:
+    """Every feature of a collection, read page by page."""
+    features: list[dict[str, Any]] = []
+    while True:
+        page = api.request("GET", f"{COLLECTIONS_PATH}/{collection}/items",
+                           params={"limit": PAGE_FEATURES, "offset": len(features)}).get("features") or []
+        if not page:
+            return features
+        features += page
+
+
+def _probe_feature(probe_id: str, written_at: str) -> str:
+    return json.dumps({"type": "Feature", "geometry": PROBE_LOCATION,
+                       "properties": {"probe_id": probe_id, "written_at": written_at}})
+
+
 class ProbeLayer:
     def __init__(self, api: ServiceApi, name: str) -> None:
         self._api = api
@@ -173,22 +191,44 @@ class ProbeLayer:
     def _items(self) -> str:
         return f"{COLLECTIONS_PATH}/{self._collection}/items"
 
-    def _write(self, record_id: str, record: dict[str, Any]) -> None:
-        feature = {"type": "Feature", "geometry": PROBE_LOCATION,
-                   "properties": {"probe_id": record["probeId"], "written_at": record["writtenAt"]}}
-        created = self._api.request(
-            "POST", self._items(), data=json.dumps(feature), headers={"Content-Type": "application/geo+json"})
-        feature_id = str(created.get("id") or "")
-        if not feature_id:
-            raise ServiceError("the service accepted a probe write without naming the feature", CREATED)
-        self._feature_ids[record_id] = feature_id
+    def read_items(self) -> dict[str, Any]:
+        """Read one page from the probe collection to exercise serving read paths."""
+        return self._api.request("GET", self._items(), params={"limit": 1})
 
-    def _read(self, record_id: str) -> dict[str, Any] | None:
+    def write_load_feature(self, probe_id: str, written_at: str) -> str:
+        """Write one feature into the probe collection and return its assigned feature id."""
+        return self._create_feature(probe_id, written_at)
+
+    def read_feature(self, feature_id: str) -> dict[str, Any] | None:
+        """Read one feature back by id, returning None when the service reports 404."""
         try:
-            feature = self._api.request("GET", f"{self._items()}/{quote(self._feature_ids[record_id])}")
+            feature = self._api.request("GET", f"{self._items()}/{quote(feature_id)}")
         except ServiceError as error:
             if error.status == NOT_FOUND:
                 return None
             raise
         properties = feature.get("properties") or {}
         return {"probeId": properties.get("probe_id"), "writtenAt": properties.get("written_at")}
+
+    def replace_feature(self, feature_id: str, probe_id: str, written_at: str) -> None:
+        self._api.request("PUT", f"{self._items()}/{quote(feature_id)}", data=_probe_feature(probe_id, written_at),
+                          headers=FEATURE_HEADERS)
+
+    def stored_features(self) -> list[tuple[str, str]]:
+        """The probe id and time of every feature in the collection."""
+        return [(str(item["properties"]["probe_id"]), str(item["properties"]["written_at"]))
+                for item in collection_features(self._api, self._collection)]
+
+    def _create_feature(self, probe_id: str, written_at: str) -> str:
+        created = self._api.request(
+            "POST", self._items(), data=_probe_feature(probe_id, written_at), headers=FEATURE_HEADERS)
+        feature_id = str(created.get("id") or "")
+        if not feature_id:
+            raise ServiceError("the service accepted a probe write without naming the feature", CREATED)
+        return feature_id
+
+    def _write(self, record_id: str, record: dict[str, Any]) -> None:
+        self._feature_ids[record_id] = self._create_feature(record["probeId"], record["writtenAt"])
+
+    def _read(self, record_id: str) -> dict[str, Any] | None:
+        return self.read_feature(self._feature_ids[record_id])

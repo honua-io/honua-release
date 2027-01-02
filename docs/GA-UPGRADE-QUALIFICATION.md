@@ -75,7 +75,11 @@ does not certify those surfaces.
 
 ## Recovery
 
-There is no rolling rollback or N-1 database-reader compatibility contract. Do not
+Schema changes follow the two-step migration rule matching `previous-image-on-new-schema`:
+ship additive migrations in release N and removals in a later release so the previous image
+(N-1 reader) remains compatible across the release boundary, except for declared
+reader-incompatible or approved contract migrations or a previous image below schema 135.
+For the `2026.1.0-rc.2` to `2026.1.0` GA upgrade path, back up before upgrading and do not
 start an older server against the migrated database. A recovery decision uses a
 reviewed fix forward or restores the pre-upgrade backup separately with its matching
 immutable artifacts. Historical rollback checks are not GA acceptance criteria.

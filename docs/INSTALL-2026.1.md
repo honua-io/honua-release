@@ -9,19 +9,20 @@ it runs only on Honua's own demo stack and is not offered for customer deploymen
 
 Use the signed platform lock for the server image and component identities. Save
 the following self-contained customer quickstart as `compose.yaml`. The default
-is the server image `platform-manifest.yaml` pins for 2026.1 (`nightly-aot-de512e8`,
+is the server image `platform-manifest.yaml` pins for 2026.1 (`nightly-aot-4b5ae4f`,
 by digest); when certifying a newer signed platform
 lock, set `HONUA_SERVER_IMAGE` to its digest-pinned server image.
 
-2026.1 qualifies linux/amd64 only. The `honua` service sets `platform: linux/amd64`
-so an arm64 host pulls that child and runs it under emulation.
+The sole 2026.1 production target is AWS ECS on Fargate ARM64 (`linux/arm64`) via
+the Launch Stack CloudFormation template. This local Compose evaluation quickstart
+pins `platform: linux/amd64` so an arm64 host pulls that child and runs it under emulation.
 Emulation is not a supported 2026.1 topology.
 
 <!-- doc-run: file=compose.yaml -->
 ```yaml
 services:
   db:
-    image: postgis/postgis:16-3.4
+    image: pgrouting/pgrouting:17-3.5-3.7.3@sha256:5e6767abbd1fd9ead84c9988aa31bac71ca292ef8a1fc2e4a5ee2b613ac6a7bb
     environment:
       POSTGRES_USER: honua
       POSTGRES_PASSWORD: honua
@@ -35,7 +36,7 @@ services:
       retries: 30
 
   honua:
-    image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server@sha256:1eb5a482778bc8aeb349f4a32732580534e3b5b0067bbcc0060e9159bf07ed6b}
+    image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server@sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d}
     platform: linux/amd64
     depends_on:
       db:
@@ -77,9 +78,10 @@ Licensing__Mode: Disabled
 ```
 
 The release repository's local Docker and DR compose files already set it.
-On AWS ECS and Lambda, set the typed Terraform input `licensing_mode = "Disabled"`
-on the honua-iac example root (the release parity cells pass `-var=licensing_mode=Disabled`);
-the example roots do not expose `additional_env`. A host shell
+2026.1 publishes no AWS Lambda image; the production target is AWS ECS on Fargate ARM64
+installed via the Launch Stack CloudFormation template. When using the `honua-iac` ECS
+Terraform example root, set the typed input `licensing_mode = "Disabled"`
+(the example root does not expose `additional_env`). A host shell
 variable alone does not configure a container. Do not set `Licensing__DevGrantEdition`;
 the supported disabled mode works in Production and needs no development grant.
 Retain the template's required authentication, database and encryption secrets.

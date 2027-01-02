@@ -234,7 +234,42 @@ def test_the_live_fetch_sends_no_ambient_credentials_and_follows_no_redirects(mo
     monkeypatch.setitem(sys.modules, 'requests', types.SimpleNamespace(Session=Session, RequestException=OSError))
     with pytest.raises(pkg.PackageError, match=f'HTTP {HTTPStatus.FOUND}'):
         pkg.anonymous_https_get(PREFIX + 'manifest.json')
-    assert seen['trust_env'] is False and seen['allow_redirects'] is False
+    assert seen['trust_env'] is False and seen['allow_redirects'] is False and seen['stream'] is True
+
+
+def test_the_live_fetch_caps_response_size_without_reading_unbounded_stream(monkeypatch):
+    yielded = 0
+    closed = False
+
+    class Response:
+        status_code = HTTPStatus.OK
+
+        def iter_content(self, chunk_size=65536):
+            nonlocal yielded
+            for _ in range(10):
+                yielded += 1
+                yield b'x' * 8
+
+        def close(self):
+            nonlocal closed
+            closed = True
+
+    class Session:
+        trust_env = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, **kwargs):
+            return Response()
+
+    monkeypatch.setitem(sys.modules, 'requests', types.SimpleNamespace(Session=Session, RequestException=OSError))
+    with pytest.raises(pkg.PackageError, match='exceeds maximum download size'):
+        pkg.anonymous_https_get(PREFIX + 'console.zip', max_bytes=12)
+    assert yielded == 2 and closed is True
 
 
 @pytest.mark.parametrize('url', [
