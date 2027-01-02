@@ -159,7 +159,7 @@ def invalid_refusal(result):
             or not isinstance(value.get("error"), dict) or value["error"].get("kind") != "ValidationFailed"
             or not isinstance(value.get("message"), str) or "base64" not in value["message"].lower()
             or set(result) != {"isError", "structuredContent", "content"}
-            or set(value) - {"status", "code", "message", "violations", "error"}
+            or set(value) - {"status", "code", "message", "violations", "error", "correlationId"}
             or value["error"].get("message") != value["message"]
             or set(value["error"]) != {"kind", "message", "violations"}
             or not isinstance(value.get("violations"), list) or len(value["violations"]) != 1
@@ -168,6 +168,7 @@ def invalid_refusal(result):
             or value["violations"][0].get("message") != value["message"]
             or not isinstance(text, list) or len(text) != 1 or text[0].get("type") != "text"
             or not same_json(strict_json(text[0]["text"]), value)
+            or ("correlationId" in value and (not isinstance(value["correlationId"], str) or not 0 < len(value["correlationId"]) <= 256))
             or any(value.get(key) is not None for key in ("jobId", "resourceUri", "proposalId", "operationInstanceId"))):
         raise ValueError("invalid WKB refusal lacks actual typed validation diagnosis")
 

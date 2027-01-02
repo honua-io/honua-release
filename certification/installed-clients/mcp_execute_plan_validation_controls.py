@@ -155,6 +155,17 @@ class ExecutionControls(unittest.TestCase):
                 value["calls"][index]["result"] = envelope(output, True); self.assert_refused(rebind(value))
             value = controls(); value["calls"][index]["result"]["isError"] = False; self.assert_refused(rebind(value))
 
+    def test_invalid_plan_refusal_may_name_its_request_and_nothing_else(self):
+        def refusal(**extra):
+            value = controls(); output = value["calls"][0]["result"]["structuredContent"]
+            value["calls"][0]["result"] = envelope({**output, **extra}, True)
+            return rebind(value)
+        for identifier in ("r", "x" * 256):
+            with self.subTest(identifier=identifier[:5]): validation.judge(FIXTURE, bootstrap(), refusal(correlationId=identifier))
+        for identifier in ("", "x" * 257, 7, None, ["request"]):
+            with self.subTest(identifier=str(identifier)[:5]): self.assert_refused(refusal(correlationId=identifier))
+        self.assert_refused(refusal(correlationId="request", requestId="request"))
+
     def test_wire_authority_and_session_binding(self):
         for request in ("initialize", "invocation"):
             value = controls(); value["calls"][1]["wire"][request]["request"]["credentialPresent"] = True; self.assert_refused(value)
